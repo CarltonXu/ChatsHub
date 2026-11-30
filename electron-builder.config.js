@@ -11,7 +11,8 @@ const extraResources = [
   { from: 'skill', to: 'skill', filter: ['chatshub-reader/SKILL.md'] },
 ];
 if (process.platform === 'darwin' && process.env.SKIP_WECHAT_RUNTIME !== '1') {
-  extraResources.push({ from: 'build/wechat-runtime', to: 'wechat-runtime' });
+  extraResources.push({ from: 'build/wechat-runtime', to: 'wechat-runtime' },
+    { from: 'vendor/wechat-runtime/README.md', to: 'wechat-runtime/NOTICE.md' });
 }
 // Linux 交叉构建时只产出 zip（.dmg 需要 macOS 的 hdiutil）；见 scripts/build.js
 const macTargets =

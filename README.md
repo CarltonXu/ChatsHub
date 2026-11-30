@@ -1,4 +1,4 @@
-# ChatsHub v2.0.37 — 本地会话工作台（Mac 桌面版）
+# ChatsHub v2.0.38 — 本地会话工作台（Mac 桌面版）
 
 **自动归档**：从「设置 → 自动归档」创建微信或 WhatsApp Desktop 计划；在「任务 → 归档任务」查看进度。归档可用浏览器离线打开，详见 [自动归档说明](docs/automatic-archive.md)。
 
@@ -14,8 +14,8 @@
 
 ### 方式 A：直接用安装包（推荐）
 
-1. 解压 `ChatsHub-2.0.37-arm64-mac.zip`，把里面的 **ChatsHub** 拖到 **Applications（应用程序）** 文件夹。
-   （如果一并提供 `ChatsHub-2.0.37-arm64.dmg`，双击打开后同样拖到应用程序文件夹即可。）
+1. 解压 `ChatsHub-2.0.38-arm64-mac.zip`，把里面的 **ChatsHub** 拖到 **Applications（应用程序）** 文件夹。
+   （如果一并提供 `ChatsHub-2.0.38-arm64.dmg`，双击打开后同样拖到应用程序文件夹即可。）
 2. 首次打开时，因为应用**没有经过 Apple 签名**，macOS 会拦截。不要双击打开，改用：**右键点击应用 → 打开**，
    在弹出的对话框里再点 **打开**。之后就可以正常双击打开了。
    （如果右键菜单里没有“打开”，去 系统设置 → 隐私与安全性 → 安全性，下方点“仍要打开”。）
@@ -28,12 +28,12 @@
 ```bash
 cd whatsapp-bridge
 npm ci
-SKIP_WECHAT_RUNTIME=1 npm run dist
+npm run dist
 ```
 
-构建完成后，Apple Silicon Mac 的 `dist/` 目录下会生成 `.dmg` 和 `.zip`。公开 GitHub Actions 默认生成**不含微信原生读库组件**的未签名包（文件名含 `no-wechat`），不需要搭建微信、浏览器账号或 API 凭据。推送 `main` 或提交 PR 会运行测试并生成下载产物；与 `package.json` 对应的 `v<版本>` 标签会另外创建待维护者确认的 GitHub Release 草稿。
+构建完成后，Apple Silicon Mac 的 `dist/` 目录会生成 `.dmg` 和 `.zip`。本机完整构建使用 `vendor/wechat-runtime/macos-arm64/` 中锁定的两个原生库，无需同级 TraceMemo 仓库；构建会先校验摘要。安装包不附带 Chromium。
 
-本机需要完整微信功能时，请从有权使用的来源准备运行时，用 `WECHAT_NATIVE_DIR=/path/to/runtime npm run dist` 构建。脚本校验原生库摘要；不要提交或公开分发未经授权的二进制。安装包不附带 Chromium。
+私有仓库的 GitHub Actions 构建完整包，并在推送对应版本标签时创建 Release 草稿。仓库为公开状态时，Actions 只生成文件名含 `no-wechat` 的审查包，不创建 Release 草稿。第三方组件来源见 [运行时说明](vendor/wechat-runtime/README.md)。
 
 ## 二、WhatsApp Web 登录
 
@@ -276,7 +276,7 @@ API 页分别显示绑定的「监听地址」和实际用于 Agent 的「V2 本
 
 - **数据源 → 微信 · 本机账号 → 选择微信数据目录 → 选择账号 → 验证并连接**。选择 `xwechat_files` 或账号目录；ChatsHub 将原始 `db_storage/session/session.db` 交给包内 WCDB 读取组件，不再导入副本，不依赖 TraceMemo 应用、服务或 Token。
 - 本版接入 TraceMemo 的**手动连接路径**，需要用户已持有该账号的数据库密钥。密钥仅传给本次连接的读库组件，不持久化；未接入上游自动取钥。读取支持会话和文本分页，媒体不在本版范围内。
-- 构建使用上游 `resources/macos` 中可初始化的 WCDB 运行时，不使用返回 `-2003` 的 `resources/wcdb/macos/arm64` 那套。macOS 构建时默认从同级 `TraceMemo` 源码树取已校验版本；也可用 `WECHAT_NATIVE_DIR` 指向同一版本的库目录。安装包自带运行时，使用时不需要源码树。组件探针不访问真实账号。
+- 构建使用上游 `resources/macos` 中可初始化的 WCDB 运行时，不使用返回 `-2003` 的 `resources/wcdb/macos/arm64` 那套。macOS 构建时默认从仓库的 `vendor/wechat-runtime/macos-arm64/` 取已校验版本；也可用 `WECHAT_NATIVE_DIR` 指向同一版本的库目录。安装包自带运行时，使用时不需要源码树。组件探针不访问真实账号。
 
 ### 1.4.3 微信会话阅读与管理
 

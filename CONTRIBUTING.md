@@ -15,11 +15,10 @@ The macOS package is built with:
 npm run dist
 ```
 
-The full WeChat build requires a separately supplied, license-compatible
-`WECHAT_NATIVE_DIR` containing the native runtime files expected by
-`scripts/prepare-wechat-runtime.js`. The runtime is intentionally excluded from
-the repository. A review build without that runtime can use
-`SKIP_WECHAT_RUNTIME=1`.
+The full build uses the pinned files in `vendor/wechat-runtime/macos-arm64/`.
+`WECHAT_NATIVE_DIR` can override the directory with the same verified binaries.
+Public CI uses `SKIP_WECHAT_RUNTIME=1`; private-repository CI builds the full
+package. See the runtime notice before distributing a package.
 
 ## Pull requests
 
@@ -27,7 +26,7 @@ the repository. A review build without that runtime can use
 - Add or update tests for behavior changes.
 - Run `git diff --check` and the relevant test files before opening a pull request.
 - Do not commit user data, WhatsApp session directories, API tokens, database
-  keys, generated archives, or native runtime binaries.
+  keys, generated archives, or generated runtime staging files.
 
 ## Data handling
 

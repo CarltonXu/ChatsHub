@@ -9,5 +9,6 @@ software and assets retain their own terms:
   Sokolovsky, CC BY 4.0; see the attribution in `renderer/styles.css`.
 - WeChat and WhatsApp names and marks identify the supported data sources.
   ChatsHub is not affiliated with their owners.
-- The optional WeChat native runtime is not distributed by this repository
-  or public CI. Verify redistribution rights separately before shipping it.
+- The WeChat native runtime is sourced from TraceMemo; see
+  [binary provenance](vendor/wechat-runtime/README.md). These binaries are not
+  covered by the ChatsHub MIT license. Public CI packages omit them.

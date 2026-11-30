@@ -4,7 +4,7 @@ const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { execFileSync } = require('node:child_process');
 const root = path.join(__dirname,'..');
-const upstream = process.env.WECHAT_NATIVE_DIR || path.join(root,'..','TraceMemo','resources','macos');
+const upstream = process.env.WECHAT_NATIVE_DIR || path.join(root,'vendor','wechat-runtime','macos-arm64');
 if (!fs.existsSync(upstream)) {
   throw new Error(`微信原生运行时目录不存在：${upstream}。设置 WECHAT_NATIVE_DIR，或使用 SKIP_WECHAT_RUNTIME=1 构建不含微信读取组件的版本。`);
 }
