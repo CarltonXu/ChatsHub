@@ -34,6 +34,8 @@ const storageQuiet = new Set(['thumbnails','start','cancel']);
 contextBridge.exposeInMainWorld('bridge', {
   integratedTitleBar: process.platform === 'darwin',
   checkAppUpdate: (manual=false) => ipcRenderer.invoke('bridge:update-check', manual),
+  downloadAppUpdate: version => ipcRenderer.invoke('bridge:update-download',version),
+  onAppUpdateDownload: cb => ipcRenderer.on('bridge:update-download-state',(_event,state)=>cb(state)),
   openAppUpdate: (kind) => ipcRenderer.invoke('bridge:update-open',kind),
   onRequestActivity: (cb) => { if (typeof cb === 'function') requestListeners.add(cb); },
   wxStatus: () => invoke('bridge:wx-status'),

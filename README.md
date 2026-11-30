@@ -1,4 +1,4 @@
-# ChatsHub v2.0.42 — 本地会话工作台（Mac 桌面版）
+# ChatsHub v2.1.0 — 本地会话工作台（Mac 桌面版）
 
 **自动归档**：从「设置 → 自动归档」创建微信或 WhatsApp Desktop 计划；在「任务 → 归档任务」查看进度。归档可用浏览器离线打开，详见 [自动归档说明](docs/automatic-archive.md)。
 
@@ -14,7 +14,7 @@
 
 ### 方式 A：直接用安装包（推荐）
 
-1. 双击 `chatshub-2.0.42-arm64.dmg`，在 Finder 安装窗口把左边的 **ChatsHub** 拖到右边的 **Applications（应用程序）**。复制完成后弹出磁盘映像，再从「应用程序」打开 ChatsHub。也可以解压 `ChatsHub-2.0.42-arm64-mac.zip` 后手动拖入「应用程序」。
+1. 双击 `chatshub-2.1.0-arm64.dmg`，在 Finder 安装窗口把左边的 **ChatsHub** 拖到右边的 **Applications（应用程序）**。复制完成后弹出磁盘映像，再从「应用程序」打开 ChatsHub。也可以解压 `ChatsHub-2.1.0-arm64-mac.zip` 后手动拖入「应用程序」。
 2. 应用采用 **ad-hoc 自签名**，未使用 Apple Developer ID、未公证。如果 macOS 提示无法验证开发者，在确认安装包来自官方仓库且校验值一致后，可在 **系统设置 → 隐私与安全性** 中选择「仍要打开」。升级后若微信读取权限失效，请重新授权。
 3. 打开后按下面的“首次扫码登录”操作。
 
@@ -32,7 +32,7 @@ npm run dist
 
 GitHub Actions 不区分仓库可见性：PR 和 `main` 提交会生成带微信运行时的 DMG、ZIP 和 `SHA256SUMS.txt`。推送与 `package.json` 一致的 `v<版本>` 标签后，校验通过的安装包会上传到 Release 草稿；维护者检查后手动发布。第三方组件来源见 [运行时说明](vendor/wechat-runtime/README.md)。
 
-从「设置 → 通用 → 软件更新」可检查 GitHub Releases；安装版也会低频检查并提示新版。只提示已公开的稳定完整版，不读取草稿、测试包或 `no-wechat` 审查包，也不发送本机账户数据。点击「下载新版」打开 GitHub 下载；自签名版仍须手动退出并替换应用，不会自动安装或重启。
+从「设置 → 通用 → 软件更新」可手动检查 GitHub Releases；安装版也会低频检查。如果发现新版，左栏会显示更新图标，点击可看更新说明、下载和查看进度。只提示已公开的稳定完整版，不读取草稿、测试包或 `no-wechat` 审查包，也不发送本机账户数据。应用内下载按发布的 `SHA256SUMS.txt` 校验；如未提供校验文件，可转到 GitHub 下载。校验后可打开 DMG，自签名版仍须手动退出并替换应用，不会自动安装或重启。
 
 ## 二、WhatsApp Web 登录
 

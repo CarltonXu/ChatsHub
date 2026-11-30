@@ -78,6 +78,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
-            --verify-tag --draft --title "ChatsHub $GITHUB_REF_NAME" \
+            --verify-tag --draft --generate-notes --title "ChatsHub $GITHUB_REF_NAME" \
             --notes 'Ad-hoc signed macOS arm64 packages with the native WeChat reader. Not Apple-notarized. Review before publishing.' \
             review-packages/*

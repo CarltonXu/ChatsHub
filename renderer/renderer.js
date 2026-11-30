@@ -162,7 +162,7 @@ function switchPage(page, { automatic = false } = {}) {
     concealWechatImageXor?.();
   }
   currentPage = page;
-  document.querySelectorAll('.nav-item').forEach((b) => {
+  document.querySelectorAll('.nav-item[data-page]').forEach((b) => {
     const active = b.dataset.page === page;
     b.classList.toggle('active', active);
     if (active) b.setAttribute('aria-current', 'page');
@@ -1318,7 +1318,7 @@ function bindEvents() {
       openSourceSettings('whatsapp');
     } else $('btnConnectionAction').click();
   };
-  document.querySelectorAll('.nav-item').forEach((b) => {
+  document.querySelectorAll('.nav-item[data-page]').forEach((b) => {
     b.onclick = () => switchPage(b.dataset.page);
   });
 

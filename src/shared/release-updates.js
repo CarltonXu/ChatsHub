@@ -3,6 +3,7 @@
 const repo='CarltonXu/ChatsHub';
 const api=`https://api.github.com/repos/${repo}/releases?per_page=20`;
 const downloads=`https://github.com/${repo}/releases`;
+const maxDmgBytes=512*1024*1024;
 const versionParts=value=>{
   const match=typeof value==='string'&&/^v?(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/.exec(value);
   return match?match.slice(1).map(Number):null;
@@ -18,10 +19,14 @@ function findUpdate(releases,current){
     if(!version||release.draft!==false||release.prerelease!==false||!release.published_at
         ||compare(version,installed)<=0||best&&compare(version,best.parts)<=0)continue;
     const label=version.join('.'), tag=`v${label}`;
-    const name=[`chatshub-${label}-arm64.dmg`,`ChatsHub-${label}-arm64.dmg`].find(candidate=>
-      release.assets?.some?.(asset=>asset?.name===candidate&&asset.state==='uploaded'&&asset.size>0));
-    if(release.tag_name!==tag||!name)continue;
-    best={parts:version,version:label,releaseUrl:`${downloads}/tag/${tag}`,downloadUrl:`${downloads}/download/${tag}/${name}`};
+    const assets=Array.isArray(release.assets)?release.assets:[];
+    const asset=[`chatshub-${label}-arm64.dmg`,`ChatsHub-${label}-arm64.dmg`].map(candidate=>
+      assets.find(a=>a?.name===candidate&&a.state==='uploaded'&&Number.isSafeInteger(a.size)&&a.size>0&&a.size<=maxDmgBytes)).find(Boolean);
+    if(release.tag_name!==tag||!asset)continue;
+    const base=`${downloads}/download/${tag}`;
+    best={parts:version,version:label,releaseUrl:`${downloads}/tag/${tag}`,downloadUrl:`${base}/${asset.name}`,
+      filename:asset.name,size:asset.size,notes:typeof release.body==='string'?release.body.trim().slice(0,12000):'',
+      checksumUrl:assets.some(a=>a?.name==='SHA256SUMS.txt'&&a.state==='uploaded'&&a.size>0&&a.size<=65536)?`${base}/SHA256SUMS.txt`:null};
   }
   if(!best)return null;
   const {parts,...update}=best;
@@ -48,4 +53,4 @@ function createUpdateChecker({version,supported,fetcher=fetch,now=Date.now}){
   }
   return {check,state:()=>state};
 }
-module.exports={findUpdate,createUpdateChecker};
+module.exports={findUpdate,createUpdateChecker,maxDmgBytes};

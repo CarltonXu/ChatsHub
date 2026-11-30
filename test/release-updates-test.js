@@ -11,8 +11,17 @@ test('offers only the newest published stable full arm64 release, using fixed Gi
     release('2.0.13',{assets:[{name:'ChatsHub-2.0.13-arm64-no-wechat.dmg',state:'uploaded',size:100}]}),release('2.0.14-beta.1')];
   assert.deepEqual(findUpdate(updates,'2.0.9'),{version:'2.0.10',
     releaseUrl:'https://github.com/CarltonXu/ChatsHub/releases/tag/v2.0.10',
-    downloadUrl:'https://github.com/CarltonXu/ChatsHub/releases/download/v2.0.10/ChatsHub-2.0.10-arm64.dmg'});
+    downloadUrl:'https://github.com/CarltonXu/ChatsHub/releases/download/v2.0.10/ChatsHub-2.0.10-arm64.dmg',
+    filename:'ChatsHub-2.0.10-arm64.dmg',size:100,notes:'',checksumUrl:null});
   assert.equal(findUpdate(updates,'2.0.10'),null);
+});
+
+test('retains release notes as plain data and derives the fixed checksum address',()=>{
+  const r=release('2.1.0',{body:'  ## 更新\n<script>text only</script>  '});
+  r.assets.push({name:'SHA256SUMS.txt',state:'uploaded',size:120,browser_download_url:'https://untrusted.test/sums'});
+  const update=findUpdate([r],'2.0.42');
+  assert.equal(update.notes,'## 更新\n<script>text only</script>');
+  assert.equal(update.checksumUrl,'https://github.com/CarltonXu/ChatsHub/releases/download/v2.1.0/SHA256SUMS.txt');
 });
 
 test('uses the new lowercase DMG name and prefers it when both names exist',()=>{

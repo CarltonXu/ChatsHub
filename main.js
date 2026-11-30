@@ -614,14 +614,26 @@ async function testApi(input) {
 // ---- IPC --------------------------------------------------------------------
 function registerIpc() {
   const {createUpdateChecker}=require('./src/shared/release-updates');
+  const {createUpdateDownloader}=require('./src/shared/update-download');
   const updates=createUpdateChecker({version:APP_VERSION,supported:app.isPackaged&&process.platform==='darwin'&&process.arch==='arm64'});
+  const installer=createUpdateDownloader({temp:app.getPath('temp'),openPath:file=>shell.openPath(file),
+    emit:state=>push('bridge:update-download-state',state)});
   const updateRequestAllowed=event=>!!mainWindow&&!mainWindow.isDestroyed()&&event.sender===mainWindow.webContents&&
     !!event.senderFrame&&event.senderFrame===mainWindow.webContents.mainFrame;
-  ipcMain.handle('bridge:update-check',(event,manual)=>updateRequestAllowed(event)?updates.check({manual:manual===true}):null);
+  ipcMain.handle('bridge:update-check',async(event,manual)=>{
+    if(!updateRequestAllowed(event))return null;
+    const state=await updates.check({manual:manual===true});
+    return {...state,download:installer.state()};
+  });
+  ipcMain.handle('bridge:update-download',(event,version)=>{
+    const {update}=updates.state();
+    return updateRequestAllowed(event)&&update&&update.version===version?installer.start(update):null;
+  });
   ipcMain.handle('bridge:update-open',async(event,kind)=>{
-    if(!updateRequestAllowed(event)||!['release','download'].includes(kind))return false;
+    if(!updateRequestAllowed(event)||!['release','download','installer'].includes(kind))return false;
     const {update}=updates.state();
     if(!update)return false;
+    if(kind==='installer')return installer.open(update.version);
     try{await shell.openExternal(kind==='download'?update.downloadUrl:update.releaseUrl);return true;}catch{return false;}
   });
   let summary;

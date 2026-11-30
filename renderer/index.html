@@ -27,6 +27,7 @@
       <button class="nav-item" data-page="tasks" title="任务" aria-label="任务"><svg viewBox="0 0 24 24" aria-hidden="true"><g class="nav-outline"><path d="M9 5H5v15h14V5h-4m-6 0a3 3 0 0 1 6 0v2H9zm-1 7 1.5 1.5L13 10m-5 7h8"/></g><path class="nav-solid" fill-rule="evenodd" d="M8.5 4a3.6 3.6 0 0 1 7 0H18a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Zm1.5 1.5v1h4v-1a2 2 0 0 0-4 0Zm-1 8.4 1.2 1.1 3.7-3.7-1.1-1.1-2.6 2.5-.9-.9-1.1 1.1zm-1 3.3v1.4h8v-1.4z"/></svg><span class="nav-badge" id="exportTaskBadge" hidden>0</span></button>
       <button class="nav-item" data-page="api" title="API" aria-label="API"><svg viewBox="0 0 24 24" aria-hidden="true"><g class="nav-outline"><path d="M8 6.5 2.5 12 8 17.5m8-11 5.5 5.5-5.5 5.5m-2.5-14-3 17"/></g><path class="nav-solid" fill-rule="evenodd" d="M7.4 5.2 9 6.8 3.8 12 9 17.2 7.4 18.8.6 12zM16.6 5.2 23.4 12l-6.8 6.8-1.6-1.6 5.2-5.2L15 6.8zM13 3h2.2l-4.2 18H8.8z"/></svg></button>
       <button class="nav-item" data-page="logs" title="日志" aria-label="日志"><svg viewBox="0 0 24 24" aria-hidden="true"><g class="nav-outline"><path d="M5 3h10l4 4v14H5Zm10 0v5h4M8 11h8m-8 4h8m-8 3h5"/></g><path class="nav-solid" fill-rule="evenodd" d="M6 2.5h9.6L20 7v13a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 20V4.5a2 2 0 0 1 2-2Zm8.5 2V8h3.4l-3.4-3.5ZM8 10.5v1.4h8v-1.4H8Zm0 3.5v1.4h8V14H8Zm0 3.5v1.4h5v-1.4H8Z"/></svg></button>
+      <button class="nav-item update-nav" type="button" id="appUpdateNav" title="有新版本可用" aria-label="有新版本可用" aria-haspopup="dialog" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-4-4 4 4 4-4M5 16v4h14v-4"/></svg><span aria-hidden="true"></span></button>
       <button class="nav-item" data-page="settings" title="设置" aria-label="设置"><svg viewBox="0 0 24 24" aria-hidden="true"><g class="nav-outline"><path d="M3 6h4m4 0h10M3 12h10m4 0h4M3 18h5m4 0h9M7 4h4v4H7zm6 6h4v4h-4zm-5 6h4v4H8z"/></g><path class="nav-solid" fill-rule="evenodd" d="M3 5.15h3V4a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v1.15h10v1.7H11V8a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V6.85H3Zm0 6h9V10a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v1.15h4v1.7h-4V14a1 1 0 0 1-1 1h-3a1 1 0 0 1-1-1v-1.15H3Zm0 6h4V16a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v1.15h9v1.7h-9V20a1 1 0 0 1-1 1H8a1 1 0 0 1-1-1v-1.15H3Z"/></svg></button>
     </nav>
     <div class="sidebar-spacer"></div>
@@ -531,10 +532,8 @@
               <p class="hint" id="appUpdateStatus" role="status">尚未检查更新。</p>
               <div class="storage-actions">
                 <button class="quiet" id="appUpdateCheck" type="button">检查更新</button>
-                <button class="quiet" id="appUpdateNotes" type="button" hidden>查看更新说明</button>
-                <button class="primary" id="appUpdateDownload" type="button" hidden>下载新版</button>
+                <button class="primary" id="appUpdateDetails" type="button" aria-haspopup="dialog" hidden>查看新版</button>
               </div>
-              <p class="hint" id="appUpdateInstall" hidden>下载完成后，退出 ChatsHub，再将新版拖入「应用程序」替换旧版。</p>
             </section>
           </section>
           <section data-settings-panel="sources" class="settings-sources" hidden>
@@ -1073,6 +1072,18 @@
 </dialog>
 <script src="backup-ui.js"></script>
 <script src="task-center.js"></script>
+<dialog class="workspace-dialog update-dialog" id="appUpdateDialog" aria-labelledby="appUpdateTitle" aria-describedby="appUpdateVersion">
+  <header class="dialog-header"><div><h2 id="appUpdateTitle">软件更新</h2><p id="appUpdateVersion"></p></div><button class="dialog-close" id="appUpdateClose" type="button" aria-label="关闭更新窗口">×</button></header>
+  <div class="update-dialog-body">
+    <section aria-labelledby="appUpdateNotesTitle"><h3 id="appUpdateNotesTitle">本次更新</h3><div id="appUpdateNotes" class="update-notes" tabindex="0"></div></section>
+    <section class="update-progress-area" id="appUpdateProgressArea" hidden>
+      <p id="appUpdateProgressText" role="status"></p>
+      <progress id="appUpdateProgress" aria-label="安装包下载进度" max="100" value="0"></progress>
+      <small id="appUpdateBytes" class="hint" aria-hidden="true"></small>
+    </section>
+  </div>
+  <footer class="update-dialog-footer"><button class="quiet" id="appUpdateGithub" type="button">在 GitHub 查看</button><div><button class="quiet" id="appUpdateLater" type="button">稍后</button><button class="primary" id="appUpdateDownload" type="button">下载更新</button></div></footer>
+</dialog>
 <script src="release-updates.js"></script>
 <script src="renderer.js"></script>
 
