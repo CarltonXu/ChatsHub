@@ -304,6 +304,7 @@ code, pre { font-family: var(--mono); }
 .settings-subsection + .settings-subsection { margin-top: 24px; }
 .settings-subsection > .settings-heading { margin-bottom: 0; }
 .settings-subsection > .settings-heading h3 { margin: 0; font-size: 18px; }
+.app-updates > .hint { margin:6px 0 8px; }
 .settings-path { display: block; padding: 8px 12px; background: var(--raised); overflow-wrap: anywhere; }
 .check-list li, .switch-row { display: flex; align-items: center; gap: 8px; padding: 8px 0; }
 .check-list li + li { border-top: 1px solid var(--line); }

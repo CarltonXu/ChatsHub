@@ -526,6 +526,16 @@
                 <input type="checkbox" id="chkAutoLaunch" class="toggle-switch" role="switch" aria-labelledby="autoLaunchLabel" aria-describedby="autoLaunchDescription">
               </label>
             </section>
+            <section class="settings-subsection launch-settings app-updates" aria-labelledby="appUpdatesTitle">
+              <header class="settings-heading"><h3 id="appUpdatesTitle">软件更新</h3><p>检查 GitHub 上已公开的正式版本。</p></header>
+              <p class="hint" id="appUpdateStatus" role="status">尚未检查更新。</p>
+              <div class="storage-actions">
+                <button class="quiet" id="appUpdateCheck" type="button">检查更新</button>
+                <button class="quiet" id="appUpdateNotes" type="button" hidden>查看更新说明</button>
+                <button class="primary" id="appUpdateDownload" type="button" hidden>下载新版</button>
+              </div>
+              <p class="hint" id="appUpdateInstall" hidden>下载完成后，退出 ChatsHub，再将新版拖入「应用程序」替换旧版。</p>
+            </section>
           </section>
           <section data-settings-panel="sources" class="settings-sources" hidden>
             <header class="page-head" data-window-drag id="sourcePageHead">
@@ -1063,6 +1073,7 @@
 </dialog>
 <script src="backup-ui.js"></script>
 <script src="task-center.js"></script>
+<script src="release-updates.js"></script>
 <script src="renderer.js"></script>
 
 </body>

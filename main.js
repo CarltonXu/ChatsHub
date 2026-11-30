@@ -613,6 +613,17 @@ async function testApi(input) {
 
 // ---- IPC --------------------------------------------------------------------
 function registerIpc() {
+  const {createUpdateChecker}=require('./src/shared/release-updates');
+  const updates=createUpdateChecker({version:APP_VERSION,supported:app.isPackaged&&process.platform==='darwin'&&process.arch==='arm64'});
+  const updateRequestAllowed=event=>!!mainWindow&&!mainWindow.isDestroyed()&&event.sender===mainWindow.webContents&&
+    !!event.senderFrame&&event.senderFrame===mainWindow.webContents.mainFrame;
+  ipcMain.handle('bridge:update-check',(event,manual)=>updateRequestAllowed(event)?updates.check({manual:manual===true}):null);
+  ipcMain.handle('bridge:update-open',async(event,kind)=>{
+    if(!updateRequestAllowed(event)||!['release','download'].includes(kind))return false;
+    const {update}=updates.state();
+    if(!update)return false;
+    try{await shell.openExternal(kind==='download'?update.downloadUrl:update.releaseUrl);return true;}catch{return false;}
+  });
   let summary;
   const runningTaskCount=()=>Number(!!exportJob&&exportJob.task.status!=='choosing')+Number(!!backup?.isRunning())+Number(!!summary?.isRunning());
   let lastTaskCount;

@@ -1669,6 +1669,7 @@ async function init() {
   bindApiAudit();
   bindTaskCenter();
   bindBackupUI();
+  bindAppUpdates();
   renderAgentGuide();
   updateLogScrollUI();
   setTimeout(() => { if (startupMode === 'pending') updateSourceStartup(false); },1800);

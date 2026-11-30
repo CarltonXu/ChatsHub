@@ -1,4 +1,4 @@
-# ChatsHub v2.0.39 — 本地会话工作台（Mac 桌面版）
+# ChatsHub v2.0.40 — 本地会话工作台（Mac 桌面版）
 
 **自动归档**：从「设置 → 自动归档」创建微信或 WhatsApp Desktop 计划；在「任务 → 归档任务」查看进度。归档可用浏览器离线打开，详见 [自动归档说明](docs/automatic-archive.md)。
 
@@ -14,8 +14,8 @@
 
 ### 方式 A：直接用安装包（推荐）
 
-1. 解压 `ChatsHub-2.0.39-arm64-mac.zip`，把里面的 **ChatsHub** 拖到 **Applications（应用程序）** 文件夹。
-   （如果一并提供 `ChatsHub-2.0.39-arm64.dmg`，双击打开后同样拖到应用程序文件夹即可。）
+1. 解压 `ChatsHub-2.0.40-arm64-mac.zip`，把里面的 **ChatsHub** 拖到 **Applications（应用程序）** 文件夹。
+   （如果一并提供 `ChatsHub-2.0.40-arm64.dmg`，双击打开后同样拖到应用程序文件夹即可。）
 2. 首次打开时，因为应用**没有经过 Apple 签名**，macOS 会拦截。不要双击打开，改用：**右键点击应用 → 打开**，
    在弹出的对话框里再点 **打开**。之后就可以正常双击打开了。
    （如果右键菜单里没有“打开”，去 系统设置 → 隐私与安全性 → 安全性，下方点“仍要打开”。）
@@ -34,6 +34,8 @@ npm run dist
 构建完成后，Apple Silicon Mac 的 `dist/` 目录会生成 `.dmg` 和 `.zip`。本机完整构建使用 `vendor/wechat-runtime/macos-arm64/` 中锁定的两个原生库，无需同级 TraceMemo 仓库；构建会先校验摘要。安装包不附带 Chromium。
 
 GitHub Actions 不区分仓库可见性：PR 和 `main` 提交会生成带微信运行时的 DMG、ZIP 和 `SHA256SUMS.txt`。推送与 `package.json` 一致的 `v<版本>` 标签后，校验通过的安装包会上传到 Release 草稿；维护者检查后手动发布。第三方组件来源见 [运行时说明](vendor/wechat-runtime/README.md)。
+
+从「设置 → 通用 → 软件更新」可检查 GitHub Releases；安装版也会低频检查并提示新版。只提示已公开的稳定完整版，不读取草稿、测试包或 `no-wechat` 审查包，也不发送本机账户数据。点击「下载新版」打开 GitHub 下载；未签名版须手动退出并替换应用，不会自动安装或重启。
 
 ## 二、WhatsApp Web 登录
 
