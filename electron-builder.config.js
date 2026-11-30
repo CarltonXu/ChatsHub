@@ -1,6 +1,6 @@
 /**
  * electron-builder 配置。
- * - 目标：macOS arm64，产出 .dmg + .zip，不签名（无 Apple Developer 证书）。
+ * - 目标：macOS arm64，产出 .dmg + .zip，使用 ad-hoc 签名。
  * - WhatsApp Web 使用用户本机安装的浏览器，不打包 Chromium。
  */
 const extraResources = [
@@ -34,12 +34,13 @@ module.exports = {
   extraResources,
   asar: true,
   asarUnpack: ['src/storage/**', 'src/wechat/wechat-voice*.js', 'vendor/silk-wasm/**'],
+  afterPack: './scripts/sign-macos-adhoc.js',
   mac: {
     extendInfo: { NSSpeechRecognitionUsageDescription: '按需在本机将所选微信语音转成文字，不使用麦克风。' },
     target: macTargets,
     category: 'public.app-category.utilities',
     icon: 'build/ChatsHub.icns',
-    identity: null, // 不签名：没有 Apple Developer 证书
+    identity: null, // 禁用自动选择证书；afterPack 已执行 ad-hoc 签名。
     hardenedRuntime: false,
     gatekeeperAssess: false,
   },

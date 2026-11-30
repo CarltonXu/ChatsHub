@@ -41,10 +41,19 @@ jobs:
           dmg="dist/ChatsHub-$version-arm64.dmg"
           unzip -tq "$zip"
           hdiutil verify "$dmg"
+          extracted="$(mktemp -d)"
+          trap 'rm -rf "$extracted"' EXIT
+          ditto -x -k "$zip" "$extracted"
+          app="$extracted/ChatsHub.app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          signature="$(codesign -dv --verbose=4 "$app" 2>&1)"
+          grep -Fxq 'Signature=adhoc' <<< "$signature"
           for file in libWCDB.dylib libwcdb_api.dylib; do
-            unzip -p "$zip" "ChatsHub.app/Contents/Resources/wechat-runtime/$file" \
-              | cmp - "vendor/wechat-runtime/macos-arm64/$file"
+            cmp "$app/Contents/Resources/wechat-runtime/$file" \
+              "dist/mac-arm64/ChatsHub.app/Contents/Resources/wechat-runtime/$file"
           done
+          runtime="$app/Contents/Resources/wechat-runtime"
+          "$runtime/wechat-reader" "$runtime/libwcdb_api.dylib" '' probe '' 0 0 "$runtime" ''
           mv "$zip" "$dmg" review-packages/
           (cd review-packages && shasum -a 256 -- *.zip *.dmg > SHA256SUMS.txt)
       - uses: actions/upload-artifact@v4
@@ -70,5 +79,5 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
             --verify-tag --draft --title "ChatsHub $GITHUB_REF_NAME" \
-            --notes 'Unsigned macOS arm64 packages with the native WeChat reader. Review before publishing.' \
+            --notes 'Ad-hoc signed macOS arm64 packages with the native WeChat reader. Not Apple-notarized. Review before publishing.' \
             review-packages/*

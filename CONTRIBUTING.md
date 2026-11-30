@@ -17,8 +17,10 @@ npm run dist
 
 The full build uses the pinned files in `vendor/wechat-runtime/macos-arm64/`.
 `WECHAT_NATIVE_DIR` can override the directory with the same verified binaries.
-Public and private CI both build the full package. CI verifies the ZIP, DMG,
-and the bytes of both runtime libraries in the ZIP before uploading artifacts.
+Public and private CI both build the full package. The local build verifies
+the pinned input library checksums, then ad-hoc signs the packaged app. CI
+also verifies the ZIP, DMG and extracted app signature, confirms the archive
+contains the signed runtime, and probes it without reading account data.
 Pushing a matching version tag creates a release draft, not a public release.
 See the runtime notice before distributing a package.
 
