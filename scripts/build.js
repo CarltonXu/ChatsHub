@@ -29,7 +29,9 @@ try {
   } else if (process.platform === 'darwin') {
     console.log('[build] SKIP_WECHAT_RUNTIME=1：构建不包含微信原生读取运行时。');
   }
-  execFileSync(builder, ['--config', 'electron-builder.config.js', '--mac', '--arm64'], {
+  // Packaging never publishes, even on a CI tag. The release job publishes
+  // only after the packages have been verified.
+  execFileSync(builder, ['--config', 'electron-builder.config.js', '--mac', '--arm64', '--publish', 'never'], {
     cwd: ROOT,
     stdio: 'inherit',
     env,
