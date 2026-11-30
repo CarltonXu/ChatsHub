@@ -38,7 +38,7 @@ jobs:
           npm run dist
           mkdir review-packages
           zip="dist/ChatsHub-$version-arm64-mac.zip"
-          dmg="dist/ChatsHub-$version-arm64.dmg"
+          dmg="dist/chatshub-$version-arm64.dmg"
           unzip -tq "$zip"
           hdiutil verify "$dmg"
           extracted="$(mktemp -d)"

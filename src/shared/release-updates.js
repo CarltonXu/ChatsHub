@@ -17,8 +17,10 @@ function findUpdate(releases,current){
     const version=versionParts(release?.tag_name);
     if(!version||release.draft!==false||release.prerelease!==false||!release.published_at
         ||compare(version,installed)<=0||best&&compare(version,best.parts)<=0)continue;
-    const label=version.join('.'), tag=`v${label}`, name=`ChatsHub-${label}-arm64.dmg`;
-    if(release.tag_name!==tag||!release.assets?.some?.(asset=>asset?.name===name&&asset.state==='uploaded'&&asset.size>0))continue;
+    const label=version.join('.'), tag=`v${label}`;
+    const name=[`chatshub-${label}-arm64.dmg`,`ChatsHub-${label}-arm64.dmg`].find(candidate=>
+      release.assets?.some?.(asset=>asset?.name===candidate&&asset.state==='uploaded'&&asset.size>0));
+    if(release.tag_name!==tag||!name)continue;
     best={parts:version,version:label,releaseUrl:`${downloads}/tag/${tag}`,downloadUrl:`${downloads}/download/${tag}/${name}`};
   }
   if(!best)return null;

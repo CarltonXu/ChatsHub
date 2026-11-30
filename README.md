@@ -1,4 +1,4 @@
-# ChatsHub v2.0.41 — 本地会话工作台（Mac 桌面版）
+# ChatsHub v2.0.42 — 本地会话工作台（Mac 桌面版）
 
 **自动归档**：从「设置 → 自动归档」创建微信或 WhatsApp Desktop 计划；在「任务 → 归档任务」查看进度。归档可用浏览器离线打开，详见 [自动归档说明](docs/automatic-archive.md)。
 
@@ -14,8 +14,7 @@
 
 ### 方式 A：直接用安装包（推荐）
 
-1. 解压 `ChatsHub-2.0.41-arm64-mac.zip`，把里面的 **ChatsHub** 拖到 **Applications（应用程序）** 文件夹。
-   （如果一并提供 `ChatsHub-2.0.41-arm64.dmg`，双击打开后同样拖到应用程序文件夹即可。）
+1. 双击 `chatshub-2.0.42-arm64.dmg`，在 Finder 安装窗口把左边的 **ChatsHub** 拖到右边的 **Applications（应用程序）**。复制完成后弹出磁盘映像，再从「应用程序」打开 ChatsHub。也可以解压 `ChatsHub-2.0.42-arm64-mac.zip` 后手动拖入「应用程序」。
 2. 应用采用 **ad-hoc 自签名**，未使用 Apple Developer ID、未公证。如果 macOS 提示无法验证开发者，在确认安装包来自官方仓库且校验值一致后，可在 **系统设置 → 隐私与安全性** 中选择「仍要打开」。升级后若微信读取权限失效，请重新授权。
 3. 打开后按下面的“首次扫码登录”操作。
 

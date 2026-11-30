@@ -45,6 +45,15 @@ module.exports = {
     gatekeeperAssess: false,
   },
   dmg: {
-    window: { width: 540, height: 380 },
+    artifactName: 'chatshub-${version}-${arch}.${ext}',
+    title: 'ChatsHub',
+    background: 'build/dmg-background.png',
+    iconSize: 90,
+    iconTextSize: 12,
+    window: { width: 560, height: 330 },
+    contents: [
+      { x: 140, y: 166, type: 'file' },
+      { x: 420, y: 166, type: 'link', path: '/Applications' },
+    ],
   },
 };

@@ -15,6 +15,13 @@ test('offers only the newest published stable full arm64 release, using fixed Gi
   assert.equal(findUpdate(updates,'2.0.10'),null);
 });
 
+test('uses the new lowercase DMG name and prefers it when both names exist',()=>{
+  const latest=release('2.0.42');
+  latest.assets.push({name:'chatshub-2.0.42-arm64.dmg',state:'uploaded',size:100});
+  assert.equal(findUpdate([latest],'2.0.41').downloadUrl,
+    'https://github.com/CarltonXu/ChatsHub/releases/download/v2.0.42/chatshub-2.0.42-arm64.dmg');
+});
+
 test('deduplicates checks, rate-limits retry and keeps the last known download during outages',async()=>{
   let time=0,calls=0, online=true;
   const fetcher=async(url,options)=>{
