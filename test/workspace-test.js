@@ -55,6 +55,8 @@ async function main() {
     // Use a fake WhatsApp client; exercise real cache persistence, service hooks, and account transitions.
     let fake, account = 'a@c.us', fullReads = 0;
     const userData = path.join(root, 'service');
+    // Simulate a previously paired profile; a fresh profile waits for explicit login.
+    await fs.mkdir(path.join(userData,'.wwebjs_auth','session-whatsapp-api','Default','IndexedDB'),{recursive:true});
     const message = { id: { _serialized: fixture.id }, from: chat.id, body: 'incremental test', timestamp: 101, type: 'chat', getMentions: async () => [] };
     let mediaCalls = 0;
     const image = { ...message, id: { _serialized: 'img-1' }, type: 'image', hasMedia: true, downloadMedia: async () => { mediaCalls++; return { data: 'cGl4ZWw=', mimetype: 'image/png' }; } };
@@ -71,6 +73,11 @@ async function main() {
     }
     const id = require.resolve('whatsapp-web.js');
     require.cache[id] = { exports: { Client, LocalAuth: class {} } };
+    const browserOptions = require('../src/whatsapp/browser-options');
+    require.cache[require.resolve('../src/whatsapp/browser-options')].exports = {
+      ...browserOptions,
+      findBrowsers: () => ({installed:[{mode:'system-chrome',label:'Fixture browser',executablePath:'/fixture/browser'}]}),
+    };
     const { startService } = require('../src/whatsapp/wa-service');
     service = await startService({ port: Number(process.env.WORKSPACE_TEST_PORT || 6159), token: 'fixture-token', userDataPath: userData, webCache: true, log: () => {} });
     await eventually(() => service.getState() === 'ready');

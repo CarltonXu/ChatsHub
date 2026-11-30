@@ -48,7 +48,8 @@ async function main() {
       return;
     }
     const port = Number(process.env.DESKTOP_TEST_PORT || 6149);
-    svc = await startService({ port, token: 'fixture-token', source: 'desktop', desktopPath: db, log: () => {} });
+    let shared=false;
+    svc = await startService({ port, token: 'fixture-token', source: 'desktop', desktopPath: db, apiAccess:()=>shared, log: () => {} });
     const base = `http://127.0.0.1:${port}`;
     const get = (route, auth = true) => fetch(base + route, { headers: auth ? { Authorization: 'Bearer fixture-token' } : {}, signal: AbortSignal.timeout(15000) });
     const json = async (route) => {
@@ -80,7 +81,11 @@ async function main() {
     assert.equal((await get('/api/v1/chat_messages?chatId=missing')).status, 404);
     assert.equal((await json('/api/v1/contacts?q=ali')).contacts[0].name, 'Alice');
     assert.equal((await json('/api/v1/search?q=' + encodeURIComponent("it's"))).hits[0].message.body, "It's ready");
+    assert.deepEqual((await json('/api/v2/sources')).sources,[],'a source is private by default');
+    shared=true;
+    assert.equal(svc.setApiAccess(true),true);
     const {sources}=await json('/api/v2/sources');
+    assert.equal(sources.length,1);
     assert.equal(sources[0].capabilities.messagePagination,true);
     const apiGroup=await fetch(`${base}/api/v2/exports/group`,{method:'POST',headers:{Authorization:'Bearer fixture-token','Content-Type':'application/json'},
       body:JSON.stringify({sourceId:sources[0].id,conversationId:'2@g.us',limit:1,maxPages:2,format:'json'}),signal:AbortSignal.timeout(15000)});
