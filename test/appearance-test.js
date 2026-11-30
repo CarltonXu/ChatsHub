@@ -1,0 +1,103 @@
+'use strict';
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { test } = require('node:test');
+const vm = require('node:vm');
+const read = (name) => fs.readFileSync(path.join(__dirname, '..', name), 'utf8');
+const tick = () => new Promise((resolve) => setImmediate(resolve));
+
+test('appearance IPC defaults to System, persists the choice, and rolls back on write failure', () => {
+  const js = read('main.js');
+  const handlers = new Map();
+  const config = { autoLaunch: true, appearance: 'invalid' };
+  const nativeTheme = { themeSource: 'system' };
+  let saved, fail = false;
+  const ipcMain = { handle: (name, handler) => handlers.set(name, handler) };
+  const saveConfig = (strict) => {
+    assert.equal(strict, true);
+    if (fail) throw new Error('write failed');
+    saved = { ...config };
+  };
+  vm.runInNewContext(js.slice(js.indexOf('const appearanceModes ='), js.indexOf('const validApiPort =')) +
+    js.slice(js.indexOf("  ipcMain.handle('bridge:get-appearance'"), js.indexOf("  ipcMain.handle('bridge:get-auto-launch'")),
+  { config, ipcMain, nativeTheme, saveConfig });
+  const get = handlers.get('bridge:get-appearance');
+  const set = (mode) => handlers.get('bridge:set-appearance')(null, mode);
+  assert.equal(get().mode, 'system');
+  assert.equal(set({ mode: 'dark' }).ok, false);
+  assert.equal(set('dark').ok, true);
+  assert.deepEqual(saved, { autoLaunch: true, appearance: 'dark' });
+  assert.equal(nativeTheme.themeSource, 'dark');
+  fail = true;
+  assert.equal(set('light').ok, false);
+  assert.equal(get().mode, 'dark');
+  assert.equal(nativeTheme.themeSource, 'dark');
+  fail = false;
+  assert.equal(set('system').ok, true);
+  assert.equal(saved.appearance, 'system');
+  assert.equal(nativeTheme.themeSource, 'system');
+  assert.match(js, /loadConfig\(\);[\s\S]*?nativeTheme\.themeSource = appearanceMode\(\);[\s\S]*?createWindow\(\);/);
+});
+
+test('appearance panel restores selection, handles keyboard-paced changes, and recovers from a failed save', async () => {
+  const html = read('renderer/index.html');
+  assert.match(html, /data-setting="general"[^\n]*<strong>通用<\/strong>/);
+  assert.match(html, /data-settings-panel="general"[\s\S]+?id="appearancePicker"[\s\S]+?id="chkAutoLaunch"/);
+  const options = [...html.matchAll(/name="appearance" value="([^"]+)"/g)].map(([, value]) => ({ value, checked: false }));
+  assert.deepEqual(options.map(({value}) => value), ['system','light','dark']);
+  let change;
+  const picker = { disabled: true, querySelectorAll: () => options, addEventListener: (_, listener) => { change = listener; } };
+  const note = { textContent: '' };
+  const calls = [];
+  let finishFirst;
+  const first = new Promise((resolve) => { finishFirst = resolve; });
+  const bridge = {
+    getAppearance: async () => ({ mode: 'dark' }),
+    setAppearance: async (mode) => { calls.push(mode); return mode === 'system' ? first : { ok: false }; },
+  };
+  await vm.runInNewContext(read('renderer/appearance.js'), { document: { getElementById: (id) => id === 'appearancePicker' ? picker : note }, window: {bridge} });
+  const checked = () => options.find((option) => option.checked)?.value;
+  const select = (mode) => { for (const option of options) option.checked = option.value === mode; change({ target: options.find((option) => option.checked) }); };
+  assert.equal(picker.disabled, false);
+  assert.equal(checked(), 'dark');
+  select('system');
+  select('light');
+  await tick();
+  assert.deepEqual(calls, ['system']);
+  assert.equal(checked(), 'light');
+  finishFirst({ok:true,mode:'system'});
+  await tick();
+  assert.deepEqual(calls, ['system','light']);
+  assert.equal(checked(), 'system');
+  assert.match(note.textContent, /未能保存/);
+});
+
+test('dark mode separates menu rail, conversation list and reading pane with neutral surfaces', () => {
+  const css=read('renderer/styles.css');
+  const tokens=block=>Object.fromEntries([...block.matchAll(/--([\w-]+):\s*(#[\da-f]{6});/gi)].map(([,k,v])=>[k,v]));
+  const darkBlock=css.match(/@media \(prefers-color-scheme: dark\) \{\s*:root \{([^}]+)\}/)[1];
+  const dark=tokens(darkBlock);
+  for(const name of ['surface','dark-inbox','dark-inbox-head','raised','selected-surface','sent-surface','primary-fill','ui-accent-wash']) {
+    assert.match(dark[name],/^#([\da-f]{2})\1[\da-f]{2}$/i,name);
+  }
+  assert.equal(dark['dark-rail'],'#4b4b53');
+  assert.equal(dark['dark-inbox'],'#2f2f30');
+  assert.equal(dark.surface,'#1e1e1f');
+  assert.notEqual(dark['selected-surface'],dark['dark-inbox']);
+  assert.notEqual(dark.success,dark['ui-accent']);
+  const luminance=hex=>[0.2126,0.7152,0.0722].reduce((sum,weight,i)=>{
+    const c=parseInt(hex.slice(1+2*i,3+2*i),16)/255;
+    return sum+weight*(c<=0.04045?c/12.92:((c+0.055)/1.055)**2.4);
+  },0);
+  for(const [fg,bg] of [[dark.ink,dark.surface],[dark['ink-faint'],dark['dark-inbox']],[dark['ink-faint'],dark['selected-surface']],['#ffffff',dark['primary-fill']],['#ffffff',dark['primary-hover']]]) {
+    const [lo,hi]=[luminance(fg),luminance(bg)].sort((a,b)=>a-b);
+    assert.ok((hi+0.05)/(lo+0.05)>=4.5,`${fg} on ${bg}`);
+  }
+  assert.match(css,/#sidebar \{ background: var\(--dark-rail\)/);
+  assert.match(css,/\.inbox-pane, \.inbox-foot \{ background: var\(--dark-inbox\)/);
+  assert.match(css,/--ui-accent: #167b5d;/,'light theme keeps its green accent');
+  const storageCss=read('renderer/storage-prototype.css');
+  assert.match(storageCss,/--sp-select: #0a8f5c;/);
+  assert.match(storageCss,/@media \(prefers-color-scheme: dark\)[\s\S]*?--sp-select: var\(--primary-fill\)/);
+});

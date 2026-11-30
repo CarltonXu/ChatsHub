@@ -1,0 +1,1069 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ChatsHub</title>
+<script>if (window.bridge?.integratedTitleBar) document.documentElement.classList.add('integrated-titlebar');</script>
+<link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="storage-prototype.css">
+</head>
+<body>
+<div id="app">
+  <aside id="sidebar" data-window-drag>
+    <div class="brand">
+      <picture class="brand-art">
+        <source media="(prefers-color-scheme: dark)" srcset="logo-dark.png">
+        <img class="brand-icon" src="logo.png" alt="" width="48" height="48">
+      </picture>
+      <div class="brand-text">
+        <div class="brand-name">ChatsHub</div>
+        <div class="brand-sub" id="brandVersion">v—</div>
+      </div>
+    </div>
+    <nav aria-label="工作台导航">
+      <button class="nav-item active" data-page="chats" aria-current="page" title="会话" aria-label="会话"><svg viewBox="0 0 24 24" aria-hidden="true"><g class="nav-outline"><path d="M21 11.2c0 4.1-4 7.3-9 7.3-1.1 0-2.1-.1-3.1-.4L4.4 21l1-4.4C3.9 15.2 3 13.3 3 11.2 3 7.2 7 4 12 4s9 3.2 9 7.2Z"/></g><path class="nav-solid" fill-rule="evenodd" d="M21.5 11.2c0 4.4-4.2 7.8-9.5 7.8-1 0-2-.1-2.9-.4l-4.6 2.8.9-4.5c-1.8-1.5-2.9-3.5-2.9-5.7C2.5 6.9 6.7 3.5 12 3.5s9.5 3.4 9.5 7.7Z"/></svg></button>
+      <button class="nav-item" data-page="storage" title="空间" aria-label="空间"><svg viewBox="0 0 24 24" aria-hidden="true"><g class="nav-outline"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M3 13h18m-5 3h2"/></g><path class="nav-solid" fill-rule="evenodd" d="M5.5 4.5h13a3 3 0 0 1 3 3v9a3 3 0 0 1-3 3h-13a3 3 0 0 1-3-3v-9a3 3 0 0 1 3-3ZM4 12.5v1.4h16v-1.4H4Zm11.2 3.1v1.4h3.3v-1.4h-3.3Z"/></svg></button>
+      <button class="nav-item" data-page="tasks" title="任务" aria-label="任务"><svg viewBox="0 0 24 24" aria-hidden="true"><g class="nav-outline"><path d="M9 5H5v15h14V5h-4m-6 0a3 3 0 0 1 6 0v2H9zm-1 7 1.5 1.5L13 10m-5 7h8"/></g><path class="nav-solid" fill-rule="evenodd" d="M8.5 4a3.6 3.6 0 0 1 7 0H18a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Zm1.5 1.5v1h4v-1a2 2 0 0 0-4 0Zm-1 8.4 1.2 1.1 3.7-3.7-1.1-1.1-2.6 2.5-.9-.9-1.1 1.1zm-1 3.3v1.4h8v-1.4z"/></svg><span class="nav-badge" id="exportTaskBadge" hidden>0</span></button>
+      <button class="nav-item" data-page="api" title="API" aria-label="API"><svg viewBox="0 0 24 24" aria-hidden="true"><g class="nav-outline"><path d="M8 6.5 2.5 12 8 17.5m8-11 5.5 5.5-5.5 5.5m-2.5-14-3 17"/></g><path class="nav-solid" fill-rule="evenodd" d="M7.4 5.2 9 6.8 3.8 12 9 17.2 7.4 18.8.6 12zM16.6 5.2 23.4 12l-6.8 6.8-1.6-1.6 5.2-5.2L15 6.8zM13 3h2.2l-4.2 18H8.8z"/></svg></button>
+      <button class="nav-item" data-page="logs" title="日志" aria-label="日志"><svg viewBox="0 0 24 24" aria-hidden="true"><g class="nav-outline"><path d="M5 3h10l4 4v14H5Zm10 0v5h4M8 11h8m-8 4h8m-8 3h5"/></g><path class="nav-solid" fill-rule="evenodd" d="M6 2.5h9.6L20 7v13a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 20V4.5a2 2 0 0 1 2-2Zm8.5 2V8h3.4l-3.4-3.5ZM8 10.5v1.4h8v-1.4H8Zm0 3.5v1.4h8V14H8Zm0 3.5v1.4h5v-1.4H8Z"/></svg></button>
+      <button class="nav-item" data-page="settings" title="设置" aria-label="设置"><svg viewBox="0 0 24 24" aria-hidden="true"><g class="nav-outline"><path d="M3 6h4m4 0h10M3 12h10m4 0h4M3 18h5m4 0h9M7 4h4v4H7zm6 6h4v4h-4zm-5 6h4v4H8z"/></g><path class="nav-solid" fill-rule="evenodd" d="M3 5.15h3V4a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v1.15h10v1.7H11V8a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V6.85H3Zm0 6h9V10a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v1.15h4v1.7h-4V14a1 1 0 0 1-1 1h-3a1 1 0 0 1-1-1v-1.15H3Zm0 6h4V16a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v1.15h9v1.7h-9V20a1 1 0 0 1-1 1H8a1 1 0 0 1-1-1v-1.15H3Z"/></svg></button>
+    </nav>
+    <div class="sidebar-spacer"></div>
+    <div class="account-card" id="accountCard">
+      <div class="account-avatar" aria-hidden="true">
+        <div class="avatar" id="acctAvatar">未</div>
+        <span class="dot dot-idle" id="acctDot"></span>
+      </div>
+      <div class="acct-info">
+        <div class="acct-name" id="acctName">启动中…</div>
+        <div class="acct-wid" id="acctWid">—</div>
+      </div>
+    </div>
+  </aside>
+
+  <main id="content">
+    <!-- 会话 -->
+    <section class="page active" id="page-chats" aria-label="会话">
+      <div class="chat-connection-banner" id="chatConnectionBanner" data-window-drag>
+        <p id="chatConnectionMessage" role="status">正在检查已配置的连接…</p>
+        <div class="chat-connection-actions"><button type="button" id="btnChatReconnect" hidden>重新连接</button><button type="button" id="btnChatManageSources" class="quiet" hidden>管理数据源</button></div>
+      </div>
+      <div class="chat-workspace" id="waWorkspace">
+        <section class="inbox-pane" aria-label="WhatsApp 会话">
+          <header class="inbox-header" data-window-drag>
+            <div class="inbox-page-heading"><h2>会话</h2><p class="page-lede">浏览已连接平台的本机记录</p></div>
+            <div class="inbox-source-row">
+              <div class="conversation-sources" role="group" aria-label="会话来源">
+                <button type="button" id="chatWa" aria-pressed="true" aria-controls="waWorkspace"><span class="dot" id="chatWaDot" aria-hidden="true"></span>WhatsApp</button>
+                <button type="button" id="chatWx" aria-pressed="false" aria-controls="wxWorkspace"><span class="dot" id="chatWxDot" aria-hidden="true"></span>微信</button>
+              </div>
+              <button type="button" class="quiet manage-chat-source" id="manageChatSource" aria-label="管理数据源" title="管理数据源"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16M8 5v4m8 1v4m-6 1v4"/></svg></button>
+            </div>
+            <div class="search-row">
+              <input id="chatSearch" type="search" placeholder="搜索已加载的会话" aria-label="搜索已加载的会话" disabled>
+              <button id="btnRefreshChats" aria-label="刷新会话" title="刷新会话" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M20 12a8 8 0 1 0-2 5"/></svg></button>
+            </div>
+          </header>
+          <div class="request-region request-region-fill"><div class="inbox-scroll">
+            <div id="chatList" class="conversation-list"></div>
+            <p id="chatsEmpty" class="muted empty-note" role="status">连接后将在这里显示会话。</p>
+          </div>
+          </div>
+          <details id="chatSyncPanel" class="chat-sync-drawer">
+            <summary><span>会话读取详情</span><span id="chatSyncBrief" class="muted">等待连接</span></summary>
+            <ol id="chatSyncSteps" class="chat-sync-steps"><li>从 Web 读取</li><li>排序与整理</li><li>返回列表</li></ol>
+            <p class="hint" id="chatSyncDetail" role="status">连接成功后自动读取一次</p>
+          </details>
+          <footer class="chat-foot inbox-foot"><div class="inbox-foot-meta"><strong id="chatsCount">最近会话</strong><span id="chatSourceLabel">WhatsApp Web</span></div><button id="btnWorkspaceSearch" class="quiet workspace-search-link">跨会话搜索</button></footer>
+        </section>
+        <section class="thread-pane" aria-labelledby="chatDetailTitle">
+          <header class="thread-header" data-window-drag>
+            <div class="thread-identity">
+              <button id="btnBackToChats" class="thread-back" aria-label="返回会话列表"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg></button>
+              <span class="thread-avatar" id="threadAvatar" aria-hidden="true">聊</span>
+              <div class="thread-heading"><h3 id="chatDetailTitle">聊天记录</h3><p id="threadSubtitle" class="muted">只读浏览</p></div>
+            </div>
+            <div class="thread-tools" id="threadTools" role="group" aria-label="当前会话工具" hidden>
+              <div class="thread-search">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4 4"/></svg>
+                <input id="messageSearch" type="search" placeholder="搜索当前记录" aria-label="搜索当前记录" disabled>
+              </div>
+              <div class="thread-actions">
+                <div class="thread-view-switch" role="group" aria-label="会话内容视图">
+                  <button type="button" id="btnThreadMessages" aria-pressed="true" aria-controls="waThreadViewport">消息</button>
+                  <button type="button" id="btnSummarizeThread" aria-pressed="false" aria-controls="summaryThreadPane" disabled>摘要</button>
+                </div>
+                <button type="button" id="btnExportThread" disabled>导出</button>
+                <button type="button" id="btnLoadAllMessages" aria-describedby="threadCoverageNote" disabled>读取历史</button>
+              </div>
+            </div>
+          </header>
+          <div class="thread-content" id="waSummarySlot">
+          <div class="thread-viewport request-region" id="waThreadViewport">
+            <div id="messageList" class="message-list" tabindex="0" aria-label="聊天记录"><div class="message-stack" id="messageStack"></div></div>
+            <button type="button" id="btnOldestMessage" class="thread-jump thread-jump-start" aria-controls="messageList" aria-label="跳到最早已读消息" title="跳到最早已读消息" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V6m-5 5 5-5 5 5"/></svg></button>
+            <button type="button" id="btnNewestMessage" class="thread-jump thread-jump-end" aria-controls="messageList" aria-label="跳到最新消息" title="跳到最新消息" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v13m-5-5 5 5 5-5"/></svg></button>
+          </div>
+            <section id="summaryThreadPane" class="summary-thread-pane" aria-label="当前会话摘要" hidden>
+              <div class="summary-thread-heading"><div><h3>会话摘要</h3><p class="hint" id="summaryChat"></p></div><button type="button" id="btnBackFromSummary" class="quiet">返回消息</button></div>
+      <div class="summary-workbench">
+        <form id="summaryForm" class="card summary-form">
+          <h3>生成摘要</h3><p class="hint">先检查可读范围，再确认生成。离开页面不会取消正在处理的任务。</p>
+          <div class="choice-row" aria-label="摘要时间范围"><button type="button" class="choice" data-summary-days="7">近 7 天</button><button type="button" class="choice" data-summary-days="30">近 30 天</button><button type="button" class="choice" data-summary-days="custom">自定义</button><button type="button" class="choice" data-summary-days="all">全部可读记录</button></div>
+          <div class="date-range" id="summaryDates" hidden><label>开始日期<input id="summaryFrom" type="date"></label><label>结束日期<input id="summaryUntil" type="date"></label></div>
+          <label class="summary-model-field">摘要模型<select id="summaryModel"></select></label>
+          <p id="summaryScope" class="summary-scope" aria-live="polite"></p><p class="hint" id="summaryModelHint"></p>
+          <div class="guide-actions"><button type="submit" class="primary" id="btnGenerateSummary" disabled>检查可读范围</button><button type="button" id="btnCancelSummary" hidden>取消任务</button><button type="button" class="quiet" id="btnOpenSummaryModels">配置模型</button></div>
+          <p id="summaryNote" class="hint" role="status"></p>
+        </form>
+        <section class="card summary-preview" aria-labelledby="summaryPreviewTitle">
+          <header class="section-heading"><h3 id="summaryPreviewTitle">摘要预览</h3><label>历史记录 <select id="summaryHistorySelect" disabled></select></label></header>
+          <p id="summaryHistoryNote" class="hint" role="status"></p><p id="summaryEmpty" class="summary-empty">这个会话还没有摘要。选择范围和模型后生成第一份摘要。</p>
+          <section id="summaryResults" class="summary-results" aria-label="摘要结果" hidden></section>
+        </section>
+      </div>
+            </section>
+          </div>
+          <footer class="chat-foot thread-foot"><div id="threadCoverage" class="thread-coverage" role="status" hidden><strong id="threadScope"></strong><span id="threadRange"></span><span id="threadCoverageNote"></span><span id="threadMatch" hidden></span></div></footer>
+        </section>
+      </div>
+      <div class="chat-workspace" id="wxWorkspace" hidden>
+        <section class="inbox-pane wx-inbox" aria-label="微信会话">
+          <header class="inbox-header" data-window-drag>
+            <div class="inbox-page-heading"><h2>会话</h2><p class="page-lede">浏览已连接平台的本机记录</p></div>
+            <div class="inbox-source-row">
+              <div class="conversation-sources" role="group" aria-label="会话来源">
+                <button type="button" id="chatWaInWx" aria-pressed="false" aria-controls="waWorkspace"><span class="dot" id="chatWaDotInWx" aria-hidden="true"></span>WhatsApp</button>
+                <button type="button" id="chatWxInWx" aria-pressed="true" aria-controls="wxWorkspace"><span class="dot" id="chatWxDotInWx" aria-hidden="true"></span>微信</button>
+              </div>
+              <button type="button" class="quiet manage-chat-source" id="manageWxChatSource" aria-label="管理数据源" title="管理数据源"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16M8 5v4m8 1v4m-6 1v4"/></svg></button>
+            </div>
+            <div class="search-row"><input type="search" id="wxChatSearch" aria-label="搜索已加载的会话" placeholder="搜索已加载的会话"><button id="wxRefreshChats" aria-label="刷新会话" title="刷新会话" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M20 12a8 8 0 1 0-2 5"/></svg></button></div>
+          </header>
+          <div class="request-region request-region-fill"><div class="inbox-scroll" id="wxSessionScroll"><div class="conversation-list" id="wxChats"></div></div></div>
+          <footer class="chat-foot inbox-foot"><div class="inbox-foot-meta"><strong id="wxChatNote" role="status"></strong><span id="wxInboxStatus">未连接</span></div><button id="wxSearchAccount" class="quiet workspace-search-link" disabled>跨会话搜索</button></footer>
+        </section>
+        <section class="thread-pane wx-thread" aria-labelledby="wxThreadTitle">
+          <header class="thread-header" data-window-drag>
+            <div class="thread-identity"><button type="button" id="wxBackToChats" class="thread-back" aria-label="返回微信会话列表"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg></button><span class="thread-avatar" id="wxThreadAvatar" aria-hidden="true">聊</span><div class="thread-heading"><h3 id="wxThreadTitle">聊天记录</h3><p class="muted" id="wxThreadSubtitle">只读浏览</p></div></div>
+            <div class="thread-tools" id="wxThreadTools" role="group" aria-label="当前微信会话工具" hidden>
+              <div class="thread-search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4 4"/></svg><input type="search" id="wxMessageSearch" aria-label="搜索当前记录" placeholder="搜索当前记录"></div>
+              <div class="thread-actions">
+                <div class="thread-view-switch" role="group" aria-label="会话内容视图">
+                  <button type="button" id="wxThreadMessages" aria-pressed="true" aria-controls="wxThreadViewport">消息</button>
+                  <button type="button" id="wxSummarize" aria-pressed="false" aria-controls="summaryThreadPane">摘要</button>
+                </div>
+                <button type="button" id="wxSearchHistory">搜索历史</button><button type="button" id="wxExport" disabled>导出</button><button type="button" id="wxMoreMessages" hidden>读取历史</button><button type="button" id="wxRetryThread" hidden>重试读取</button>
+              </div>
+            </div>
+          </header>
+          <div class="thread-content" id="wxSummarySlot">
+          <div class="thread-viewport request-region" id="wxThreadViewport">
+            <div id="wxMessages" class="message-list" tabindex="0" aria-label="微信聊天记录"><div class="message-stack" id="wxMessageStack"></div></div>
+            <button type="button" id="wxLatestMessages" class="thread-jump thread-jump-end" aria-controls="wxMessages" aria-label="跳到最新消息" title="跳到最新消息" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v13m-5-5 5 5 5-5"/></svg></button>
+          </div>
+          </div>
+          <footer class="chat-foot thread-foot"><div id="wxMessageNote" class="thread-coverage" role="status">请选择微信会话</div></footer>
+        </section>
+      </div>
+    </section>
+
+    <section class="page workspace-page storage-page" id="page-storage" aria-labelledby="storageTitle">
+      <div class="app-shell">
+        <div class="app-titlebar workspace-header" data-window-drag><div class="t" id="storageTitle"><h2>空间</h2><p class="page-lede">查看微信缓存占用，选择要保留或清理的文件</p></div><div class="scan-state"><span class="pulse"></span><span id="storageAccount"></span></div><button type="button" class="btn btn-ghost" id="storageConnect" hidden>连接微信</button></div>
+        <p id="storageStatus" class="storage-status" role="status" aria-live="polite"></p>
+        <div id="storagePending" class="storage-pending" hidden></div>
+        <div class="app-body">            <nav class="app-side" aria-label="空间导航">
+              <div class="side-label">空间</div>
+              <button class="side-item active" type="button" data-storage-view="overview" aria-pressed="true">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg>
+                扫描总览
+              </button>
+              <button class="side-item" type="button" data-storage-view="space" aria-pressed="false">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/><path d="M11 8v3l2 2"/></svg>
+                空间透镜
+              </button>
+              <button class="side-item" type="button" data-storage-view="advice" aria-pressed="false">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6m-5 3h4M9 15c0-1.5-3-2.3-3-6a6 6 0 1 1 12 0c0 3.7-3 4.5-3 6"/></svg>
+                AI 建议
+              </button>
+              <button class="side-item" type="button" data-storage-view="similar" aria-pressed="false">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.5" cy="8" r="3.5"/><path d="M4 20c.8-3.2 3.4-5 6.5-5s5.7 1.8 6.5 5"/><circle cx="19" cy="17" r="3.2"/><path d="m21.3 19.3 1.7 1.7"/></svg>
+                找相似
+              </button>
+              <div class="side-label">数据源</div>
+              <div class="side-src"><span class="app-src-dot" style="background:#07c160"></span>微信<span class="sz" id="storageSourceWx">—</span></div>
+              <div class="side-src"><span class="app-src-dot" style="background:#25d366"></span>WhatsApp<span class="sz">未接入</span></div>
+              <div class="side-foot">照片、视频与图像特征不上传。外部文本筛选需确认。</div>
+            </nav>
+
+<div class="app-main">
+      <section id="storageHistoryState" class="storage-history-state" aria-labelledby="storageHistoryTitle">
+        <div class="storage-history-card">
+          <span id="storageHistorySpinner" class="wx-media-spinner" aria-hidden="true"></span>
+          <div role="status"><h3 id="storageHistoryTitle">正在读取上次扫描记录…</h3><p id="storageHistoryHint">读取本机索引，不会重新扫描文件。</p></div>
+          <button class="quiet" id="storageHistoryRetry" type="button" hidden>重新读取</button>
+        </div>
+      </section>
+      <section id="storageIntro" class="storage-scan-desk" data-phase="idle" aria-labelledby="storageScanTitle" hidden>
+        <svg class="storage-scan-symbols" aria-hidden="true" width="0" height="0"><defs>
+          <symbol id="storageGlyphPhoto" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="9" r="1.4"/><path d="m4 17 5-4 3 3 4-5 4 4"/></symbol>
+          <symbol id="storageGlyphVideo" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="3"/><path d="m10 9 5 3-5 3z"/></symbol>
+          <symbol id="storageGlyphDoc" viewBox="0 0 24 24"><path d="M7 3h7l5 5v11a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zm6 0v6h6M9 13h6m-6 4h5"/></symbol>
+        </defs></svg>
+        <div class="storage-scan-art" aria-hidden="true">
+          <div class="storage-scan-grid"></div><div class="storage-scan-axis"></div>
+          <div class="storage-scan-flight" data-kind="photo"><svg><use href="#storageGlyphPhoto"/></svg></div>
+          <div class="storage-scan-flight" data-kind="video"><svg><use href="#storageGlyphVideo"/></svg></div>
+          <div class="storage-scan-flight" data-kind="document"><svg><use href="#storageGlyphDoc"/></svg></div>
+          <div class="storage-scan-flight" data-kind="photo"><svg><use href="#storageGlyphPhoto"/></svg></div>
+          <div class="storage-scan-flight" data-kind="video"><svg><use href="#storageGlyphVideo"/></svg></div>
+          <div class="storage-scan-flight" data-kind="document"><svg><use href="#storageGlyphDoc"/></svg></div>
+          <div class="storage-scan-target"><svg viewBox="0 0 80 80"><circle cx="40" cy="40" r="38" stroke-dasharray="4 6"/><circle cx="40" cy="40" r="30"/><path d="M40 7v6m0 54v6M7 40h6m54 0h6"/></svg></div>
+          <div class="storage-scan-lens"><svg viewBox="0 0 80 80"><circle cx="36" cy="35" r="20"/><path d="m50 50 16 16M27 35h18m-9-9v18"/></svg><i></i></div>
+        </div>
+        <div class="storage-scan-copy">
+          <span class="storage-scan-kicker" id="storageScanTag">本机索引</span>
+          <h3 id="storageScanTitle">把微信文件盘点一遍</h3>
+          <p id="storageScanDescription">找出最占空间的图片、视频和附件。只读取，不修改微信文件。</p>
+          <ol id="storageScanSteps" class="storage-scan-steps" aria-label="扫描阶段" hidden>
+            <li data-scan-step="prepare">准备</li><li data-scan-step="scan">盘点文件</li><li data-scan-step="hash">核对重复</li><li data-scan-step="attribute">匹配来源</li><li data-scan-step="publish">整理结果</li>
+          </ol>
+          <dl id="storageScanMetrics" class="storage-scan-metrics" hidden>
+            <div><dt>已盘点文件</dt><dd id="storageScanFiles">0</dd></div><div><dt>文件体积</dt><dd id="storageScanBytes">0 B</dd></div><div><dt>跳过</dt><dd id="storageScanSkipped">0</dd></div>
+          </dl>
+          <p id="storageScanDiagnostic" class="storage-scan-diagnostic" hidden></p>
+          <button class="primary" id="storageScanPrimary" type="button" hidden>开始扫描</button>
+          <button class="quiet" id="storageCancel" type="button" hidden>取消扫描</button>
+          <button class="quiet" id="storageScanLast" type="button" hidden>查看上次结果</button>
+        </div>
+      </section>
+          <div id="storageWorkbench" hidden>
+            <section id="storageAttachmentIndex" class="storage-index-status" aria-label="微信附件历史索引" hidden>
+              <div><strong>微信附件历史</strong><p id="storageAttachmentIndexNote" class="hint" role="status"></p></div>
+              <button class="quiet" id="storageAttachmentIndexAction" type="button">建立附件索引</button>
+            </section>
+            <section id="storageOverviewPanel" class="view"><div class="view-head"><div><h3>扫描总览</h3><p>查看缓存总量、文件分类和可供复核的候选。按会话查看占用，请打开「空间透镜」。</p></div><div class="head-actions"><button id="storageAllFiles" class="btn btn-ghost" type="button">全部文件</button><button id="storageDocuments" class="btn btn-ghost" type="button">文档与附件</button><button class="btn btn-primary" id="storageScan" type="button" hidden>重新扫描</button></div></div>
+              <div class="request-region"><div class="stat-grid" id="storageOverviewData"><div class="stat"><div class="k">缓存总占用</div><div class="v" id="storageTotal">—</div><div class="d" id="storageWxMeta">—</div></div><div class="stat hot"><div class="k">预览缓存候选</div><div class="v" id="storageCandidateBytes">—</div><div class="d">可复核的预览缓存估算，不代表可安全删除</div></div><div class="stat"><div class="k">缓存文件数</div><div class="v" id="storageFileCount">—</div><div class="d" id="storageTotalMeta">—</div></div><div class="stat"><div class="k">90 天未打开</div><div class="v">—</div><div class="d">微信未提供打开记录</div></div></div></div>
+              <div class="diskbar"><div class="lbl"><span id="storageDiskTotal">微信所在磁盘 · —</span><b id="storageDiskAvailable">—</b></div><div id="storageMeter"></div></div><div id="storageCategories" class="cat-grid"></div></section>
+            <section id="storageDistribution" class="view" hidden><div class="view-head"><div><h3>空间透镜</h3><p>在会话、大小、类型和修改时间之间切换；点左侧一项，在右侧查看范围和大文件。</p></div></div>
+              <div class="request-region"><div class="lens-summary" id="storageLensSummary"></div></div>
+              <div class="lens-controls"><span class="fl">维度</span><div class="seg" id="storageLensModes"><button type="button" class="on" data-lens-mode="chat">按会话</button><button type="button" data-lens-mode="size">全局文件大小</button><button type="button" data-lens-mode="type">文件类型</button><button type="button" data-lens-mode="age">修改时间</button></div></div>
+              <div class="lens-controls"><span class="fl">来源</span><div class="seg"><button class="on" type="button" data-lens-source="all">全部</button><button type="button" data-lens-source="wx">微信</button><button type="button" disabled>WhatsApp · 未接入</button></div></div>
+              <div class="lens-wrap">
+                <div class="lens-list-pane">
+                  <div id="storageLensSearchTools" class="lens-search-tools">
+                    <div class="lens-search-head"><h4>会话列表</h4><span class="hint">按占用排序</span></div>
+                    <div class="lens-search-fields">
+                      <input id="storageLensQuery" type="search" maxlength="100" placeholder="搜索群名或联系人…" aria-label="按会话名称或 ID 搜索">
+                      <select id="storageLensKind" aria-label="筛选会话类型"><option value="">全部会话</option><option value="group">群聊</option><option value="contact">联系人</option><option value="channel">公众号</option><option value="unknown">未确认来源</option></select>
+                    </div>
+                  </div>
+                  <div class="request-region"><div class="lens-list" id="storageBars"></div></div>
+                  <nav class="lens-chat-pager" id="storageLensPager" aria-label="空间透镜会话分页"><button class="quiet" id="storageLensPrev" type="button" aria-label="上一页会话">上一页</button><span id="storageLensPage" role="status"></span><button class="quiet" id="storageLensNext" type="button" aria-label="下一页会话">下一页</button></nav>
+                </div>
+                <div class="request-region"><aside class="lens-detail" id="storageLensDetail" aria-live="polite"></aside></div>
+              </div></section>
+            <section id="storageAdvice" class="view" hidden><div class="view-head"><div><h3>AI 建议</h3><p>主动运行模型分析，或查看基于本机证据的规则建议。分析不会选中、解锁或移动文件。</p></div><button id="storageAiSettings" class="btn btn-ghost" type="button">模型设置</button></div><section class="storage-advice-run" aria-labelledby="storageAdviceTitle"><div class="storage-advice-head"><div><h4 id="storageAdviceTitle">模型分析</h4><p>每批最多 12 项。本机 Ollama 可参考部分图片 OCR 和文本摘录；外部模型只分析元数据，发送前会确认。</p></div></div><div class="storage-actions"><select id="storageAdviceKind" aria-label="分析文件类型"><option value="">全部类型</option><option value="image">图片</option><option value="document">文档</option><option value="video">视频</option></select><select id="storageAdviceOrder" aria-label="分析顺序"><option value="size">占用较大的文件</option><option value="newest">较新的文件</option></select><button type="button" id="storageRunAdvice" class="btn btn-primary">运行 AI 分析</button><button type="button" id="storageAdviceNext" class="btn btn-ghost" hidden>分析下一批</button></div><p class="hint" id="storageAdviceStatus" role="status">未运行模型。先在「模型设置」选择文件分析模型。</p><div class="request-region"><div id="storageAdviceResults" class="storage-advice-results"></div></div></section><h4 class="storage-rules-title">规则建议 <small>不调用模型</small></h4><div id="storageAdviceCards"></div>
+              <details class="storage-advanced"><summary>自然语言筛选与本机识别</summary><div class="storage-actions"><input type="text" maxlength="400" id="storageRulePrompt" aria-label="筛选描述" placeholder="找超过 100 MB 的旧视频"><button id="storageRunRule" type="button">生成筛选条件</button><button id="storageRunInspect" type="button">识别一批敏感图片</button></div><p id="storageRuleNote" class="hint" role="status">只发送你输入的描述，不发送微信数据。</p><p id="storageInspectNote" class="hint" role="status"></p></details></section>
+            <section id="storageSimilar" class="view" hidden><div class="view-head"><div><h3>找相似</h3><p>拿一张图做基准，在本机找内容相似的照片。可选择「排除相似的」或「只看相似的」，未识别和不相似不等于可删除。</p></div></div><div class="face-panel"><div class="face-panel-head"><p>照片与图像特征不上传；不会推断照片里的人是谁。</p></div><div class="face-base-row"><span class="fl">基准图来源</span><div class="seg"><button id="storageRefExisting" type="button" class="on">从已有照片选</button><button id="storageRefUpload" type="button">上传一张</button></div></div><div class="face-base-row" id="storageExistingBase"><span class="fl">已有照片</span><div class="request-region"><div class="face-refs" id="storageRefCards"></div></div><button id="storageChooseIndexed" class="btn btn-ghost" type="button">浏览更多</button></div><div class="face-base-row" id="storageUploadBase" hidden><span class="fl">上传基准图</span><button id="storagePickReference" class="btn btn-ghost" type="button">选择图片文件…</button><img id="storageRefThumb" width="40" height="40" alt="基准图" hidden></div>
+              <div class="face-mode-row"><span class="fl">筛选方向</span><div class="seg"><button id="storageExclude" class="on" type="button">排除相似的</button><button id="storageOnly" type="button">只看相似的</button></div><span id="storageSimilarNote" class="face-summary-line" role="status"></span></div><div class="request-region"><div id="storageFaceWall" class="face-wall"></div></div><div class="face-actions"><button id="storageFaceBulk" class="btn btn-primary" type="button" disabled>加入清理篮</button><button id="storageSimilarResults" class="btn btn-ghost" type="button" disabled>带相似条件打开文件明细</button><span id="storageSimilarActionHint" class="note"></span></div><div class="storage-pager"><button type="button" id="storageSimilarPrev" disabled>上一批</button><span id="storageSimilarPage" class="hint">第 1 批</span><button type="button" id="storageSimilarNext" disabled>下一批</button><button id="storageRunSimilar" type="button" disabled>重新比对</button></div></div></section>
+            <section id="storageFilePanel" class="view" hidden><button id="storageBackView" class="detail-btn detail-back" type="button">← 返回上一页</button><div class="view-head"><div><h3>文件明细</h3><p>沿用上一视图的筛选条件；点击文件可预览和核查来源。</p></div></div><div id="storageChips" class="chips-bar"></div><div id="storageDetailSummary" class="detail-summary"></div>
+              <div class="filter-row"><span class="fl">来源</span><div class="seg" id="storageOrigin"><button type="button" data-v="all" class="on">全部</button><button type="button" data-v="wx">微信</button><button type="button" disabled>WhatsApp · 未接入</button></div><span class="fl">排序</span><div class="seg" id="storageOrder"><button type="button" data-v="" class="on">按大小</button><button type="button" data-v="newest">按时间</button></div></div>
+              <div class="storage-facets" aria-label="组合筛选">
+                <details class="storage-facet"><summary id="storageKindFacetLabel">文件类型 · 不限</summary><div id="storageKindFacet" class="storage-facet-body"></div></details>
+                <details class="storage-facet"><summary id="storageChatFacetLabel">会话 · 不限</summary><div id="storageChatFacet" class="storage-facet-body"></div></details>
+                <details class="storage-facet"><summary id="storageVerdictFacetLabel">清理状态 · 不限</summary><div id="storageVerdictFacet" class="storage-facet-body"></div></details>
+                <details class="storage-facet"><summary id="storageSourceFacetLabel">关联状态 · 不限</summary><div id="storageSourceFacet" class="storage-facet-body"></div></details>
+                <details class="storage-facet"><summary id="storageStateFacetLabel">管理状态 · 不限</summary><div id="storageStateFacet" class="storage-facet-body"></div></details>
+              </div>
+              <div class="filter-row"><span class="fl">找相似</span><button id="storageDetailSimilarity" type="button" class="detail-btn">选择基准图</button><span class="fl">打开情况</span><button type="button" class="detail-btn" disabled>无打开记录</button></div>
+              <details class="storage-advanced"><summary>更多筛选</summary>          <form class="storage-filters" id="storageFilters">
+            <input type="search" id="storageKeyword" aria-label="搜索文件名" placeholder="搜索文件名">
+            <input type="search" id="storageSender" aria-label="搜索附件发送人" placeholder="发送人名称或 ID" maxlength="160">
+            <input type="search" id="storageExtension" aria-label="文件扩展名" placeholder="扩展名，如 PDF" maxlength="12">
+            <select id="storageFileChatKind" aria-label="文件关联的会话类型"><option value="">所有会话类型</option><option value="group">群聊</option><option value="contact">联系人</option><option value="channel">公众号</option></select>
+            <select id="storageSize" aria-label="文件大小"><option value="">不限大小</option><option value="10">≥ 10 MB</option><option value="100">≥ 100 MB</option><option value="500">≥ 500 MB</option><option value="1024">≥ 1 GB</option></select>
+            <select id="storageAge" aria-label="修改日期"><option value="">不限日期</option><option value="30">30 天前</option><option value="180">180 天前</option><option value="365">一年以前</option></select>
+            <select id="storageKeep" aria-label="保留状态"><option value="">全部状态</option><option value="yes">仅已保留</option><option value="no">未标记保留</option></select>
+            <select id="storageSort" aria-label="排序方式"><option value="">按大小</option><option value="newest">最新修改</option><option value="oldest">最早修改</option><option value="name">按文件名</option></select>
+            <label>发送日期从 <input type="date" id="storageSentFrom"></label>
+            <label>至 <input type="date" id="storageSentUntil"></label>
+            <label>修改日期从 <input type="date" id="storageChangedFrom"></label>
+            <label>至 <input type="date" id="storageChangedUntil"></label>
+            <label>大小上限（MB） <input type="number" min="1" max="10485760" id="storageMaxSize" placeholder="不限"></label>
+            <button id="storageReset" type="button" class="quiet">重置筛选</button>
+          </form>
+</details><p id="storageFilterNote" class="detail-foot"></p><div class="request-region"><div id="storageRows" class="file-list"></div></div><div class="storage-pager"><span id="storagePageInfo" class="detail-foot"></span><button id="storagePrev" type="button">上一页</button><button id="storageNext" type="button">下一页</button></div></section>
+          </div>
+        </div></div>
+        <section id="storageReviewDialog" class="basket-panel" aria-labelledby="storageReviewTitle" hidden><h3 id="storageReviewTitle">清理篮</h3><p id="storageReviewSummary"></p>
+          <div id="storageBackupChoices" class="storage-backup-choices" hidden>
+            <div><strong>备份选项</strong><p>标记为不备份不会立即移动文件。清空系统废纸篓后，ChatsHub 无法恢复这些文件。</p></div>
+            <div class="storage-actions"><button class="btn btn-ghost" id="storageSkipBackupAll" type="button" hidden>剩余项全部不备份</button><button class="btn btn-ghost" id="storageUndoSkipBackupAll" type="button" hidden>撤销全部不备份</button></div>
+          </div>
+          <div id="storageReviewBody"></div><div id="storageBasketTotal" class="basket-total" hidden><div><div class="tt">本次候选文件体积</div><div class="tv" id="storageBasketBytes">0 B</div></div><div class="storage-actions"><button class="btn btn-ghost" id="storageClear" type="button">清空选择</button><button class="btn btn-ghost" id="storageBackup" type="button" hidden>选择备份位置</button><button class="btn btn-danger" id="storageTrash" type="button" hidden>移入废纸篓</button><button class="btn btn-ghost" id="storageRetryReview" type="button" hidden>重新检查</button><button id="storageStopTrash" class="btn btn-ghost" type="button" hidden>停止剩余文件</button></div></div><p id="storageReviewNote" class="detail-foot storage-basket-note" role="status"></p></section>
+        <section id="storageTrashProgress" class="storage-trash-progress" aria-labelledby="storageTrashProgressTitle" hidden>
+          <div class="storage-trash-progress-copy"><strong id="storageTrashProgressTitle"></strong><span id="storageTrashProgressCounts"></span></div>
+          <progress id="storageTrashProgressBar" aria-label="已处理的清理项" aria-describedby="storageTrashProgressCounts" max="1" value="0" hidden></progress>
+        </section>
+        <button type="button" class="basket-bar" id="storageBasketBar" aria-controls="storageReviewDialog" aria-expanded="false"><span class="bb-t">清理篮</span><span class="bb-d" id="storageSelected">还没有选任何文件</span><span class="bb-n" id="storageBasketToggle">展开复核 ↑</span></button>
+      </div>
+      <div id="storageHover" class="storage-hover" aria-hidden="true" hidden><div id="storageHoverArt" class="storage-hover-art"></div><div class="storage-hover-caption"><strong id="storageHoverName"></strong><div id="storageHoverTags" class="storage-file-tags"></div><p id="storageHoverHint"></p></div></div>
+    </section>
+
+    <!-- 导出任务 -->
+    <section class="page workspace-page" id="page-tasks">
+      <header class="workspace-header" data-window-drag>
+        <div><h2>任务</h2><p class="page-lede">查看摘要和导出任务的进度与结果</p></div>
+        <button type="button" class="quiet" id="btnRefreshExportTasks">刷新任务</button>
+      </header>
+      <div class="task-toolbar">
+        <div class="task-types" role="group" aria-label="任务类型">
+          <button type="button" data-task-type="summary" aria-pressed="false">摘要任务</button>
+          <button type="button" data-task-type="export" aria-pressed="true">导出任务</button>
+          <button type="button" data-task-type="backup" aria-pressed="false">归档任务</button>
+        </div>
+        <div class="task-query">
+          <div class="task-filters" role="group" aria-label="任务状态">
+            <button type="button" data-task-filter="all" aria-pressed="true">全部 <span>0</span></button>
+            <button type="button" data-task-filter="active" aria-pressed="false">进行中 <span>0</span></button>
+            <button type="button" data-task-filter="done" aria-pressed="false">已完成 <span>0</span></button>
+            <button type="button" data-task-filter="problem" aria-pressed="false">需处理 <span>0</span></button>
+          </div>
+          <input id="taskSearch" type="search" aria-label="搜索任务会话名称" placeholder="搜索会话名称…">
+        </div>
+      </div>
+      <div class="task-center" id="taskCenter">
+        <section class="task-list-pane" aria-labelledby="taskListTitle">
+          <header class="task-list-head"><h3 id="taskListTitle">任务列表</h3><button type="button" class="quiet" id="btnClearExportTasks">清理已结束</button></header>
+          <div class="request-region request-region-fill task-list-region"><div id="taskList" class="task-list" data-workspace-scroll role="group" aria-label="任务记录"></div></div>
+          <p id="taskListNotice" class="hint task-list-notice" role="status"></p>
+          <footer class="task-pagination" aria-label="任务分页"><button type="button" id="taskPrev">上一页</button><span id="taskPage" class="hint" role="status"></span><button type="button" id="taskNext">下一页</button></footer>
+        </section>
+        <section class="task-detail-pane" aria-label="任务详情">
+          <button type="button" class="quiet task-detail-back" id="taskDetailBack">‹ 返回任务列表</button>
+          <div id="taskDetail" class="task-detail-scroll" data-workspace-scroll tabindex="0"></div>
+          <footer id="taskDetailActions" class="task-actions" hidden></footer>
+        </section>
+      </div>
+    </section>
+
+    <!-- API -->
+    <section class="page workspace-page" id="page-api">
+      <header class="workspace-header" data-window-drag>
+        <div><h2>ChatsHub Reader</h2><p class="page-lede">让本机 Agent 或脚本读取已授权的微信与 WhatsApp 会话。查看运行状态、接入指令和接口能力。</p></div>
+        <span class="api-page-scope">V2 / 只读</span>
+      </header>
+      <div class="workspace-body api-layout" data-workspace-scroll>
+        <div class="api-main">
+          <section class="agent-guide-card" aria-labelledby="apiReaderTitle">
+            <header class="api-reader-heading">
+              <div><h3 id="apiReaderTitle">Reader Skill</h3><p>选择客户端，获取适用于当前本机地址的接入指令。</p></div>
+              <span id="readerSkillVersion" class="api-reader-version">读取版本中…</span>
+            </header>
+            <ol class="api-reader-route" aria-label="数据读取路径"><li>本机 Agent</li><li>Reader Skill</li><li>本地 HTTP API</li><li>已授权来源</li></ol>
+            <h4 class="api-setup-title">接入 Agent</h4>
+            <ol class="guide-steps">
+              <li class="guide-step">
+                <span class="step-number" aria-hidden="true">1</span>
+                <div><strong>确认来源可读</strong><p>连接数据源。微信还需单独开放本机 API 读取权限。</p></div>
+              </li>
+              <li class="guide-step">
+                <span class="step-number" aria-hidden="true">2</span>
+                <div><strong>选择 Agent</strong>
+                  <div class="agent-tabs" role="group" aria-label="Agent 类型">
+                    <button class="agent-tab active" type="button" data-agent="codex" aria-pressed="true">Codex</button>
+                    <button class="agent-tab" type="button" data-agent="claude" aria-pressed="false">Claude Code</button>
+                    <button class="agent-tab" type="button" data-agent="openclaw" aria-pressed="false">OpenClaw</button>
+                    <button class="agent-tab" type="button" data-agent="generic" aria-pressed="false">其他 Agent</button>
+                  </div>
+                </div>
+              </li>
+              <li class="guide-step">
+                <span class="step-number" aria-hidden="true">3</span>
+                <div class="guide-output">
+                  <strong id="guideTitle">发给 Codex 的安装提示词</strong>
+                  <p id="guideDescription">把指令发给同一台 Mac 上的 Agent。</p>
+                  <div class="guide-actions">
+                    <button id="btnCopyAgentGuide" class="primary" type="button" disabled>复制安装指令</button>
+                    <button id="btnCopyAgentTest" type="button" disabled>复制测试命令</button>
+                  </div>
+                  <details class="reader-preview prompt-preview"><summary>预览安装指令</summary><pre id="agentGuideText" class="guide-code" tabindex="0" aria-label="安装指令"></pre></details>
+                </div>
+              </li>
+            </ol>
+            <details class="reader-preview skill-preview">
+              <summary>预览 SKILL.md</summary>
+              <p class="hint">这是按当前 V2 本机访问地址生成的版本，与 Skill API 返回的正文一致。不含 Token 或安装路径。</p>
+              <pre id="readerSkillText" class="guide-code" tabindex="0" aria-label="SKILL.md">正在读取…</pre>
+              <button id="btnCopyReaderSkill" type="button" disabled>复制 SKILL.md</button>
+            </details>
+            <p id="agentCopyStatus" class="api-feedback" role="status"></p>
+          </section>
+          <section class="api-directory" aria-labelledby="apiDirectoryTitle">
+            <header><h3 id="apiDirectoryTitle">接口目录</h3><p>按用途查看接口。打开测试面板可先核对参数和 cURL，不会自动发送请求。</p></header>
+            <div id="apiCategories" class="api-categories" role="group" aria-label="接口分类"></div>
+            <ul id="apiEndpointList" class="api-endpoints"></ul>
+          </section>
+        </div>
+        <aside class="api-side" aria-label="运行与接入信息">
+          <section class="api-rail-section" aria-labelledby="apiRuntimeTitle">
+            <h3 id="apiRuntimeTitle">运行状态</h3>
+            <p id="apiState" class="api-runtime-state" role="status">正在检查服务</p>
+            <dl class="api-runtime-facts">
+              <div><dt>监听地址</dt><dd id="apiListen" class="api-tech">—</dd></div>
+              <div><dt>V2 本机访问</dt><dd id="apiClientBase" class="api-tech">—</dd></div>
+              <div><dt>V2 访问范围</dt><dd>仅本机</dd></div>
+              <div><dt>启动时间</dt><dd id="apiReadyAt">—</dd></div>
+              <div><dt>运行时长</dt><dd id="apiUptime">—</dd></div>
+              <div><dt>应用版本</dt><dd id="apiVersion" class="api-tech">—</dd></div>
+            </dl>
+            <div class="api-rail-actions"><button id="btnRestart" type="button">重启服务</button><button id="btnQuit" class="quiet" type="button">退出应用</button></div>
+          </section>
+          <section class="api-rail-section" aria-labelledby="apiTokenTitle">
+            <h3 id="apiTokenTitle">API Token</h3>
+            <div class="token-row">
+              <code id="tokenDisplay">—</code>
+              <button id="btnToggleToken" type="button">显示</button>
+              <button id="btnCopyToken" type="button">复制</button>
+              <button id="btnRegenToken" class="quiet danger" type="button">重新生成</button>
+            </div>
+            <p class="hint">重新生成会重启服务，旧 Token 随即失效。</p>
+            <p id="tokenNote" class="api-feedback" role="status"></p>
+          </section>
+          <section class="api-rail-section api-source-card" aria-labelledby="apiSourcesTitle">
+            <div class="api-rail-heading"><h3 id="apiSourcesTitle">数据源 API 权限</h3><button type="button" id="btnRefreshApiSources" class="quiet">刷新</button></div>
+            <p id="apiSourceNote" class="hint" role="status">进入本页时检查</p><div class="request-region"><ul id="apiSourceList" class="api-source-list"></ul></div>
+            <button type="button" id="btnApiManageAccess" class="quiet">管理来源权限</button>
+          </section>
+          <details class="api-rail-section api-connection-command">
+            <summary>命令行验证</summary>
+            <pre class="code-block" id="curlExample"></pre>
+            <button id="btnCopyCurl" type="button" disabled>复制命令</button>
+            <p class="hint">请在调用方本机设置 <code>CHATSHUB_API_TOKEN</code>。</p>
+            <p id="apiCurlFeedback" class="api-feedback" role="status"></p>
+          </details>
+          <section class="api-rail-section" aria-labelledby="apiPrivacyTitle">
+            <h3 id="apiPrivacyTitle">隐私</h3>
+            <p class="hint">API 不发送消息，也不会主动上传记录。只向你信任的本机客户端提供 Token。</p>
+          </section>
+        </aside>
+      </div>
+    </section>
+
+    <!-- 日志 -->
+    <section class="page workspace-page" id="page-logs">
+      <header class="workspace-header" data-window-drag>
+        <div><h2>日志</h2><p class="page-lede">查看运行日志，按来源、接口和调用方查阅 API 审计</p></div>
+        <span id="logStatus" class="muted small">自动滚动到底部</span>
+      </header>
+      <div class="workspace-body log-workspace">
+        <div class="audit-tabs" role="group" aria-label="日志视图">
+          <button type="button" id="btnRuntimeLogTab" aria-pressed="true" aria-controls="runtimeLogPanel">运行日志</button>
+          <button type="button" id="btnApiAuditTab" aria-pressed="false" aria-controls="apiAuditPanel">API 审计</button>
+        </div>
+        <div class="card" id="runtimeLogPanel">
+          <div class="toolbar">
+            <button id="btnScrollBottom" class="hidden">回到最新</button>
+            <button id="btnOpenLogs">打开日志文件</button>
+            <button id="btnClearLogs">清空显示</button>
+            <label class="log-detail-choice"><input id="logShowDetails" type="checkbox">显示诊断细节</label>
+          </div>
+          <div class="request-region request-region-fill"><pre id="logView" class="log-view">加载中…</pre></div>
+        </div>
+        <section class="card api-audit-panel" id="apiAuditPanel" aria-label="API 审计" hidden>
+          <div class="audit-heading"><div><h3>API 审计</h3><p>记录本机调用摘要与权限变更，不保存聊天正文、搜索原词或 Token。</p></div><button id="btnRefreshApiAudit" type="button">刷新</button></div>
+          <form id="apiAuditFilters" class="audit-filters">
+            <label>时间<select name="days"><option value="1">最近 24 小时</option><option value="7" selected>最近 7 天</option><option value="30">最近 30 天</option></select></label>
+            <label>记录类型<select name="kind"><option value="">全部</option><option value="request">API 请求</option><option value="event">配置变更</option></select></label>
+            <label>接口<select name="route"><option value="">所有接口</option></select></label>
+            <label>来源<select name="provider"><option value="">全部来源</option><option value="wechat">微信</option><option value="whatsapp">WhatsApp（全部）</option><option value="whatsapp:web">WhatsApp Web</option><option value="whatsapp:desktop">WhatsApp Desktop</option></select></label>
+            <label>调用方<select name="client"><option value="">全部</option><option value="debugger">内置调试器</option><option value="agent">Agent（客户端自报）</option><option value="cli">CLI</option><option value="app">应用或 HTTP 脚本</option><option value="unknown">未知</option></select></label>
+            <label>结果<select name="outcome"><option value="">全部</option><option value="ok">成功</option><option value="error">失败</option><option value="aborted">请求提前关闭</option></select></label>
+            <label>耗时<select name="minMs"><option value="0">不限</option><option value="500">至少 500 ms</option><option value="1000">至少 1 秒</option><option value="5000">至少 5 秒</option></select></label>
+            <label class="audit-request-filter">请求 ID<input name="requestId" type="search" maxlength="36" placeholder="输入完整请求 ID"></label>
+            <label class="audit-health"><input name="showHealth" type="checkbox">显示成功的健康检查</label>
+            <button type="submit" class="primary">查询</button><button type="reset" class="quiet">重置</button>
+          </form>
+          <div class="audit-meta"><p id="apiAuditStatus" class="hint" role="status"></p><p id="apiAuditRetention" class="hint">本机保存最多 30 天</p></div>
+          <div class="request-region audit-results"><div id="apiAuditResults"></div></div>
+          <footer class="audit-pagination" aria-label="审计分页"><button id="btnApiAuditPrevious" type="button" disabled>上一页</button><span id="apiAuditPage" class="hint"></span><button id="btnApiAuditNext" type="button" disabled>下一页</button></footer>
+        </section>
+      </div>
+    </section>
+
+    <!-- 设置 -->
+    <section class="page workspace-page" id="page-settings">
+      <header class="workspace-header" data-window-drag><div><h2>设置</h2><p class="page-lede">管理外观、聊天连接、读取授权和 AI 模型</p></div></header>
+      <div class="settings-shell" data-workspace-scroll>
+        <aside class="settings-menu">
+          <nav aria-label="设置分类">
+            <button type="button" data-setting="general" aria-current="true"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M19 5l-1.5 1.5m-11 11L5 19"/></svg><span><strong>通用</strong><small>外观与开机启动</small></span></button>
+            <button type="button" data-setting="sources"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 12h8M8 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0Zm14 0a3 3 0 1 1-6 0 3 3 0 1 1 6 0Z"/></svg><span><strong>数据源</strong><small>账号与连接设置</small></span></button>
+            <button type="button" data-setting="api"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v5c0 5-4 8-7 10-3-2-7-5-7-10V6zM9 12l2 2 4-4"/></svg><span><strong>API 与权限</strong><small>读取授权与网络监听</small></span></button>
+            <button type="button" data-setting="models"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3v4m8-4v4M6 7h12v4a6 6 0 0 1-12 0V7zm6 10v4"/></svg><span><strong>AI 能力</strong><small>模型连接与能力分配</small></span></button>
+            <button type="button" data-setting="backup"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h16v12H4zM3 4h18v4H3zM9 13h6"/></svg><span><strong>自动归档</strong><small>计划、离线档案与修复</small></span></button>
+          </nav>
+        </aside>
+        <div class="workspace-body settings-detail" data-workspace-scroll>
+          <section data-settings-panel="general">
+            <header class="settings-heading" data-window-drag><h2>通用</h2><p>自定义界面外观和登录 macOS 后的启动行为。</p></header>
+            <fieldset class="appearance-picker" id="appearancePicker" disabled>
+              <legend>界面主题</legend>
+              <div class="appearance-options">
+                <label class="appearance-option"><input type="radio" name="appearance" value="system" checked><span class="appearance-card"><span class="appearance-preview appearance-preview-system" aria-hidden="true"><i></i><i></i></span><strong>跟随系统</strong><small>随 macOS 外观切换</small></span></label>
+                <label class="appearance-option"><input type="radio" name="appearance" value="light"><span class="appearance-card"><span class="appearance-preview appearance-preview-light" aria-hidden="true"><i></i><i></i></span><strong>浅色</strong><small>始终使用浅色界面</small></span></label>
+                <label class="appearance-option"><input type="radio" name="appearance" value="dark"><span class="appearance-card"><span class="appearance-preview appearance-preview-dark" aria-hidden="true"><i></i><i></i></span><strong>深色</strong><small>始终使用深色界面</small></span></label>
+              </div>
+            </fieldset>
+            <p id="appearanceNote" class="hint appearance-note" role="status"></p>
+            <section class="settings-subsection launch-settings" aria-labelledby="launchSettingsTitle">
+              <header class="settings-heading" data-window-drag><h3 id="launchSettingsTitle">开机启动</h3></header>
+              <label class="switch-row launch-option">
+                <span><strong id="autoLaunchLabel">登录 macOS 时启动 ChatsHub</strong><small id="autoLaunchDescription">启动后留在菜单栏，不自动打开主窗口</small></span>
+                <input type="checkbox" id="chkAutoLaunch" class="toggle-switch" role="switch" aria-labelledby="autoLaunchLabel" aria-describedby="autoLaunchDescription">
+              </label>
+            </section>
+          </section>
+          <section data-settings-panel="sources" class="settings-sources" hidden>
+            <header class="page-head" data-window-drag id="sourcePageHead">
+              <div><h2 id="sourceSetupHeading" tabindex="-1">数据源</h2><p class="page-lede" id="sourceSetupIntro">连接聊天平台，管理本机读取与 API 权限</p></div>
+            </header>
+            <div id="sourceOverview" class="source-overview">
+              <section aria-labelledby="addedSourcesTitle" class="source-shelf">
+                <header class="section-heading"><h3 id="addedSourcesTitle">已添加的连接</h3><span class="hint" id="addedSourceCount" role="status">正在检查</span></header>
+                <div class="added-source-list">
+                  <div class="source-empty" id="addedSourcesEmpty" hidden><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M8 12h8m-6 4H8a4 4 0 0 1 0-8h2m4 0h2a4 4 0 0 1 0 8h-2"/></svg><div><strong>还没有已添加的连接</strong><p class="hint">从下方选择一个平台开始连接。</p></div></div>
+                  <button type="button" class="added-source" id="addedWa" aria-controls="waSetup" hidden>
+                    <img src="platforms/whatsapp.png" alt=""><span class="source-identity"><strong>WhatsApp</strong><small id="addedWaDetail">Web 扫码</small></span>
+                    <span class="source-row-state"><span class="source-state" id="addedWaState" data-state="pending">正在检查</span><small id="addedWaApi">API 未开放</small></span>
+                    <span class="source-link-label">管理连接<svg aria-hidden="true" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg></span>
+                  </button>
+                  <button type="button" class="added-source" id="addedWx" aria-controls="wxConfig" hidden>
+                    <img src="platforms/wechat.png" alt=""><span class="source-identity"><strong>微信</strong><small>本机数据库</small></span>
+                    <span class="source-row-state"><span id="addedWxDetail" class="source-state">已记住</span><small id="addedWxApi" hidden>API 未开放</small></span>
+                    <span class="source-link-label">管理连接<svg aria-hidden="true" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg></span>
+                  </button>
+                </div>
+              </section>
+              <section aria-labelledby="platformsTitle" class="source-catalog" id="sourceCatalog">
+                <header><h3 id="platformsTitle">添加连接</h3><p class="hint">微信与 WhatsApp 可同时连接，互不影响。</p></header>
+                <div class="platform-grid">
+                  <button type="button" id="setupWa" class="platform-tile" aria-pressed="false" aria-controls="waSetup"><img src="platforms/whatsapp.png" alt=""><span><strong>WhatsApp</strong><small>Web 扫码或 Desktop 本机读取</small></span><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg></button>
+                  <button type="button" id="setupWx" class="platform-tile" aria-pressed="false" aria-controls="wxConfig"><img src="platforms/wechat.png" alt=""><span><strong>微信</strong><small>连接这台 Mac 上的微信账号库</small></span><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg></button>
+                </div>
+              </section>
+            </div>
+            <div id="sourceFlow" class="source-flow" hidden>
+              <button type="button" class="quiet source-back" id="backToSources"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></svg>所有数据源</button>
+              <section id="waSetup" class="source-panel" aria-labelledby="waSetupTitle" hidden>
+                <header class="source-panel-head" data-window-drag><div class="source-panel-identity"><img src="platforms/whatsapp.png" alt=""><div><h2 id="waSetupTitle" tabindex="-1">WhatsApp</h2><p class="hint">同一时间使用一种读取方式</p></div></div><div class="top-status" id="topStatus" role="status"><span class="dot dot-idle"></span><span>正在检查连接</span></div></header>
+            <div id="startError" class="alert hidden"></div>
+            <div id="browserNote" class="alert alert-warn hidden"></div>
+            <div class="connection-board">
+            <div class="source-detail-stack">
+            <section class="connection-hero" aria-labelledby="connectionTitle">
+              <div class="connection-copy">
+                <h3 id="connectionTitle">正在启动 WhatsApp</h3>
+                <p id="connectionHint">正在准备本地服务和浏览器，请稍候。</p>
+                <div class="connection-actions">
+                  <button id="btnConnectionAction" class="primary">刷新状态</button>
+                  <button id="btnConnectionHelp" class="quiet">查看连接诊断</button>
+                </div>
+              </div>
+            </section>
+            <section class="card source-section" aria-labelledby="waReadModeTitle">
+              <fieldset class="source-picker">
+                <legend id="waReadModeTitle">读取方式</legend>
+                <button type="button" data-source="web" aria-pressed="true"><strong>WhatsApp Web</strong><span>手机扫码，实时更新消息</span></button>
+                <button type="button" data-source="desktop" aria-pressed="false"><strong>WhatsApp Desktop</strong><span>读取这台 Mac 上的数据库</span></button>
+              </fieldset>
+              <p id="sourceNotice" class="hint" role="status"></p>
+            </section>
+            <section id="waBrowserPanel" class="card source-section" aria-labelledby="waBrowserTitle">
+              <h3 id="waBrowserTitle">Web 浏览器</h3>
+              <div class="wa-browser-controls"><label for="waBrowserMode">网页登录使用<select id="waBrowserMode" disabled><option value="auto">自动（优先兼容的系统默认浏览器）</option></select></label><button id="waBrowserApply" type="button" disabled>应用并重连</button></div>
+              <p id="waBrowserState" class="hint" role="status">正在检查可用浏览器…</p>
+              <p class="hint">扫码只在本机浏览器的官方网页进行。ChatsHub 使用独立网页登录资料，不读取日常标签页或账号；仅开始登录时打开扫码窗口；授权并切到后台后，无需保留该窗口。</p>
+            </section>
+            <section id="desktopSettings" class="card hidden" aria-labelledby="desktopTitle">
+              <h3 id="desktopTitle">本地数据库</h3>
+              <p><code id="desktopPath"></code></p>
+              <p class="hint" id="desktopReadAt">尚未读取</p>
+              <p class="hint">只读文本记录，以这台 Mac 上已有的数据为准。不会实时推送；会话页可手动刷新。</p>
+              <p class="hint">默认路径位于 WhatsApp Desktop 的受保护目录。应用可以打开 macOS 授权页；你完成授权后点击“我已授权，重新检测”，成功后这里会显示绿色勾选。</p>
+              <div class="actions"><button id="btnOpenFullDiskAccess" class="desktop-access">打开系统授权</button><button id="btnChooseDesktopDb" class="desktop-file">选择数据库副本</button><button id="btnDefaultDesktopDb" class="quiet">使用默认路径</button><button id="btnProbeDesktop" class="primary">我已授权，重新检测</button></div>
+            </section>
+            <details class="source-disclosure" id="waConnectionDiagnostics" open>
+              <summary>连接进度与诊断</summary>
+              <div class="source-detail-stack source-disclosure-body">
+            <section class="progress-card card" id="syncProgressCard">
+              <div class="section-heading">
+                <div>
+                  <h3>连接进度</h3>
+                  <p class="hint" id="syncProgressSummary" role="status">正在等待状态更新…</p>
+                </div>
+                <span class="elapsed-badge" id="syncElapsed">已用时 0 秒</span>
+              </div>
+              <div class="progress-track" id="syncProgressTrack" aria-hidden="true"><span id="syncProgressBar" style="width: 0%"></span></div>
+              <ol class="progress-steps" id="syncProgressSteps"></ol>
+              <div id="waDiagnosticMeta" class="wa-diagnostic-meta" hidden>
+                <p id="waDiagnosticSummary" class="hint"></p>
+                <p id="waDiagnosticSignals" class="hint"></p>
+                <div class="actions"><button id="btnWaCopyDiagnostic" type="button" class="quiet">复制诊断摘要</button><button id="btnWaFullLogs" type="button" class="quiet">查看完整日志</button></div>
+              </div>
+            </section>
+            <div class="card activity-card">
+              <h3>最近活动</h3>
+              <p id="connectionActivity" class="activity-text">正在检查本地服务…</p>
+              <p class="hint" id="connectionChatSummary">会话读取：连接成功后自动读取一次</p>
+              <ul id="connectionLogPreview" class="live-log" aria-label="最新日志"></ul>
+            </div>
+              </div>
+            </details>
+            </div>
+            <div class="source-detail-stack">
+              <section class="card source-summary" aria-labelledby="sourceSummaryTitle">
+                <div class="section-heading"><h3 id="sourceSummaryTitle">会话读取</h3><span id="workspaceSource" class="settings-source-badge source-mark">等待连接</span></div>
+                <p id="workspaceStats" class="hint">尚未读取</p>
+                <div class="actions"><button id="btnSyncWorkspace" disabled>立即校验会话</button><button id="btnWorkspaceSettings" class="quiet">管理本机缓存</button></div>
+              </section>
+              <section class="card source-permission" aria-labelledby="waPermissionTitle">
+                <h3 id="waPermissionTitle">API 权限</h3>
+                <p class="hint">单独授权后，本机 API 才能读取此来源。</p>
+                <div class="source-api-access"><span id="waApiAccessStatus" class="access-tag" data-access="closed">未开放</span><button type="button" id="btnWaManageApi" class="quiet">管理权限</button></div>
+              </section>
+            </div>
+            </div>
+                <details class="settings-source-advanced" id="waAdvanced"><summary><strong>高级设置</strong><span>Web 缓存与登录</span></summary><div class="settings-advanced-body">
+            <div class="card"><div class="section-heading"><h3 id="waCacheSettingsTitle" tabindex="-1">Web 缓存与登录</h3><span id="settingsWebState" class="settings-source-badge"></span></div>
+              <p class="hint" id="sessionPathNote"></p>
+              <p class="hint">仅在 Web 模式下清除登录会话。清除后需要重新扫码。</p>
+              <p class="hint" id="webCacheSettingsState"></p>
+              <label class="switch-row"><span>启用 Web 本机缓存</span><input type="checkbox" id="chkWebCache"></label>
+              <p class="hint">将会话索引和已读取的消息保存在此 Mac。各账号独立，不保存图片文件；断开连接后不可访问该账号缓存。</p>
+              <div class="actions"><button id="btnLogout">切换 Web 账号（重新扫码）</button><button id="btnClearWebCache" class="danger">清除所有 Web 缓存</button></div>
+              <p id="webCacheNote" class="hint" role="status"></p>
+            </div>
+                </div></details>
+              </section>
+            <section class="source-panel wx-config" id="wxConfig" aria-labelledby="wxSetupTitle" hidden>
+              <header class="source-panel-head" data-window-drag><div class="source-panel-identity"><img src="platforms/wechat.png" alt=""><div><h2 id="wxSetupTitle" tabindex="-1">微信</h2><p class="hint">只读这台 Mac 上的微信数据库</p></div></div><span class="source-state" id="wxStatus" role="status">未连接</span></header>
+              <div class="connection-board">
+              <div class="source-detail-stack">
+              <section class="card wx-connection-actions" aria-labelledby="wxConnectionTitle">
+                <h3 id="wxConnectionTitle">账号连接</h3>
+                <p class="hint" id="wxConnectionDescription">连接前需要选择账号并验证数据库密钥。</p>
+                <div class="actions"><button type="button" class="primary" id="wxBrowse" hidden>查看会话</button><button type="button" class="quiet" id="wxDisconnect" hidden>断开连接</button></div>
+                <div class="actions" id="wxSavedActions" hidden><button type="button" class="primary" id="wxReconnect">重新连接</button><button type="button" class="quiet" id="wxForget">忘记连接</button></div>
+                <p class="hint" role="status" id="wxNote"></p>
+              </section>
+              <details id="wxConnectionSetup" class="source-disclosure" open>
+              <summary id="wxConnectionSetupTitle">连接设置</summary>
+              <div class="source-disclosure-body">
+              <div class="wx-mode-picker" role="group" aria-label="微信连接方式">
+                <button type="button" id="wxModeAuto" aria-pressed="true" aria-controls="wxAutoGuide"><strong>环境检查</strong><small>检查本机环境，不会自动取钥</small></button>
+                <button type="button" id="wxModeManual" aria-pressed="false" aria-controls="wxForm"><strong>使用已有密钥</strong><small>选择账号并验证密钥</small></button>
+              </div>
+              <section id="wxAutoGuide" class="wx-auto-guide" aria-label="连接环境检查">
+                <ol class="wx-setup-steps">
+                  <li id="wxAutoStepEnvironment" data-state="current">
+                    <div class="wx-setup-heading"><strong>检查本机环境</strong><span id="wxEnvironmentState">未检查</span></div>
+                    <p class="hint">只检查系统、微信客户端和数据目录，不读取聊天、不获取密钥。</p>
+                    <dl class="wx-check-grid" id="wxEnvironmentDetails" hidden></dl>
+                    <p id="wxEnvironmentNote" class="hint" role="status"></p>
+                    <div class="actions"><button type="button" class="primary" id="wxCheckEnvironment">开始检查</button><button type="button" id="wxAutoChoose">选择其他目录</button><button type="button" class="quiet" id="wxAutoPermission">打开系统授权设置</button><button type="button" id="wxAutoNext" disabled>下一步</button></div>
+                  </li>
+                  <li id="wxAutoStepRequirements" hidden>
+                    <div class="wx-setup-heading"><strong>检查取钥条件</strong><span id="wxSipState" role="status">尚未检测</span></div>
+                    <p class="hint" id="wxAutoRequirements"></p>
+                    <div class="actions"><button type="button" id="wxCheckSip">重新检查 SIP</button><button type="button" class="quiet" id="wxAutoBack">返回环境检查</button></div>
+                  </li>
+                  <li id="wxAutoStepKey" hidden>
+                    <div class="wx-setup-heading"><strong>使用已有数据库密钥</strong><span>此版本不提供自动取钥</span></div>
+                    <p class="hint">ChatsHub 不会修改系统保护设置。已有数据库密钥时，可以选择账号并验证密钥。</p>
+                    <button type="button" class="primary" id="wxAutoToManual">使用已有密钥</button>
+                  </li>
+                </ol>
+              </section>
+              <form id="wxForm" class="workspace-form" hidden>
+                <ol class="wx-setup-steps">
+                  <li id="wxStepAccount">
+                    <div class="wx-setup-heading"><strong>选择微信账号</strong><span id="wxStepAccountState">未选择</span></div>
+                    <p class="hint">先确认微信已在这台 Mac 登录并有本地记录。选择 <code>xwechat_files</code> 或其中的账号目录。</p>
+                    <div class="actions"><button type="button" id="wxDiscover">检测本机微信账号</button><button type="button" class="quiet" id="wxSelect">手动选择目录</button></div>
+                    <label id="wxAccountRow" hidden>微信账号<select id="wxAccount"></select></label>
+                  </li>
+                  <li id="wxStepPermission">
+                    <div class="wx-setup-heading"><strong>检查数据库读取权限</strong><span id="wxStepPermissionState">待检查</span></div>
+                    <p class="hint" id="wxPermissionNote" role="status">选择账号后会检查数据库文件是否可打开，不读取聊天内容。</p>
+                    <div class="actions"><button type="button" id="wxCheckAccess" disabled>重新检查所选账号</button><button type="button" class="quiet" id="wxPermission">打开系统授权设置</button></div>
+                  </li>
+                  <li id="wxStepKey">
+                    <div class="wx-setup-heading"><strong>填写已有的数据库密钥</strong><span id="wxStepKeyState">待填写</span></div>
+                    <p class="hint">这里填的是所选账号的 64 位十六进制数据库密钥，不是微信密码、验证码或 API Token。本步骤不检查 SIP。</p>
+                    <label id="wxKeyRow" hidden>数据库密钥<input id="wxKey" type="password" autocomplete="off" spellcheck="false" maxlength="66" disabled></label>
+                    <label class="wx-remember" id="wxRememberRow" hidden><input type="checkbox" id="wxRemember"> 安全记住此连接，下次启动自动连接</label>
+                  </li>
+                  <li id="wxStepVerify">
+                    <div class="wx-setup-heading"><strong>验证并打开会话</strong><span id="wxStepVerifyState">未验证</span></div>
+                    <p class="hint">只有读取组件实际打开账号库并能查询会话，才会显示已连接。默认不开放给 API。</p>
+                    <div class="actions"><button type="submit" class="primary" id="wxOpen" disabled>验证并连接</button></div>
+                  </li>
+                </ol>
+              </form>
+              </div>
+              </details>
+              </div>
+              <section class="card source-permission" aria-labelledby="wxPermissionTitle">
+                <h3 id="wxPermissionTitle">API 权限</h3>
+                <p class="hint">仅授权当前连接，不影响在 ChatsHub 中查看会话。</p>
+                <div class="source-api-access"><span id="wxApiAccessStatus" class="access-tag" data-access="closed">未开放</span><button type="button" id="btnWxManageApi" class="quiet">管理权限</button></div>
+              </section>
+              </div>
+              <details class="settings-source-advanced" id="wxAdvanced"><summary><strong>高级设置</strong><span>账号恢复、数据库密钥、图片解密</span></summary><div class="settings-advanced-body">
+          <section class="settings-subsection" aria-labelledby="wxAccountSettingsTitle">
+            <header class="settings-heading" data-window-drag><h3 id="wxAccountSettingsTitle">账号连接</h3><p>查看当前微信账号、数据库路径与启动设置。</p></header>
+            <section class="model-section"><h3>当前连接</h3><dl class="wx-check-grid">
+              <dt>状态</dt><dd id="wxAccountConnection">正在检查</dd><dt>账号</dt><dd id="wxAccountName">—</dd><dt>本机目录</dt><dd id="wxAccountPath">—</dd>
+            </dl><p id="wxAccountHealthNote" class="hint" role="status"></p>
+            <div class="actions"><button type="button" id="wxAccountCheck">检查连接</button><button type="button" id="wxAccountSwitch">选择或切换账号</button><button type="button" id="wxAccountDisconnect">断开当前连接</button></div></section>
+            <section class="model-section"><h3>启动行为</h3><label class="switch-row"><span>启动时自动恢复已保存的账号</span><input type="checkbox" id="wxAccountAuto"></label>
+              <p class="hint">需要先安全保存数据库密钥。关闭后仍可手动连接，不会清除微信数据。</p><p id="wxAccountAutoNote" class="hint" role="status"></p></section>
+          </section>
+          <section class="settings-subsection" aria-labelledby="wxDbKeySettingsTitle">
+            <header class="settings-heading" data-window-drag><h3 id="wxDbKeySettingsTitle" tabindex="-1">数据库密钥</h3><p>验证已持有的密钥，确认后用系统安全存储保存。</p></header>
+            <form id="wxDbForm" class="workspace-form model-section">
+              <p id="wxDbState" class="hint" role="status"></p>
+              <section class="wx-key-status" aria-label="数据库密钥状态">
+                <div><span>密钥状态</span><strong id="wxDbSavedState">未配置</strong></div>
+                <div><span>存储方式</span><strong id="wxDbStorageState">系统安全存储</strong></div>
+                <div><span>当前账号</span><strong id="wxDbSavedAccount">—</strong></div>
+                <div><span>数据库状态</span><strong id="wxDbDatabaseState">—</strong></div>
+              </section>
+              <label>账号<select id="wxDbAccount"></select></label>
+              <div class="actions"><button type="button" id="wxDbDiscover">检测默认目录</button><button type="button" id="wxDbChoose">选择其他目录</button></div>
+              <label for="wxDbValue">数据库密钥</label>
+              <div class="wx-secret-field"><input id="wxDbValue" type="password" readonly maxlength="66" autocomplete="off" spellcheck="false" placeholder="输入 64 位十六进制数据库密钥"><button type="button" id="wxDbReveal" hidden>显示</button><button type="button" id="wxDbCopy" hidden>复制</button><button type="button" id="wxDbReplace" hidden>更换</button></div>
+              <p id="wxDbFieldNote" class="hint" role="status"></p>
+              <div class="actions"><button type="submit" id="wxDbTest">验证密钥</button><button type="button" id="wxDbSave" class="primary" disabled>确认保存并连接</button><button type="button" id="wxDbForget" class="quiet">忘记保存的密钥</button></div>
+              <p id="wxDbNote" class="hint" role="status"></p>
+            </form>
+            <p class="hint">验证不会替换当前连接。密钥默认遮蔽，不进入日志或 API。不获取其他应用的进程密钥。</p>
+          </section>
+          <section class="settings-subsection" aria-labelledby="wxMediaSettingsTitle">
+            <header class="settings-heading" data-window-drag><h3 id="wxMediaSettingsTitle" tabindex="-1">图片解密</h3><p>选择一个微信会话，用本机真实图片做解析测试。</p></header>
+            <p id="wxMediaState" class="hint" role="status">请先连接微信。</p>
+            <section class="model-section wx-media-status-card" aria-labelledby="wxMediaStatusTitle"><h3 id="wxMediaStatusTitle">图片解密状态</h3><dl class="wx-media-status-grid"><div><dt>当前账号</dt><dd id="wxMediaAccount">—</dd></div><div><dt>账号目录</dt><dd id="wxMediaAccountRoot">—</dd></div><div><dt>密钥状态</dt><dd id="wxMediaKeyState">未配置</dd></div><div><dt>最近验证</dt><dd id="wxMediaVerifiedAt">尚未验证</dd></div><div><dt>缓存状态</dt><dd id="wxMediaCacheState">—</dd></div><div><dt>图片资源目录</dt><dd id="wxMediaRoot">—</dd></div></dl><section class="wx-media-keys" aria-label="已保存的图片密钥"><h4>图片密钥</h4><div class="wx-setting-fields" id="wxMediaSavedKeys" hidden><label>AES 图片密钥<input id="wxMediaSavedAES" type="text" readonly spellcheck="false"></label><div><label for="wxMediaSavedXOR">XOR 值</label><div class="wx-media-secret"><input id="wxMediaSavedXOR" type="text" readonly><button type="button" id="wxMediaRevealXOR" aria-label="显示 XOR 值" aria-pressed="false" aria-controls="wxMediaSavedXOR" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s4-6 10-6 10 6 10 6-4 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="2.5"/></svg></button></div></div></div><p id="wxMediaKeysEmpty" class="hint">当前账号尚未保存图片密钥。</p></section><button type="button" id="wxMediaRefreshStatus" class="quiet">刷新状态</button></section>
+            <form id="wxMediaForm" class="workspace-form model-section" hidden>
+              <h3>图片密钥</h3>
+              <div class="wx-setting-fields"><label>新 AES 图片密钥<input type="password" id="wxImageAES" autocomplete="off" spellcheck="false" maxlength="16" placeholder="16 个字符"></label>
+              <label>新 XOR 值（可选）<input type="password" id="wxImageXOR" autocomplete="off" placeholder="例如 0x40" maxlength="4"></label></div>
+              <p class="hint">留空可测试当前配置；更换密钥时，先测试所选会话的图片，再确认保存。</p>
+              <section class="wx-image-test-layout" aria-labelledby="wxImageTestTitle">
+                <div class="wx-image-picker"><h3 id="wxImageTestTitle">图片解析测试</h3>
+                  <div class="wx-setting-fields"><label>搜索会话<input type="search" id="wxMediaSearch" placeholder="群聊或联系人"></label>
+                  <label>范围<select id="wxMediaKind"><option value="all">全部会话</option><option value="group">群聊</option><option value="contact">联系人</option></select></label></div>
+                  <label>选择一个会话<select id="wxMediaChat" size="6"></select></label><p id="wxMediaListNote" class="hint" role="status"></p>
+                </div>
+                <div class="wx-image-test-result"><h3>测试结果</h3><p id="wxMediaResult" class="hint" role="status">测试后在此显示样本与来源。</p><img id="wxMediaSample" class="message-media-image" alt="当前会话中成功解析的本机图片" hidden></div>
+              </section>
+              <div class="actions"><button type="submit" id="wxTestMedia">测试图片解析</button><button type="button" id="wxMediaSave" class="primary" disabled>确认保存</button><button type="button" id="wxClearMedia" class="quiet">清除图片配置</button></div>
+            </form>
+            <p id="wxMediaNote" class="hint" role="status"></p>
+            <div class="actions"><button type="button" id="wxMediaReturn" class="quiet" hidden>返回会话</button></div>
+          </section>
+              </div></details>
+            </section>
+            </div>
+          </section>
+          <section data-settings-panel="api" hidden>
+            <header class="settings-heading" data-window-drag><h2>API 与权限</h2><p>管理本机接口的读取授权、网络监听及接入凭据。</p></header>
+            <h3 class="settings-topic-title" id="apiPermissionSettingsTitle" tabindex="-1">数据源读取权限</h3>
+            <div class="settings-provider-list">
+              <div class="settings-provider"><img src="platforms/whatsapp.png" alt=""><div><div class="settings-provider-name"><strong>WhatsApp</strong><span id="settingsWaAccess" class="access-tag">正在检查</span></div><p id="settingsWaState" class="hint">正在检查</p></div><div class="actions"><button type="button" id="btnSettingsWa">管理连接</button><button type="button" id="btnSettingsWaShare" class="access-action" disabled>开放 API</button></div></div>
+              <div class="settings-provider"><img src="platforms/wechat.png" alt=""><div><div class="settings-provider-name"><strong>微信</strong><span id="settingsWxAccess" class="access-tag">正在检查</span></div><p class="hint" id="settingsWxState">正在检查</p></div><div class="actions"><button type="button" id="btnSettingsWechat">管理连接</button><button type="button" id="btnSettingsWxShare" class="access-action" disabled>开放 API</button></div></div>
+            </div>
+            <div class="settings-access-footer">
+              <p class="hint">开放后，持有 ChatsHub API Token 的本机客户端可通过统一 API（V2）读取该来源。撤销不影响应用内浏览。</p>
+              <div class="actions"><button type="button" id="btnSettingsApi">前往 API 页管理 Token</button></div>
+            </div>
+
+            <div class="card api-host-card">
+              <div class="section-heading"><h3 id="apiListenerSettingsTitle">网络监听</h3><span id="apiHostState" class="settings-source-badge">正在读取</span></div>
+              <label class="api-host-field">监听地址<select id="apiHostSelect"></select></label>
+              <label class="api-host-field">服务端口<input type="number" id="apiPortInput" min="1" max="65535" step="1" value="6132" required></label>
+              <p class="hint">V2 始终只允许本机访问。选择 0.0.0.0 会监听所有 IPv4 网卡，旧版 V1 接口可能对局域网可见。</p>
+              <div class="actions"><button type="button" id="btnTestApiHost">测试地址与端口</button><button type="button" id="btnSaveApiHost" class="primary" disabled>保存并重启服务</button></div>
+              <p id="apiHostNote" class="hint" role="status"></p>
+              <dl class="api-host-facts"><div><dt>服务端口</dt><dd id="apiHostPort">6132</dd></div><div><dt>当前地址</dt><dd id="apiHostCurrent">—</dd></div></dl>
+            </div>
+          </section>
+          <section data-settings-panel="backup" hidden>
+            <header class="settings-heading" data-window-drag><h2>自动归档</h2><p>把重要会话持续保存在本机，退出 ChatsHub 后也能离线浏览</p></header>
+            <div class="backup-top"><button type="button" class="primary" id="btnNewBackup">新建归档计划</button><button type="button" id="btnBackupTasks">查看归档任务</button></div>
+            <p class="hint" id="backupPlanNote" role="status"></p><div id="backupPlans" class="backup-plans"></div>
+          </section>
+          <section data-settings-panel="models" hidden>
+            <header class="settings-heading model-heading" data-window-drag><div><h2>AI 能力</h2><p>先测试模型连接，再为摘要、筛选和文件分析指定能力。</p></div><button type="button" id="btnReturnSummary" class="quiet" hidden>返回摘要</button></header>
+            <section class="model-section" aria-labelledby="modelConnectionsTitle">
+              <div class="section-heading"><div><h3 id="modelConnectionsTitle">模型连接</h3><p class="hint">添加、测试连接，并选择会话摘要的默认模型。</p></div><button type="button" id="btnNewSummaryModel">新增连接</button></div>
+              <div class="request-region"><ul id="summaryModelList" class="model-records"></ul></div><p id="modelListNote" class="hint" role="status"></p>
+            </section>
+            <section class="model-section" aria-labelledby="storageAIConfigTitle">
+              <div class="section-heading"><div><h3 id="storageAIConfigTitle">按能力配置</h3><p class="hint">分别选择文本模型和本机图像处理方式。</p></div></div>
+              <form id="storageAiForm" class="workspace-form"><div class="model-fields"><label>自然语言筛选<select id="storageAiRules"></select></label><label>文件分析模型<select id="storageAiAdvice"></select></label><label>图像相似<select id="storageAiImages"><option value="vision">macOS Vision（本机）</option><option value="hash">近似副本 · 感知哈希（本机）</option><option value="off">关闭</option></select></label><label>图片文字识别<select id="storageAiOcr"><option value="vision">macOS Vision（本机）</option><option value="off">关闭</option></select></label></div><p class="hint">会话摘要沿用上方默认模型。图像功能不接入云端；文本筛选和文件分析可各自选择已通过测试的连接。</p><div class="actions"><button type="submit">保存能力配置</button><span id="storageAiNote" class="hint" role="status"></span></div></form>
+            </section>
+            <form id="modelEditor" class="workspace-form model-section" hidden>
+              <h3 id="modelEditorTitle">新增连接</h3>
+              <div class="model-fields">
+                <label>连接名称<input type="text" id="modelName" placeholder="例如：工作摘要" maxlength="66" required></label>
+                <label>连接类型<select id="modelType"><option value="openai">OpenAI 官方 API</option><option value="compatible">OpenAI 兼容平台</option><option value="ollama">本机 Ollama</option></select></label>
+              </div>
+              <label id="modelProtocolLabel" hidden>接口协议<select id="modelProtocol"><option value="openai/chat_completions">openai/chat_completions</option><option value="openai/responses">openai/responses</option></select></label>
+              <label id="modelBaseLabel" hidden>基础地址<input type="url" id="modelBase" placeholder="https://api.example.com/v1" maxlength="512"></label>
+              <label id="modelKeyLabel">API Key<input type="password" id="modelKey" autocomplete="off" spellcheck="false" maxlength="4096"></label>
+              <p id="modelTypeHint" class="hint"></p>
+              <label id="modelClearKeyLabel" hidden><input type="checkbox" id="modelClearKey"> 移除已保存的 Key</label>
+              <label>模型 ID<div class="model-id-field"><input type="text" id="modelId" list="modelCatalog" maxlength="160" placeholder="填写服务端模型 ID" required><button type="button" id="btnModelCatalog">拉取模型</button></div></label>
+              <datalist id="modelCatalog"></datalist>
+              <div class="dialog-actions"><button type="button" class="quiet" id="btnCloseModelEditor">取消</button><button type="submit">保存</button><button type="button" class="primary" id="btnTestSummaryModel">测试并保存</button></div>
+              <p id="modelEditorNote" class="hint" role="status"></p>
+            </form>
+
+          </section>
+        </div>
+      </div>
+    </section>
+
+    <footer class="app-footer">
+      <p class="muted small">ChatsHub · 只读：本应用不提供发送消息功能 · 会话与 Token 仅保存在本机</p>
+    </footer>
+  </main>
+  <div id="appToast" class="app-toast" role="status" aria-atomic="true"></div>
+</div>
+
+<dialog id="storageDetail" class="workspace-dialog storage-detail" aria-labelledby="storageDetailName">
+  <header class="dialog-header"><div><h2 id="storageDetailName">文件详情</h2><p id="storageDetailMeta"></p><div id="storageDetailTags" class="storage-file-tags"></div></div><button type="button" id="storageCloseDetail" class="dialog-close" aria-label="关闭详情">×</button></header>
+  <div class="storage-dialog-body"><div class="request-region"><div id="storagePreview" class="storage-preview" hidden></div></div><p id="storagePreviewStatus" class="hint storage-preview-status" role="status" hidden></p><p id="storageDetailNote" class="hint"></p><pre id="storageOcrText" class="storage-ocr-text" hidden></pre>
+    <section id="storageReferences" aria-labelledby="storageReferencesTitle" class="storage-references" hidden><h3 id="storageReferencesTitle">数据库引用</h3><div id="storageReferenceRows" role="status"></div></section>
+    <section id="storageSendingHistory" class="storage-references" aria-labelledby="storageSendingTitle" hidden>
+      <div class="storage-history-heading"><h3 id="storageSendingTitle">微信发送记录</h3><button class="quiet" type="button" id="storageSearchSending">查找发送记录</button></div>
+      <p class="hint" id="storageSendingNote" role="status"></p><ul id="storageSendingRows"></ul>
+      <button class="quiet" type="button" id="storageSendingMore" hidden>显示更多记录</button>
+    </section>
+    <div class="storage-actions"><button id="storagePreviewButton" type="button">预览</button><button id="storageImageSettings" type="button" hidden>检查图片密钥</button><button id="storageSystemVideo" type="button" hidden>用系统播放器打开</button><button id="storageFinder" type="button">在 Finder 中显示</button><button id="storageToggleKeep" type="button">标记保留</button><button id="storageToggleItem" type="button">加入清理篮</button><button id="storageInspect" type="button" hidden>本机识别文字</button><button id="storageUseReference" type="button" hidden>用作参考图</button></div>
+    <details class="storage-lookup" id="storageLookup"><summary>查找原消息 <span>可选</span></summary><p class="hint">用于确认是哪条微信消息引用了文件。不影响预览、打开或在 Finder 中显示。</p><div class="storage-actions"><input type="search" id="storageLookupQuery" aria-label="搜索会话候选" placeholder="搜索会话名称"><select id="storageLookupChat" aria-label="选择要查询的会话"></select><button id="storageMatch" type="button">查找引用消息</button></div><p class="hint" id="storageSourceNote"></p></details>
+  </div>
+</dialog>
+<dialog id="imageViewer" class="image-viewer" aria-labelledby="imageViewerTitle">
+  <header class="viewer-header"><div><strong id="imageViewerTitle">图片预览</strong></div><button id="btnCloseViewer" class="viewer-close" aria-label="关闭预览"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></header>
+  <div class="viewer-stage" id="viewerStage"><img id="viewerImage" alt="聊天图片"></div>
+  <footer class="viewer-footer"><p id="viewerInfo" role="status"></p><div class="viewer-controls">
+    <button id="btnPreviousImage" aria-label="上一张"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg></button><button id="btnNextImage" aria-label="下一张"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button>
+    <span class="viewer-divider" aria-hidden="true"></span><button id="btnZoomOut" aria-label="缩小"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg></button><button id="btnZoomReset" aria-label="恢复缩放">适应窗口</button><button id="btnZoomIn" aria-label="放大"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg></button>
+  </div></footer>
+</dialog>
+<dialog id="workspaceSearchDialog" class="workspace-dialog search-dialog" aria-labelledby="workspaceSearchTitle">
+  <header class="dialog-header"><div><h2 id="workspaceSearchTitle">跨会话搜索</h2><p>在当前数据源的可用范围内查找消息。</p></div><button type="button" data-close-dialog="workspaceSearchDialog" class="dialog-close" aria-label="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></header>
+  <div class="search-workbench">
+  <form id="workspaceSearchForm" class="workspace-form">
+    <label class="search-query">关键词<input id="workspaceQuery" type="search" placeholder="搜索消息、会话名称或关键词"></label>
+    <label>发送者<input id="workspaceSender" type="search" placeholder="例如：Faizan"></label>
+    <div class="filter-block"><span>会话类型</span><div class="choice-row" data-choice-target="workspaceKind"><button type="button" class="choice active" data-value="all">全部</button><button type="button" class="choice" data-value="group">群聊</button><button type="button" class="choice" data-value="personal">单聊</button></div><select id="workspaceKind" hidden><option value="all">全部会话</option><option value="group">群聊</option><option value="personal">单聊</option></select></div>
+    <div class="filter-block"><span>时间范围</span><div class="choice-row date-choices"><button type="button" class="choice active" data-days="0">全部</button><button type="button" class="choice" data-days="7">近 7 天</button><button type="button" class="choice" data-days="30">近 30 天</button><button type="button" class="choice" data-days="90">近 3 个月</button><button type="button" class="choice" data-days="180">近半年</button></div></div>
+    <div class="filter-block"><span>消息类型</span><div class="choice-row" data-choice-target="workspaceType"><button type="button" class="choice active" data-value="all">全部</button><button type="button" class="choice" data-value="chat">文本</button><button type="button" class="choice" data-value="image">图片</button><button type="button" class="choice" data-value="media">其他媒体</button></div><select id="workspaceType" hidden><option value="all">全部消息</option><option value="chat">文本</option><option value="image">图片</option><option value="media">其他媒体</option></select></div>
+    <p id="workspaceSearchScope" class="hint"></p><div class="dialog-actions"><button type="submit" class="primary" id="btnRunSearch">搜索记录</button></div>
+  </form>
+  <section class="search-output" aria-label="搜索结果"><h3>匹配记录</h3><p id="workspaceSearchNote" class="hint" role="status">输入关键词，或设置筛选条件</p><div class="request-region"><ul id="workspaceResults" class="workspace-results"></ul></div></section>
+  </div>
+</dialog>
+<dialog id="exportDialog" class="workspace-dialog archive-dialog" aria-labelledby="exportTitle">
+  <header class="dialog-header archive-header">
+    <div><h2 id="exportTitle">导出会话档案</h2><p id="exportScope"></p></div>
+    <button type="button" data-close-dialog="exportDialog" class="dialog-close" aria-label="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+  </header>
+  <form id="exportForm" class="archive-form">
+    <div class="archive-layout" id="exportBody">
+      <div class="archive-options workspace-form">
+    <fieldset class="archive-format-field"><legend>文件格式 <span>选择一种</span></legend>
+      <div class="archive-format-options">
+        <label class="archive-format-option"><input type="radio" name="archiveFormat" value="md" checked><span class="archive-format-top"><strong>Markdown</strong><code>.md</code></span><small>阅读与编辑</small></label>
+        <label class="archive-format-option"><input type="radio" name="archiveFormat" value="json"><span class="archive-format-top"><strong>JSON</strong><code>.json</code></span><small>程序与 Agent</small></label>
+        <label class="archive-format-option"><input type="radio" name="archiveFormat" value="csv"><span class="archive-format-top"><strong>CSV</strong><code>.csv</code></span><small>表格查看</small></label>
+        <label class="archive-format-option"><input type="radio" name="archiveFormat" value="html"><span class="archive-format-top"><strong>HTML</strong><code>.zip</code></span><small>离线浏览与资源分离</small></label>
+      </div>
+    </fieldset>
+        <fieldset><legend>时间范围</legend>
+          <div class="choice-row"><button type="button" class="choice active" data-export-days="0">全部时间</button><button type="button" class="choice" data-export-days="1">今天</button><button type="button" class="choice" data-export-days="3">最近 3 天</button><button type="button" class="choice" data-export-days="7">最近 7 天</button><button type="button" class="choice" data-export-days="30">最近 30 天</button><button type="button" class="choice" data-export-days="custom">自定义</button></div>
+          <div class="date-range" id="exportDates" hidden><label>开始日期<input id="exportFrom" type="date"></label><label>结束日期<input id="exportUntil" type="date"></label></div>
+        </fieldset>
+        <fieldset><legend>消息内容</legend><div class="archive-types">
+          <label><input type="checkbox" name="archiveType" value="text" checked>文字与引用</label><label><input type="checkbox" name="archiveType" value="image" checked>图片</label><label><input type="checkbox" name="archiveType" value="video" checked>视频</label><label><input type="checkbox" name="archiveType" value="audio" checked>语音</label><label><input type="checkbox" name="archiveType" value="document" checked>文件</label><label><input type="checkbox" name="archiveType" value="other" checked>其他消息</label>
+        </div></fieldset>
+        <fieldset><legend>附件与保存</legend>
+          <div class="archive-types archive-packaging"><label><input type="checkbox" id="exportZip">打包为 ZIP</label><label><input type="checkbox" id="exportMedia">包含可读取的附件</label></div>
+          <p id="exportMediaHint" class="hint"></p>
+          <label class="archive-name-label">文件名（不含扩展名）<input type="text" id="exportName" maxlength="120" autocomplete="off"></label>
+        </fieldset>
+      </div>
+      <aside class="archive-preview" aria-labelledby="exportPreviewTitle">
+        <header class="archive-preview-head"><h3 id="exportPreviewTitle">记录预览</h3><p id="exportPreviewStats" class="hint" role="status"></p></header>
+        <section id="exportInlineProgress" class="archive-inline-progress" hidden aria-live="polite">
+          <div class="archive-running-mark" aria-hidden="true"></div>
+          <h3>正在生成会话档案</h3>
+          <p class="hint">关闭窗口不会停止任务，可在“任务”页面继续查看。</p>
+          <ol class="archive-run-steps">
+            <li data-run-stage="messages"><span>○</span><strong>分批读取聊天记录</strong></li>
+            <li data-run-stage="parse"><span>○</span><strong>解析消息内容</strong></li>
+            <li data-run-stage="media"><span>○</span><strong>处理媒体资源</strong></li>
+            <li data-run-stage="document"><span>○</span><strong>生成档案</strong></li>
+            <li data-run-stage="compress"><span>○</span><strong>压缩 ZIP</strong></li>
+          </ol>
+          <div class="archive-running-progress"><div class="archive-progress-track"><span id="exportRunProgressBar"></span></div><div class="archive-running-progress-meta"><strong id="exportRunProgressLabel">准备中</strong><span id="exportRunResource">—</span></div></div>
+          <dl class="export-live-metrics" aria-label="导出大小和时间">
+            <div><dt id="exportRunSizeLabel">当前大小</dt><dd id="exportRunSize">—</dd></div>
+            <div><dt id="exportRunEstimateLabel">预计大小</dt><dd id="exportRunEstimate">暂不可估算</dd></div>
+            <div><dt>已用时</dt><dd id="exportRunElapsed">—</dd></div>
+            <div><dt>本阶段剩余</dt><dd id="exportRunRemaining">暂不可估算</dd></div>
+          </dl>
+          <div class="archive-running-actions"><button type="button" id="btnCancelExportRun" class="primary" hidden>取消任务</button><button type="button" id="btnCloseExportRun" hidden>返回任务</button></div>
+        </section>
+        <ul id="exportPreviewList" class="archive-preview-list" tabindex="0" aria-label="入选记录"></ul><dl id="exportPreviewMetrics" class="archive-preview-metrics"><div><dt>预览消息</dt><dd id="exportPreviewMessageCount">0 条</dd></div><div><dt>媒体消息</dt><dd id="exportPreviewMediaCount">0 条</dd></div><div><dt>预估文本大小</dt><dd id="exportPreviewTextSize">0 KB</dd></div></dl>
+      </aside>
+    </div>
+    <footer class="archive-footer">
+      <div class="archive-progress-panel" hidden aria-live="polite">
+        <div class="archive-progress-top"><strong>导出进度</strong><span id="exportProgressLabel">未开始</span><span id="exportProgressResource">—</span></div>
+        <div class="archive-progress-track"><span id="exportProgressBar"></span></div>
+      </div>
+      <div class="archive-receipt">
+        <div class="archive-receipt-line"><code id="exportFilePreview"></code><span id="exportRecordCount"></span></div>
+        <p id="exportNote" class="hint" role="status">选择“全部时间”后，导出会自动读取当前会话全部可读取历史</p>
+      </div>
+      <div class="archive-actions"><button type="button" id="btnCancelExport">关闭</button><button type="submit" class="primary" id="btnSaveExport"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-4-4 4 4 4-4M5 16v4h14v-4"/></svg>选择位置并导出</button></div>
+    </footer>
+  </form>
+  <section id="exportInlineComplete" class="archive-inline-complete" aria-labelledby="exportCompleteTitle" hidden>
+    <div id="exportCompleteScroll" class="archive-complete-content" tabindex="0" aria-label="导出详情">
+      <div class="archive-complete-sheet">
+        <div class="archive-complete-heading"><span class="archive-complete-icon" aria-hidden="true">✓</span><div><h3 id="exportCompleteTitle" tabindex="-1">导出完成</h3><p>聊天档案已保存，可打开档案或在访达中查看文件。</p></div></div>
+        <dl class="archive-complete-stats">
+          <div><dt>导出消息</dt><dd id="exportCompleteCount">0</dd></div>
+          <div><dt>文件大小</dt><dd id="exportCompleteSize">—</dd></div>
+          <div><dt>导出用时</dt><dd id="exportCompleteElapsed">—</dd></div>
+        </dl>
+        <dl class="archive-complete-summary">
+          <div><dt>媒体资源</dt><dd><span id="exportCompleteMedia"></span><p id="exportMediaIssues" class="archive-complete-note" hidden></p></dd></div>
+          <div><dt>所选范围</dt><dd id="exportRequestedRange">—</dd></div>
+          <div><dt>实际记录时段</dt><dd id="exportActualRange">—</dd></div>
+          <div><dt>覆盖状态</dt><dd id="exportCoverageState">—</dd></div>
+          <div><dt>输出文件</dt><dd id="exportCompleteLocation" class="archive-output-path">—</dd></div>
+        </dl>
+      </div>
+    </div>
+    <footer class="archive-complete-actions" aria-label="导出完成操作">
+      <button type="button" id="btnCloseExportComplete">关闭</button>
+      <button type="button" id="btnRevealExportFile">在文件夹中显示</button>
+      <button type="button" class="primary" id="btnOpenExportFile">打开档案</button>
+    </footer>
+  </section>
+</dialog>
+
+
+
+<template id="requestActivityTemplate">
+  <div class="request-feedback" role="status" aria-atomic="true" hidden>
+    <div class="request-scan" aria-hidden="true">
+      <div class="request-scan-track">
+        <span class="request-scan-item" data-kind="message"><i></i></span>
+        <span class="request-scan-item" data-kind="file"><i></i></span>
+        <span class="request-scan-item" data-kind="list"><i></i></span>
+      </div>
+      <div class="request-scan-lens"><i></i></div>
+    </div>
+    <strong class="request-feedback-label"></strong>
+  </div>
+</template>
+<script src="request-activity.js"></script>
+<script src="summary-settings.js"></script>
+<script src="workspace.js"></script>
+<dialog id="wxSearchDialog" class="workspace-dialog export-dialog" aria-labelledby="wxSearchTitle">
+  <header class="dialog-header"><div><h2 id="wxSearchTitle">搜索微信历史</h2><p id="wxSearchScope"></p></div><button type="button" data-close-dialog="wxSearchDialog" class="dialog-close" aria-label="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></header>
+  <form id="wxSearchForm" class="workspace-form wx-export-form">
+    <label>正文或发言人<input type="search" id="wxQuery" maxlength="200" required></label>
+    <label id="wxSearchChatRow" hidden>搜索范围<select id="wxSearchChat"></select></label>
+    <div id="wxSearchDates" class="date-range" hidden><label>开始日期<input type="date" id="wxSearchFrom"></label><label>结束日期（含）<input type="date" id="wxSearchUntil"></label></div>
+    <div class="dialog-actions"><button class="primary" type="submit" id="wxSearchSubmit">搜索当前会话</button></div>
+    <p id="wxSearchNote" class="hint" role="status"></p>
+    <div class="request-region"><ul id="wxSearchResults" class="wx-history-results"></ul></div>
+  </form>
+</dialog>
+<dialog id="wxProofDialog" class="workspace-dialog export-dialog" aria-labelledby="wxProofTitle">
+  <header class="dialog-header"><div><h2 id="wxProofTitle">微信原文</h2><p id="wxProofScope"></p></div><button type="button" data-close-dialog="wxProofDialog" class="dialog-close" aria-label="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></header>
+  <div id="wxProofBody" class="wx-export-form wx-proof" role="status"></div>
+</dialog>
+
+<dialog id="apiConsole" class="workspace-dialog api-console" aria-labelledby="apiConsoleTitle" data-panel="request">
+  <header class="dialog-header api-console-header">
+    <div><h2 id="apiConsoleTitle">请求调试</h2><div class="api-console-route"><span id="apiConsoleMethod" class="api-method"></span><code id="apiConsolePath"></code></div></div>
+    <button type="button" data-close-dialog="apiConsole" class="dialog-close" aria-label="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+  </header>
+  <div class="api-console-switch" role="group" aria-label="调试面板">
+    <button type="button" id="apiConsoleRequestView" aria-controls="apiConsoleForm" aria-pressed="true">请求</button>
+    <button type="button" id="apiConsoleResponseView" aria-controls="apiConsoleResponse" aria-pressed="false">响应</button>
+  </div>
+  <div class="api-console-layout">
+    <form id="apiConsoleForm" class="api-console-request" aria-labelledby="apiConsoleRequestTitle">
+      <header><h3 id="apiConsoleRequestTitle">请求参数</h3><p id="apiConsoleDescription" class="hint"></p></header>
+      <div id="apiConsoleTargets" class="api-targets" hidden>
+        <label>数据源<select id="apiConsoleSource"><option value="">选择已就绪的数据源</option></select></label>
+        <div id="apiConsoleConversationRow" class="api-target-row"><label>会话 ID<input id="apiConsoleConversation" type="text" list="apiConsoleConversations" placeholder="输入 ID 或查找会话" maxlength="512" autocomplete="off"></label><datalist id="apiConsoleConversations"></datalist><button type="button" id="apiConsoleLoad">查找会话</button></div>
+        <div class="request-region"><p class="hint api-console-lookup" id="apiConsoleLookup" role="status"></p></div>
+      </div>
+      <label id="apiConsolePayloadLabel"><span id="apiConsolePayloadTitle">JSON 请求体</span><textarea id="apiConsolePayload" spellcheck="false" maxlength="16000" rows="9"></textarea></label>
+      <div class="api-console-example">
+        <details id="apiConsoleExample"><summary>cURL 调用示例</summary><pre id="apiConsoleCurl" tabindex="0"></pre></details>
+        <button id="apiConsoleCopy" type="button">复制 cURL</button>
+        <p id="apiConsoleCopyNote" class="api-feedback" role="status"></p>
+      </div>
+    </form>
+    <section class="api-console-response" id="apiConsoleResponse" aria-labelledby="apiConsoleResponseTitle">
+      <header class="api-console-response-head"><h3 id="apiConsoleResponseTitle">响应正文</h3><div class="api-console-receipt" role="status"><span id="apiConsoleStatus">尚未发送</span><span id="apiConsoleElapsed"></span></div></header>
+      <div class="request-region request-region-fill"><pre id="apiConsoleResult" tabindex="0">点击「发送请求」后查看结果</pre></div>
+      <div class="api-audit-receipt"><p id="apiConsoleRunNote" class="api-feedback" role="status"></p><button id="apiConsoleOpenAudit" class="quiet" type="button" hidden>查看审计</button></div>
+    </section>
+  </div>
+  <footer class="api-console-actions"><span class="hint">请求发送至本机 ChatsHub</span><button form="apiConsoleForm" type="submit" class="primary api-run" id="apiConsoleRun">发送请求</button></footer>
+</dialog>
+<script src="api-workbench.js"></script>
+<script src="api-audit-ui.js"></script>
+<script src="appearance.js"></script>
+<script src="conversation-unread.js"></script>
+<script src="conversation-list.js"></script>
+<script src="wechat-emoji.js"></script>
+<script src="message-edge.js"></script>
+<script src="source-startup.js"></script>
+<script src="wechat-recall.js"></script>
+<script src="wechat-media-cache.js"></script>
+<script src="wechat-ui.js"></script>
+<script src="storage-ui.js"></script>
+<dialog id="backupIssueDialog" class="workspace-dialog backup-wizard" aria-labelledby="backupIssueTitle">
+  <header class="dialog-header"><div><h2 id="backupIssueTitle">未归档明细</h2><p class="hint">显示此会话仍缺失的附件及原因</p></div><form method="dialog"><button class="quiet">关闭</button></form></header>
+  <div id="backupIssueBody" class="backup-wizard-body" role="region" aria-label="缺失附件列表"></div>
+  <footer class="backup-wizard-footer"><p id="backupIssueNote" class="hint" role="status"></p><div><button id="backupIssuePrev" type="button">上一页</button><button id="backupIssueNext" type="button">下一页</button></div></footer>
+</dialog>
+<dialog id="backupWizard" class="workspace-dialog backup-wizard" aria-labelledby="backupWizardTitle">
+  <header class="dialog-header"><div><h2 id="backupWizardTitle">新建自动归档</h2><p id="backupWizardStep" class="hint"></p></div><button id="btnCloseBackupWizard" type="button" class="quiet" aria-label="关闭归档向导">关闭</button></header>
+  <ol id="backupWizardTrack" class="backup-step-track" aria-label="归档配置步骤"></ol>
+  <div class="backup-wizard-body" id="backupWizardBody"></div>
+  <footer class="backup-wizard-footer"><p id="backupWizardNote" class="hint" role="status"></p><div><button id="backupBack" type="button">上一步</button><button id="backupSaveOnly" type="button" hidden>仅保存计划</button><button id="backupNext" class="primary" type="button">下一步</button></div></footer>
+</dialog>
+<script src="backup-ui.js"></script>
+<script src="task-center.js"></script>
+<script src="renderer.js"></script>
+
+</body>
+</html>

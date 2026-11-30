@@ -1,0 +1,93 @@
+'use strict';
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const vm=require('node:vm');
+const fs=require('node:fs');
+const {selectTaskPage,bindTaskCount}=require('../renderer/task-center');
+const source=fs.readFileSync(require.resolve('../renderer/task-center'),'utf8');
+const done=(i)=>({id:`item-${i}`,title:`项目 ${i}`,status:'done',updatedAt:i,provider:'wechat',format:'html',destination:`/downloads/项目 ${i}.html`});
+
+test('task filters count by category, keep running work first, and clamp pages after cleanup',()=>{
+  const rows=Array.from({length:44},(_,i)=>done(i+1)).concat({id:'a',status:'running',updatedAt:1,chat:{name:'周会'}},{id:'b',status:'interrupted'});
+  const first=selectTaskPage(rows,'export','all','',0);
+  assert.equal(first.rows[0].id,'a');assert.equal(first.rows.length,20);assert.equal(first.pages,3);
+  assert.deepEqual(first.counts,{all:46,active:1,done:44,problem:1,other:0});
+  assert.equal(selectTaskPage(rows,'export','problem','',0).rows[0].id,'b');
+  assert.equal(selectTaskPage(rows,'export','all',' 周会 ',2).rows[0].id,'a');
+  assert.equal(selectTaskPage(rows,'export','all',' 周会 ',2).index,0);
+  assert.equal(selectTaskPage([{status:'prepared'}],'summary','active','',0).total,1);
+});
+
+function element(tag){
+  const classes=new Set();
+  return {tag,children:[],attrs:{},dataset:{},style:{},scrollTop:0,textContent:'',setAttribute(k,v){this.attrs[k]=v;},append(...items){this.children.push(...items);},
+    replaceChildren(...items){this.children=items;},contains(item){return this.children.includes(item);},focus(){},
+    querySelector(){return this.children[0];},classList:{add:name=>classes.add(name),remove:name=>classes.delete(name),contains:name=>classes.has(name)}};
+}
+function harness(bridge){
+  const ids=new Map(), $=id=>{if(!ids.has(id))ids.set(id,element(id));return ids.get(id);};
+  const make=(field,values)=>values.map(value=>{const el=element('button');el.dataset[field]=value;el.append(element('span'));return el;});
+  const tabs=make('taskType',['summary','export','backup']), filters=make('taskFilter',['all','active','done','problem']);
+  const window={bridge,matchMedia:()=>({matches:false})};
+  const document={querySelectorAll:s=>s==='[data-task-type]'?tabs:filters,createElement:element,activeElement:null};
+  vm.runInNewContext(source+'\nbindTaskCenter()', {window,document,$,fmtTime:String,formatArchiveDuration:String,formatArchiveBytes:String,exportMetricRows:()=>[['大小','18 MB'],['预计','暂不可估算'],['已用时','18 秒'],['剩余','暂不可估算']],currentPage:'tasks',summaryStatus:{done:'已完成'},notifyApp(){}});
+  return {$,window,tabs,filters};
+}
+const texts=node=>[node.textContent,...node.children.flatMap(texts)].join(' ');
+const settle=()=>new Promise(setImmediate);
+
+test('archive detail distinguishes known and unknown progress and keeps range and actions',async()=>{
+  const chat={id:'c',name:'项目群',status:'running',read:13,attachmentFailed:1};
+  const row={id:'archive',provider:'wechat',title:'每晚归档',status:'running',phase:'reading',totalChats:4,completedChats:1,startedAt:'2026-11-30T01:00:00Z',
+    children:[chat],range:{chats:[chat],types:['text'],media:true}};
+  const {$,window}=harness({backupTasks:async()=>({ok:true,tasks:[row]})});
+  window.selectBackupTasks();await settle();
+  const detail=$('taskDetail');
+  const bars=node=>[...(node.attrs.role==='progressbar'?[node]:[]),...node.children.flatMap(bars)];
+  assert.deepEqual(bars(detail).map(n=>n.attrs['aria-valuenow']),['25',undefined]);
+  assert.match(texts(detail),/已扫描 13 条 · 总量待确认/);
+  assert.match(texts(detail),/归档范围/);
+  assert.match(texts(detail),/查看缺失附件/);
+  assert.match(texts($('taskDetailActions')),/停止本轮/);
+  chat.total=20;
+  await window.refreshBackupTasks();
+  assert.deepEqual(bars(detail).map(n=>n.attrs['aria-valuenow']),['25','65']);
+});
+
+test('refresh keeps page, selected record and scrolled detail and exposes the full file path',async()=>{
+  const rows=Array.from({length:35},(_,i)=>done(i+1));
+  const {$,window}=harness({exportTasks:async()=>({ok:true,tasks:rows})});
+  await window.refreshExportTasks();$('taskNext').onclick();$('taskList').children[5].onclick();
+  const record=$('taskList').children[5].dataset.taskId;
+  assert.equal($('taskPage').textContent,'2 / 2 页 · 35 条');
+  $('taskDetail').scrollTop=80;
+  rows.push(done(36));await window.refreshExportTasks();
+  assert.equal($('taskPage').textContent,'2 / 2 页 · 36 条');
+  assert.equal($('taskList').children.find(b=>b.attrs['aria-pressed']==='true').dataset.taskId,record);
+  assert.equal($('taskDetail').scrollTop,80);assert.match(texts($('taskDetail')),/\/downloads\/项目 10\.html/);
+  assert.deepEqual($('taskDetailActions').children.map(el=>el.textContent),['打开文件','在 Finder 中显示','移除记录']);
+});
+
+test('summary preview uses the scoped history API and discards stale results on source change',async()=>{
+  const summary={id:'s1',chat:{id:'test',name:'项目摘要'},updatedAt:15,status:'done',provider:'wechat'};
+  let rows=[summary], resolve, queried;
+  const {$,window,tabs}=harness({summaryTasks:async()=>({ok:true,tasks:rows}),summaryTaskTarget:async()=>({ok:true,chat:summary.chat,provider:'wechat',readyAt:42}),
+    summaryHistory:input=>{queried=input;return new Promise(r=>resolve=r);}});
+  tabs[0].onclick();await settle();
+  assert.match(texts($('taskDetail')),/正在读取摘要/);assert.equal(queried.readyAt,42);assert.equal(queried.chatId,'test');
+  rows=[];window.invalidateTaskSummary('wechat');resolve({ok:true,records:[{id:'s1',result:{conclusions:[{text:'old-result'}]}}]});await settle();
+  assert.doesNotMatch(texts($('taskDetail')),/old-result|项目摘要/);
+  assert.match(texts($('taskList')),/还没有任务/);
+});
+
+
+test('navigation badge follows pushed task counts without opening the task page',async()=>{
+  const badge=element('badge'), button=element('button');badge.closest=()=>button;
+  let receive,initial;
+  bindTaskCount({taskCount:()=>new Promise(resolve=>{initial=resolve;}),onTaskCountChanged:cb=>{receive=cb;}},badge);
+  receive(2);
+  assert.equal(badge.textContent,'2');assert.equal(badge.hidden,false);
+  assert.match(button.attrs['aria-label'],/2 项正在运行/);
+  initial(0);await settle();assert.equal(badge.textContent,'2','an older initial reply cannot hide the live badge');
+  receive(0);assert.equal(badge.hidden,true);assert.equal(button.attrs['aria-label'],'任务');
+});

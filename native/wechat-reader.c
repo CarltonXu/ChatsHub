@@ -1,0 +1,345 @@
+/* Narrow WCDB adapter. Key enters on stdin; never use argv or environment for secrets. */
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <stdint.h>
+#include <inttypes.h>
+#include <errno.h>
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <sys/resource.h>
+
+typedef int32_t (*lifecycle)(void);
+typedef int32_t (*monitor_name)(char **);
+static int monitor_started;
+
+static void stop_monitor(void *lib) {
+  lifecycle stop = (lifecycle)dlsym(lib, "wcdb_stop_monitor_pipe");
+  if (monitor_started && stop) stop();
+  monitor_started = 0;
+}
+
+typedef int32_t (*initialize_resources)(const char *);
+typedef int32_t (*set_account)(int64_t, const char *);
+typedef int32_t (*open_account)(const char *, const char *, int64_t *);
+typedef int32_t (*sessions)(int64_t, char **);
+typedef int32_t (*names)(int64_t, const char *, char **);
+typedef int32_t (*messages)(int64_t, const char *, int32_t, int32_t, char **);
+typedef int32_t (*open_message_cursor)(int64_t, const char *, int32_t, int32_t, int32_t, int32_t, int64_t *);
+typedef int32_t (*fetch_message_batch)(int64_t, int64_t, char **, int32_t *);
+typedef int32_t (*close_message_cursor)(int64_t, int64_t);
+typedef int32_t (*emoticon_cdn_url)(int64_t, const char *, const char *, char **);
+typedef int32_t (*image_path)(int64_t, const char *, const char *, char **);
+typedef void (*release_string)(void *);
+typedef int32_t (*exec_read_query)(int64_t, const char *, const char *, const char *, char **);
+typedef int32_t (*voice_data)(int64_t, const char *, int32_t, int32_t, int64_t, const char *, char **);
+
+static int append_text(char **buffer, size_t *length, size_t *capacity, const char *text, size_t count) {
+  if (*length + count + 1 > 16 * 1024 * 1024) return 0;
+  if (*length + count + 1 > *capacity) {
+    size_t next = *capacity ? *capacity : 4096;
+    while (next < *length + count + 1) next *= 2;
+    if (next > 16 * 1024 * 1024) next = 16 * 1024 * 1024;
+    char *grown = realloc(*buffer, next);
+    if (!grown) return 0;
+    *buffer = grown;
+    *capacity = next;
+  }
+  memcpy(*buffer + *length, text, count);
+  *length += count;
+  (*buffer)[*length] = '\0';
+  return 1;
+}
+
+static int append_cursor_rows(const char *json, int32_t skip, int32_t take, int32_t *seen, char **output, size_t *length, size_t *capacity) {
+  if (!json || json[0] != '[') return 0;
+  const char *cursor = json + 1;
+  while (*cursor && *cursor != ']') {
+    while (*cursor == ',' || *cursor == ' ' || *cursor == '\n' || *cursor == '\r' || *cursor == '\t') cursor++;
+    if (!*cursor || *cursor == ']') break;
+    const char *start = cursor;
+    int depth = 0, in_string = 0, escaped = 0;
+    for (; *cursor; cursor++) {
+      const char ch = *cursor;
+      if (in_string) {
+        if (escaped) escaped = 0;
+        else if (ch == '\\') escaped = 1;
+        else if (ch == '"') in_string = 0;
+        continue;
+      }
+      if (ch == '"') in_string = 1;
+      else if (ch == '{' || ch == '[') depth++;
+      else if (ch == '}' || ch == ']') {
+        if (--depth == 0) { cursor++; break; }
+      }
+    }
+    if (cursor <= start || *seen >= skip + take) return 1;
+    if (*seen >= skip) {
+      if (*length > 1 && !append_text(output, length, capacity, ",", 1)) return 0;
+      if (!append_text(output, length, capacity, start, (size_t)(cursor - start))) return 0;
+    }
+    (*seen)++;
+  }
+  return 1;
+}
+
+static int read_messages_with_cursor(int64_t handle, const char *session, int32_t limit, int32_t offset, int32_t begin, int32_t end,
+                                     open_message_cursor open_cursor, fetch_message_batch fetch_batch,
+                                     close_message_cursor close_cursor, release_string release, char **out) {
+  int64_t cursor = 0;
+  if (open_cursor(handle, session, limit > 0 ? limit : 100, 0, begin, end, &cursor) != 0 || cursor <= 0) return 0;
+  char *result = NULL;
+  size_t result_length = 0, result_capacity = 0;
+  int32_t seen = 0, has_more = 0, ok = append_text(&result, &result_length, &result_capacity, "[", 1);
+  while (ok && seen < offset + limit) {
+    char *batch = NULL;
+    has_more = 0;
+    if (fetch_batch(handle, cursor, &batch, &has_more) != 0 || !batch) { ok = 0; if (batch) release(batch); break; }
+    int32_t previous = seen;
+    ok = append_cursor_rows(batch, offset, limit, &seen, &result, &result_length, &result_capacity);
+    if (has_more && seen == previous) ok = 0;
+    release(batch);
+    if (!ok || !has_more) break;
+  }
+  if (close_cursor(handle, cursor) != 0) ok = 0;
+  if (ok) ok = append_text(&result, &result_length, &result_capacity, "]", 1);
+  if (!ok) { free(result); return 0; }
+  *out = result;
+  return 1;
+}
+
+static char *json_string(const char *value) {
+  size_t size = 3;
+  for (const unsigned char *p = (const unsigned char *)value; *p; p++) size += (*p == '"' || *p == '\\') ? 2 : (*p < 32 ? 6 : 1);
+  char *result = malloc(size);
+  if (!result) return NULL;
+  char *out = result;
+  *out++ = '"';
+  for (const unsigned char *p = (const unsigned char *)value; *p; p++) {
+    if (*p == '"' || *p == '\\') { *out++ = '\\'; *out++ = (char)*p; }
+    else if (*p < 32) { snprintf(out, 7, "\\u%04x", *p); out += 6; }
+    else *out++ = (char)*p;
+  }
+  *out++ = '"'; *out = '\0';
+  return result;
+}
+
+static int dispatch(void *lib, int64_t handle, sessions list, messages read,
+                    open_message_cursor open_cursor, fetch_message_batch fetch_batch,
+                    close_message_cursor close_cursor, release_string release,
+                    const char *action, const char *id, int32_t limit, int32_t offset,
+                    const char *extra, FILE *output, int framed, int64_t *archive_cursor) {
+  int rc;
+  char *json = NULL;
+  int json_owned = 0;
+  if (framed && !strcmp(action, "monitor-start")) {
+    lifecycle start = (lifecycle)dlsym(lib, "wcdb_start_monitor_pipe");
+    lifecycle stop = (lifecycle)dlsym(lib, "wcdb_stop_monitor_pipe");
+    monitor_name get_name = (monitor_name)dlsym(lib, "wcdb_get_monitor_pipe_name");
+    char *name = NULL;
+    rc = -1;
+    if (!monitor_started && start && stop && get_name && start() == 0) {
+      monitor_started = 1;
+      if (get_name(&name) == 0 && name && *name && strlen(name) < 104) {
+        char *encoded = json_string(name);
+        if (encoded && asprintf(&json, "{\"socket\":%s}", encoded) >= 0) { rc = 0; json_owned = 1; }
+        free(encoded);
+      }
+      if (name) release(name);
+      if (rc != 0) stop_monitor(lib);
+    }
+  } else if (!strcmp(action, "archive-open")) {
+    int32_t begin = 0, end = 0;
+    if (archive_cursor && !*archive_cursor && open_cursor && fetch_batch && close_cursor && limit >= 1 && limit <= 500 &&
+        extra && sscanf(extra, "%d:%d", &begin, &end) == 2 && begin >= 0 && end >= 0 &&
+        open_cursor(handle, id, limit, 1, begin, end, archive_cursor) == 0 && *archive_cursor > 0) {
+      rc = 0; json = strdup("[]"); json_owned = 1;
+    } else rc = -1;
+  } else if (!strcmp(action, "archive-next")) {
+    int32_t more = 0;
+    char *batch = NULL;
+    if (archive_cursor && *archive_cursor && fetch_batch(handle, *archive_cursor, &batch, &more) == 0 && batch) {
+      const char *start = more ? "{\"more\":true,\"rows\":" : "{\"more\":false,\"rows\":";
+      size_t length = strlen(batch), prefix = strlen(start);
+      int valid = length && prefix + length + 1 <= 16 * 1024 * 1024;
+      int ok = fprintf(output, "%zu\n", valid ? prefix + length + 1 : 0) > 0;
+      if (ok && valid) ok = fputs(start,output) != EOF && fwrite(batch,1,length,output) == length && fputc('}',output) != EOF;
+      release(batch);
+      return ok && fflush(output) == 0;
+    }
+    if (batch) release(batch);
+    rc = -1;
+  } else if (!strcmp(action, "archive-close")) {
+    rc = archive_cursor && *archive_cursor ? close_cursor(handle,*archive_cursor) : -1;
+    if (archive_cursor) *archive_cursor = 0;
+    if (rc == 0) { json = strdup("[]"); json_owned = 1; }
+  } else if (!strcmp(action, "archive-metrics")) {
+    struct rusage usage;
+    char data[128];
+    rc = getrusage(RUSAGE_SELF,&usage);
+    if (rc == 0) {
+      long long rss = (long long)usage.ru_maxrss;
+#ifndef __APPLE__
+      rss *= 1024;
+#endif
+      snprintf(data,sizeof(data),"[{\"readerPeakRssBytes\":%lld,\"readerCpuMs\":%lld}]",rss,
+               (long long)(usage.ru_utime.tv_sec + usage.ru_stime.tv_sec)*1000 +
+               (usage.ru_utime.tv_usec + usage.ru_stime.tv_usec)/1000);
+      json = strdup(data); json_owned = 1;
+    }
+  } else if (!strcmp(action, "archive-has-table") || !strcmp(action, "archive-count")) {
+    // This protocol accepts a hex digest and validated numeric bounds only,
+    // never SQL supplied by the renderer or the caller.
+    char digest[33], tail, sql[320];
+    int32_t begin = 0, end = 0;
+    int count = !strcmp(action, "archive-count");
+    int fields = sscanf(id, "%32[0-9a-f]:%d:%d%c", digest, &begin, &end, &tail);
+    exec_read_query query = (exec_read_query)dlsym(lib, "wcdb_exec_query");
+    rc = -1;
+    if (query && extra && *extra && fields == 3 && strlen(digest) == 32 && begin >= 0 && end >= 0) {
+      if (count) {
+        if (begin && end) snprintf(sql,sizeof(sql),"SELECT count(*) AS count FROM \"Msg_%s\" WHERE create_time >= %d AND create_time <= %d",digest,begin,end);
+        else if (begin) snprintf(sql,sizeof(sql),"SELECT count(*) AS count FROM \"Msg_%s\" WHERE create_time >= %d",digest,begin);
+        else if (end) snprintf(sql,sizeof(sql),"SELECT count(*) AS count FROM \"Msg_%s\" WHERE create_time <= %d",digest,end);
+        else snprintf(sql,sizeof(sql),"SELECT count(*) AS count FROM \"Msg_%s\"",digest);
+      }
+      else snprintf(sql,sizeof(sql),"SELECT 1 AS found FROM sqlite_master WHERE type='table' AND lower(name)='msg_%s'",digest);
+      rc = query(handle,"message",extra,sql,&json);
+    }
+  } else if (!strcmp(action, "sessions")) rc = list(handle, &json);
+  else if (!strcmp(action, "messages") || !strcmp(action, "messages-range")) {
+    int ranged = !strcmp(action, "messages-range");
+    int32_t begin = 0, end = 0;
+    if (ranged && (!extra || sscanf(extra, "%d:%d", &begin, &end) != 2 || begin < 0 || end < 0)) return 0;
+    if (open_cursor && fetch_batch && close_cursor && read_messages_with_cursor(handle, id, limit, offset, begin, end, open_cursor, fetch_batch, close_cursor, release, &json)) { rc = 0; json_owned = 1; }
+    else rc = !ranged && read ? read(handle, id, limit, offset, &json) : -1;
+  }
+  else if ((!strcmp(action,"voice") || !strcmp(action,"voice-shard")) && extra && *extra) {
+    errno=0;
+    char *end=NULL;
+    int64_t server=strtoll(extra,&end,10);
+    rc=-1;
+    if (!errno && end>extra && limit>0 && offset>=0 && strlen(id)>0 && strlen(id)<=512 && (server || offset)) {
+      if (!strcmp(action,"voice") && !*end) {
+        voice_data voice=(voice_data)dlsym(lib,"wcdb_get_voice_data");
+        char *hex=NULL;
+        if (voice && voice(handle,id,limit,offset,server,"[]",&hex)==0 && hex) {
+          size_t len=strnlen(hex,2*1024*1024+1);
+          if (len && len<=2*1024*1024 && len%2==0 && strspn(hex,"0123456789abcdefABCDEF")==len) {
+            json=malloc(len+14);
+            if(json){snprintf(json,len+14,"[{\"hex\":\"%s\"}]",hex);json_owned=1;rc=0;}
+          }
+        }
+        if(hex)release(hex);
+      } else if (!strcmp(action,"voice-shard") && *end==':' && end[1]=='/') {
+        exec_read_query query=(exec_read_query)dlsym(lib,"wcdb_exec_query");
+        char chat[1025], match[128], sql[1650];
+        for(size_t i=0;i<strlen(id);i++)snprintf(chat+2*i,3,"%02x",(unsigned char)id[i]);
+        if(server)snprintf(match,sizeof(match),"v.svr_id=%" PRId64,server);
+        else snprintf(match,sizeof(match),"v.local_id=%d AND v.create_time=%d",offset,limit);
+        snprintf(sql,sizeof(sql),"SELECT hex(v.voice_data) AS hex FROM VoiceInfo v JOIN Name2Id n ON n.rowid=v.chat_name_id WHERE n.user_name=CAST(X'%s' AS TEXT) AND %s AND length(v.voice_data) BETWEEN 1 AND 1048576 LIMIT 2",chat,match);
+        if(query)rc=query(handle,"message",end+1,sql,&json);
+      }
+    }
+  }
+  else if (!strcmp(action, "sticker-url") && extra && *extra) {
+    emoticon_cdn_url resolve = (emoticon_cdn_url)dlsym(lib, "wcdb_get_emoticon_cdn_url");
+    char db_path[PATH_MAX];
+    const char *folders[] = { "emoticon", "emotion" };
+    char *url = NULL;
+    rc = -1;
+    for (size_t i = 0; resolve && i < sizeof(folders) / sizeof(folders[0]); i++) {
+      if (snprintf(db_path, sizeof(db_path), "%s/db_storage/%s/emoticon.db", extra, folders[i]) >= (int)sizeof(db_path)) continue;
+      if (access(db_path, R_OK) == 0 && resolve(handle, db_path, id, &url) == 0 && url) { rc = 0; break; }
+    }
+    if (rc == 0) {
+      char *encoded = json_string(url);
+      size_t length = encoded ? strlen(encoded) + 9 : 0;
+      json = encoded ? malloc(length) : NULL;
+      if (json) { snprintf(json, length, "{\"url\":%s}", encoded); json_owned = 1; }
+      else rc = -1;
+      free(encoded);
+    }
+    if (url) release(url);
+  }
+  else if (!strcmp(action, "names") || !strcmp(action, "avatars") || !strcmp(action, "group-names")) {
+    const char *symbol = !strcmp(action, "names") ? "wcdb_get_display_names" : !strcmp(action, "avatars") ? "wcdb_get_head_image_buffers" : "wcdb_get_group_nicknames";
+    names read_names = (names)dlsym(lib, symbol);
+    rc = read_names ? read_names(handle, id, &json) : -1;
+  } else if (extra && *extra && (!strcmp(action, "image-path") || !strcmp(action, "video-path"))) {
+    image_path resolve_image = (image_path)dlsym(lib, !strcmp(action, "image-path") ? "wcdb_resolve_image_hardlink" : "wcdb_resolve_video_hardlink_md5");
+    rc = resolve_image ? resolve_image(handle, id, extra, &json) : -1;
+  } else rc = -1;
+  size_t length = rc == 0 && json ? strlen(json) : 0;
+  int valid = length > 0 && length <= 16 * 1024 * 1024;
+  int ok = !framed || fprintf(output, "%zu\n", valid ? length : 0) > 0;
+  if (valid && ok) ok = fwrite(json, 1, length, output) == length;
+  if (json_owned) free(json);
+  else if (json) release(json);
+  return ok && (framed ? fflush(output) == 0 : valid);
+}
+
+/* NUL-delimited request fields preserve IDs and paths containing newlines. */
+static int field(char *out, size_t cap) {
+  for (size_t i = 0; i < cap; i++) {
+    int ch = fgetc(stdin);
+    if (ch == EOF) return 0;
+    out[i] = (char)ch;
+    if (ch == 0) return 1;
+  }
+  return 0;
+}
+
+int main(int argc, char **argv) {
+  if (argc != 9 && argc != 10) return 64;
+  FILE *output = fdopen(dup(STDOUT_FILENO), "w");
+  int quiet = open("/dev/null", O_WRONLY);
+  if (!output || quiet < 0 || dup2(quiet, STDOUT_FILENO) < 0 || dup2(quiet, STDERR_FILENO) < 0) return 65;
+  close(quiet);
+  void *lib = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
+  if (!lib) return 65;
+  lifecycle init = (lifecycle)dlsym(lib, "wcdb_init");
+  lifecycle shutdown = (lifecycle)dlsym(lib, "wcdb_shutdown");
+  open_account open_db = (open_account)dlsym(lib, "wcdb_open_account");
+  sessions list = (sessions)dlsym(lib, "wcdb_get_sessions");
+  messages read = (messages)dlsym(lib, "wcdb_get_messages");
+  open_message_cursor open_cursor = (open_message_cursor)dlsym(lib, "wcdb_open_message_cursor");
+  fetch_message_batch fetch_batch = (fetch_message_batch)dlsym(lib, "wcdb_fetch_message_batch");
+  close_message_cursor close_cursor = (close_message_cursor)dlsym(lib, "wcdb_close_message_cursor");
+  release_string release = (release_string)dlsym(lib, "wcdb_free_string");
+  initialize_resources prepare = (initialize_resources)dlsym(lib, "InitProtection");
+  if (!prepare || !init || !shutdown || !open_db || !list || (!read && !(open_cursor && fetch_batch && close_cursor)) || !release || prepare(argv[7]) != 0 || init() != 0) return 65;
+  int worker = !strcmp(argv[3], "worker");
+  if (!strcmp(argv[3], "probe")) { shutdown(); fclose(output); return 0; }
+  char key[66];
+  if (!fgets(key, sizeof(key), stdin)) { shutdown(); return 64; }
+  key[strcspn(key, "\r\n")] = '\0';
+  if (strlen(key) != 64 || strspn(key, "0123456789abcdefABCDEF") != 64) { shutdown(); return 64; }
+  int64_t handle = 0;
+  int rc = open_db(argv[2], key, &handle);
+  for (volatile char *p = key; p < key + sizeof(key); p++) *p = 0;
+  if (rc != 0 || handle <= 0) { shutdown(); return 66; }
+  set_account set_self = (set_account)dlsym(lib, "wcdb_set_my_wxid");
+  if (set_self && *argv[8]) set_self(handle, argv[8]);
+  int ok = 1;
+  int64_t archive_cursor = 0;
+  if (worker) {
+    char action[32], id[512 * 1024], limit[16], offset[16], extra[PATH_MAX];
+    while (field(action, sizeof(action)) && field(id, sizeof(id)) &&
+           field(limit, sizeof(limit)) && field(offset, sizeof(offset)) && field(extra, sizeof(extra))) {
+      if (!dispatch(lib, handle, list, read, open_cursor, fetch_batch, close_cursor, release,
+                    action, id, atoi(limit), atoi(offset), extra, output, 1, &archive_cursor)) { ok = 0; break; }
+    }
+  } else {
+    ok = dispatch(lib, handle, list, read, open_cursor, fetch_batch, close_cursor, release,
+                  argv[3], argv[4], atoi(argv[5]), atoi(argv[6]), argc == 10 ? argv[9] : NULL, output, 0, NULL);
+  }
+  stop_monitor(lib);
+  if (archive_cursor && close_cursor) close_cursor(handle, archive_cursor);
+  shutdown();
+  if (fclose(output) != 0) ok = 0;
+  return ok ? 0 : 67;
+}

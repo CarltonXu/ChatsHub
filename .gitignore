@@ -1,0 +1,24 @@
+node_modules/
+dist/
+.puppeteer-cache/
+*.log
+.DS_Store
+
+build/wechat-runtime/
+.env
+.env.*
+!.env.example
+.wwebjs_auth/
+.wwebjs_cache/
+.github-local/
+
+# Local instructions, experiment and credential-bearing files
+/AGENTS.md
+/src/archive/conversation-archive-tracememo.js
+*.pem
+*.p12
+*.key
+*.sqlite
+*.sqlite-*
+*.db
+*.db-*

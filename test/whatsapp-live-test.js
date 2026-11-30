@@ -1,0 +1,47 @@
+'use strict';
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const vm=require('node:vm');
+const {embeddedSender, resolveWhatsAppSender}=require('../src/whatsapp/sender-identity');
+const renderer=fs.readFileSync(require.resolve('../renderer/renderer.js'),'utf8');
+const between=(a,b)=>renderer.slice(renderer.indexOf(a),renderer.indexOf(b));
+const functions=between('function waDisplayName','function formatMessageText')+between('function mergeWhatsAppMessage','async function loadThreadImage')+between('async function refreshLiveData','// ---- API 页');
+const message=(id,timestamp,senderName=null)=>({id,timestamp,senderName,author:'900@lid',body:id});
+
+test('group names can come from the message, contact records or a verified library alias, never from the group ID',async()=>{
+  const group={from:'234@g.us',author:null,rawData:{id:{participant:{_serialized:'900@lid'}},notifyName:'成员昵称'}};
+  assert.deepEqual(embeddedSender(group),{id:'900@lid',name:'成员昵称',number:null});
+  assert.deepEqual(embeddedSender({from:'234@g.us'}),{id:null,name:null,number:null});
+  const noContact={getContactById:async()=>{throw Error('not found');}};
+  assert.equal((await resolveWhatsAppSender(noContact,group,new Map())).name,'成员昵称');
+  const viaAlias={getContactById:async id=>id.endsWith('@lid')?null:{name:'通讯录备注',id},getContactLidAndPhone:async()=>[{lid:'900@lid',pn:'123456789@c.us'}]};
+  assert.equal((await resolveWhatsAppSender(viaAlias,{from:'234@g.us',author:'900@lid'},new Map())).name,'通讯录备注');
+  assert.equal((await resolveWhatsAppSender(viaAlias,{from:'234@g.us',author:'900@lid'},new Map(),false)).number,null);
+});
+
+test('live deltas render before an index request, preserve names and advance the history cursor once',async()=>{
+  const renders=[];let complete;
+  const ctx=vm.createContext({renders,original:message('old',1,'本机备注'),fresh:message('new',2),refreshChats:()=>new Promise(r=>{complete=r;}),
+    loadMessages:()=>{},unreadSnapshot:()=>null,coversUnreadSnapshot:()=>false,updateThreadJumps(){},document:{hidden:false}});
+  vm.runInContext(`let livePending=null,liveRefreshing=false,currentState='ready',currentPage='chats',chatRequest=null,threadLoading=false,threadContext=false,currentChatId='group',currentChat={id:'group'},currentMessages=[original],waHistoryOffset=1,latestStatus={readyAt:'a'},waViewedUnread;
+function renderMessages(){renders.push(currentMessages.map(m=>m.senderName));}
+${functions}`,ctx);
+  const running=vm.runInContext("refreshLiveData({chatIds:['group'],deltas:[{chatId:'group',item:fresh}]})",ctx);
+  assert.equal(JSON.stringify(renders),JSON.stringify([['本机备注','本机备注']]));
+  assert.equal(vm.runInContext('waHistoryOffset',ctx),2);
+  complete();await running;
+  assert.equal(vm.runInContext('senderLabel({author:"900@lid"},"群名",true)',ctx),'未提供昵称的成员');
+});
+
+test('lightweight live window checks additional pages after a burst and gives up safely when the old edge is not found',async()=>{
+  const calls=[];
+  const ctx=vm.createContext({old:message('old',1),fresh:message('new',3),read:async(limit,offset)=>{calls.push([limit,offset]);return {ok:true,messages:offset?[message('old',1)]:[message('new',3)]};}});
+  vm.runInContext(functions,ctx);
+  const r=await vm.runInContext('readWhatsAppLiveWindow(read,[old],()=>true)',ctx);
+  assert.deepEqual(calls,[[50,undefined],[100,1]]);
+  assert.equal(r.contiguous,true);
+  assert.equal(Array.from(r.messages,m=>m.id).join(','),'old,new');
+  const unconnected=await vm.runInContext('readWhatsAppLiveWindow(async()=>({ok:true,messages:[fresh],complete:true}),[old],()=>true)',ctx);
+  assert.equal(unconnected.contiguous,false);
+});

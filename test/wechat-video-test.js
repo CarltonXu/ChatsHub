@@ -1,0 +1,63 @@
+'use strict';
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
+const { videoLocator, locateWechatVideo, rangeFor, createVideoTokens } = require('../src/wechat/wechat-video');
+const {identity}=require('../src/storage/files');
+
+async function main() {
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(),'chatshub-video-'));
+  try {
+    const root = await fs.realpath(temp), dir = path.join(root,'msg','video','2024-09');
+    await fs.mkdir(dir,{recursive:true});
+    const digest = 'a'.repeat(32), mapped = 'b'.repeat(32), id = 'fixture@chatroom';
+    const loc = videoLocator(`<videomsg md5="${digest}" newmd5="${digest}" cdnvideourl="https://example.test/video" />`,1735000000,id);
+    assert.deepEqual(loc.ids,[digest]);
+    const file = path.join(dir,mapped+'_raw.mp4');
+    const fixture = Buffer.from('1234ftypisom0123456789abcdef');
+    await fs.writeFile(file,fixture);
+    assert.equal((await locateWechatVideo(root,loc,async (key)=>{assert.equal(key,digest); return { resolved_md5:mapped };})).file,file);
+    await assert.rejects(locateWechatVideo(root,loc,async()=>({resolved_md5:'../../escape'})),/video_missing/);
+    await fs.symlink(file,path.join(dir,'c'.repeat(32)+'.mp4'));
+    assert.equal(rangeFor('bytes=-3',8).start,5);
+    assert.deepEqual(rangeFor('bytes=2-100',8),{start:2,end:7});
+    assert.equal(rangeFor('bytes=8-',8),null);
+    assert.equal(rangeFor('bytes=0-2,4-5',8),null);
+    const month = new Date(2024,8,5).getTime()/1000;
+    const body = Buffer.alloc(20); body.writeUInt32BE(1000,12); body.writeUInt32BE(9000,16);
+    const box = (name, bytes) => {const h=Buffer.alloc(8); h.writeUInt32BE(bytes.length+8); h.write(name,4);return Buffer.concat([h,bytes]);};
+    const metadataFile = path.join(dir,'d'.repeat(32)+'.mp4');
+    const content = Buffer.concat([box('ftyp',Buffer.from('isom')),box('moov',box('mvhd',body))]);
+    await fs.writeFile(metadataFile, content);
+    const meta = videoLocator(`<videomsg length="${content.length}" playlength="9"/>`,month,id);
+    assert.equal((await locateWechatVideo(root,meta,async()=>null)).file,metadataFile);
+    await assert.rejects(locateWechatVideo(root,{...meta,duration:0},async()=>null), /video_missing/, 'a byte count alone is not proof');
+    const tokens = createVideoTokens(), url = tokens.grant('connection-1',{root,file});
+    const ask = (u = url, range, method = 'GET') => tokens.serve({ url:u, method, headers:new Headers(range ? { range } : {}) });
+    const response = await ask(url,'bytes=4-7');
+    assert.equal(response.status,206);
+    assert.equal(response.headers.get('content-range'),`bytes 4-7/${fixture.length}`);
+    assert.equal(await response.text(),'ftyp');
+    assert.equal((await ask(url,undefined,'HEAD')).headers.get('content-length'),String(fixture.length));
+    assert.equal((await ask(url,'bytes=100-')).status,416);
+    assert.equal((await ask(url+'?path=secret')).status,404);
+    const u2 = tokens.grant('connection-2',{root,file});
+    tokens.revoke('connection-1');
+    assert.equal((await ask()).status,404);
+    assert.equal((await ask(u2,undefined,'HEAD')).status,200);
+    const outside = path.join(root,'secret.mp4'); await fs.writeFile(outside,fixture);
+    const escape = tokens.grant('connection-2',{root,file:outside});
+    assert.equal((await ask(escape)).status,404);
+    const shared=path.join(root,'msg','file','2024-09','会议录屏.mov');
+    await fs.mkdir(path.dirname(shared),{recursive:true});await fs.writeFile(shared,fixture);
+    const local=tokens.grant('connection-2',{root,file:shared,storageFingerprint:identity(await fs.stat(shared,{bigint:true}))});
+    const part=await ask(local,'bytes=4-7');
+    assert.equal(part.status,206);assert.equal(part.headers.get('content-type'),'video/quicktime');assert.equal(await part.text(),'ftyp');
+    assert.equal((await ask(tokens.grant('connection-2',{root,file:shared}))).status,404,'chat grants retain strict scope');
+    await fs.writeFile(shared,Buffer.concat([fixture,Buffer.from('change')]));
+    assert.equal((await ask(local)).status,404,'a storage grant does not serve a changed file');
+  } finally { await fs.rm(temp,{recursive:true,force:true}); }
+  console.log('WeChat video: identifiers, hardlink mapping, local confinement, range streaming and revocation.');
+}
+main().catch((error)=>{console.error(error);process.exitCode=1;});

@@ -1,0 +1,155 @@
+'use strict';
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { openModelStore, askModel, modelConfig, connectionRoute, modelList, testConnection } = require('../src/summary/summary-models');
+const {createSummaryHistory,summaryScopeKey}=require('../src/summary/summary-history');
+const { prepareEvidence, runBatches, registerSummary } = require('../src/summary/summary-workflow');
+
+async function main() {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-model-'));
+  const originalFetch = global.fetch;
+  try {
+    const file = path.join(tmp, 'models.json');
+    // Simulate safeStorage semantics. The production adapter uses macOS secure storage.
+    const storage = { isEncryptionAvailable: () => true,
+      encryptString: (s) => Buffer.from([...s].reverse().join('')), decryptString: (b) => [...b.toString()].reverse().join('') };
+    const store = openModelStore(file, storage);
+    const fields = { name: 'Test provider', type: 'compatible', base: 'https://fixture.test/v1/', model: 'test-model', key: 'sk-fake-validation-key' };
+    assert.throws(() => modelConfig({ ...fields, base: 'http://fixture.test/v1' }), /HTTPS/);
+    assert.throws(() => modelConfig({ ...fields, base: 'https://x:y@fixture.test' }), /凭据/);
+    const stored = store.put(store.draft(fields));
+    assert.ok(!stored.tested && stored.hasKey);
+    assert.deepEqual(Object.keys(stored).sort(), ['base','hasKey','id','model','name','protocol','remote','tested','type'].sort());
+    assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /sk-fake-validation-key/);
+    assert.equal(store.draft({ ...fields, id: stored.id, base: 'https://other.test', key: '' }).secret, '');
+    assert.equal(modelConfig({ ...fields, base: 'https://fixture.test/v1/chat/completions/' }).base, 'https://fixture.test/v1');
+    assert.equal(modelConfig({ ...fields, base: 'https://fixture.test/v1/responses' }).protocol, 'openai/responses');
+    assert.equal(modelConfig({ ...fields, base: 'https://fixture.test/api/v1', protocol: 'responses' }).protocol, 'openai/responses');
+    assert.equal(connectionRoute({ ...fields, protocol: 'chat' }).protocol, 'openai/chat_completions');
+    assert.equal(connectionRoute({ ...fields, protocol: 'responses' }).protocol, 'openai/responses');
+    assert.equal(connectionRoute({ ...fields, protocol: 'openai/chat_completions' }).endpoint, '/chat/completions');
+    assert.equal(connectionRoute({ ...fields, protocol: 'openai/responses' }).endpoint, '/responses');
+    const official = { ...fields, type: 'openai' };
+    assert.equal(modelConfig(official).protocol, 'openai/responses');
+    assert.equal(modelConfig({ ...official, protocol: 'openai/chat_completions' }).protocol, 'openai/chat_completions');
+    assert.equal(connectionRoute({ ...official, base: 'https://api.openai.com/v1', protocol: 'openai/chat_completions' }).endpoint, '/chat/completions');
+    assert.equal(modelConfig({ ...fields, base: 'https://fixture.test/v1/chat/completions', protocol: 'openai/responses' }).protocol, 'openai/chat_completions');
+    const reply = '{"conclusions":[{"text":"确认周五开会","refs":[1]}],"todos":[]}';
+    const endpointRecord = { ...fields, base: 'https://fixture.test/v1/responses' };
+    assert.equal(await askModel(endpointRecord, 'fixture', 'test', [], { fetcher: async (url, options) => {
+      assert.equal(url, 'https://fixture.test/v1/responses');
+      assert.ok(Array.isArray(JSON.parse(options.body).input));
+      assert.equal(JSON.parse(options.body).messages, undefined);
+      return new Response(JSON.stringify({ output_text: reply }));
+    } }), reply);
+    assert.deepEqual(await modelList(endpointRecord, '', async (url) => {
+      assert.equal(url, 'https://fixture.test/v1/models');
+      return new Response('{"data":[{"id":"test-model"}]}');
+    }), ['test-model']);
+    let attempts = 0;
+    const rejectSystem = async (url, options) => {
+      attempts++;
+      assert.equal(url, 'https://fixture.test/v1/chat/completions');
+      const { messages } = JSON.parse(options.body);
+      if (messages[0].role === 'system') return new Response(JSON.stringify({ error: { message: 'System role is not supported' } }), { status: 400 });
+      assert.equal(messages.length, 1);
+      return new Response(JSON.stringify({ choices: [{ message: { content: reply } }] }));
+    };
+    await assert.rejects(askModel(fields, '', 'test', [], { fetcher: rejectSystem }), /system.*HTTP 400/);
+    assert.equal(attempts, 1, 'Do not retry user data on role errors');
+    assert.deepEqual(await testConnection(fields, '', { fetcher: rejectSystem }), { userOnly: true });
+    assert.equal(attempts, 3);
+    await assert.rejects(askModel(endpointRecord, 'secret', 'test', [], { fetcher: async () =>
+      new Response(JSON.stringify({ error: { code: 'model_not_found', message: 'secret sensitive input echoed back' } }), { status: 400 }) }),
+      (e) => /未找到该模型.*HTTP 400，\/responses/.test(e.message) && !/secret|sensitive/.test(e.message));
+    const refs = Array.from({ length: 200 }, (_, i) => ({ id: `source-${i}`, timestamp: 1000 + i, body: '合成对话', senderName: 'Test' }));
+    const split = prepareEvidence([...refs, { id: 'too-large', timestamp: 2222, body: '字'.repeat(5000) }]);
+    assert.equal(split.evidence.length, 200);
+    assert.equal(split.omitted, 1);
+    assert.equal(split.chunks.length, 2);
+    const summary = (ref) => JSON.stringify({ conclusions: [{ text: '测试摘要', refs: [ref] }], todos: [] });
+    const aggregated = await runBatches(split, async (instruction, data) => summary(instruction.startsWith('把') ? data[0].conclusions[0].refs[0] : data[0].ref), () => {});
+    assert.equal(aggregated.conclusions[0].refs[0], 'source-0');
+    await assert.rejects(runBatches(split, async () => summary(999), () => {}), /第 1\/2 批/);
+    const calls = [];
+    global.fetch = async (url, options) => {
+      calls.push(url);
+      assert.equal(options.redirect, 'error');
+      const payload = JSON.parse(options.body);
+      assert.doesNotMatch(options.body, /source-\d+/);
+      const input = JSON.parse((payload.messages || payload.input)[1].content);
+      const items = input[0].conclusions;
+      const result = summary(items ? items[0].refs[0] : input[0].ref);
+      return new Response(JSON.stringify(url.endsWith('/responses') ? { output: [{ type: 'message', content: [{ type: 'output_text', text: result }] }] }
+        : { choices: [{ message: { content: result } }] }));
+    };
+    assert.equal(await askModel({ ...fields, type: 'openai', base: 'https://api.openai.com/v1' }, 'fixture', 'Test', [{ ref: 1, text: '合成' }]), summary(1));
+    const handlers = new Map(), service = { readSummaryHistory: async (_id, r, _cap, progress) => { assert.ok(r.all); progress(refs.length); return { messages: refs, boundary: 'Fixture' }; } };
+    const wx = { readSummaryHistory: async (_id, _range, _cap, progress) => {
+      progress(1);
+      return { messages: [{ ...refs[0], body: '合成微信对话' }], boundary: 'WeChat Fixture' };
+    } };
+    let approve = false, readyAt = 'session-one', wxReady = 'wx-one', wxAccount='wx-fixture';
+    const historyFile=path.join(tmp,'summary.bin'), history=createSummaryHistory(historyFile,storage);
+    const workflow = registerSummary({ ipcMain: { handle: (name, cb) => handlers.set(name, cb) }, store, history,
+      currentSource: (provider) => provider === 'wechat' ? { service: wx, readyAt: wxReady, account:wxAccount, mode:'local' } : { service, readyAt, account: 'test' },
+      confirm: async () => approve, notify: () => {} });
+    const invoke = (name, input) => handlers.get(`bridge:${name}`)(null, input);
+    const tested = await invoke('summary-model-test', { ...fields, id: stored.id, key: '' });
+    assert.ok(tested.ok && tested.record.tested);
+    assert.equal(tested.defaultId, stored.id);
+    const input = { chatId: 'fixture@g.us', readyAt, all: true, operationId: 'test-task', modelId: stored.id };
+    const preview = await invoke('summary-prepare', input);
+    assert.equal(preview.scope.count, 200);
+    assert.equal(preview.target, 'https://fixture.test/v1');
+    const pendingTasks=await invoke('summary-tasks');
+    assert.equal(pendingTasks.tasks[0].status,'prepared');
+    assert.equal((await invoke('summary-prepare',{...input,operationId:'must-not-cancel'})).ok,false);
+    const already = calls.length;
+    assert.ok((await invoke('summary-run', input.operationId)).canceled);
+    assert.equal(calls.length, already);
+    approve = true; readyAt = 'session-two';
+    assert.equal((await invoke('summary-run', input.operationId)).ok, false);
+    assert.equal(calls.length, already);
+    const next = { ...input, readyAt, operationId: 'next-task' };
+    assert.ok((await invoke('summary-prepare', next)).ok);
+    const result = await invoke('summary-run', next.operationId);
+    assert.ok(result.ok && result.conclusions.length);
+    assert.equal(result.scope.count, 200);
+    const match = result.conclusions[0].refs[0];
+    assert.ok(workflow.context(result.refId, next.chatId, match).messages.some((m) => m.id === match));
+    readyAt = 'session-three';
+    assert.equal(workflow.context(result.refId, next.chatId, match), null);
+    const wxInput = { ...input, provider: 'wechat', operationId: 'wx-task', readyAt: wxReady };
+    assert.equal((await invoke('summary-prepare', wxInput)).scope.count, 1);
+    const wxResult = await invoke('summary-run', wxInput.operationId);
+    assert.equal(wxResult.ok, true);
+    const wxMatch = wxResult.conclusions[0].refs[0];
+    assert.equal(workflow.context(wxResult.refId, wxInput.chatId, wxMatch), null, 'even identical IDs cannot cross providers');
+    assert.equal(workflow.context(wxResult.refId, wxInput.chatId, wxMatch, 'wechat').messages[0].body, '合成微信对话');
+    wxReady = 'wx-two';
+    assert.equal(workflow.context(wxResult.refId, wxInput.chatId, wxMatch, 'wechat'), null);
+    const owned={provider:'wechat',chatId:wxInput.chatId,readyAt:wxReady};
+    const reopened=await invoke('summary-history',owned);
+    assert.equal(reopened.records.length,1);
+    assert.equal(reopened.records[0].id,wxInput.operationId);
+    assert.equal(reopened.records[0].result.refId,null,'evidence does not persist across connections');
+    assert.equal((await invoke('summary-task-target',wxInput.operationId)).readyAt,wxReady);
+    assert.equal((await invoke('summary-history',{...owned,chatId:'another-chat'})).records.length,0);
+    assert.doesNotMatch(fs.readFileSync(historyFile,'utf8'),/合成微信对话|测试摘要|fixture@g.us/);
+    const historyReopen=createSummaryHistory(historyFile,storage);
+    const key=summaryScopeKey({service:wx,provider:'wechat',mode:'local',account:wxAccount});
+    const onDisk=await historyReopen.list([key],owned.chatId);
+    assert.equal(onDisk[0].result.conclusions[0].text,'测试摘要');
+    assert.equal(onDisk[0].result.refId,undefined);
+    assert.equal(fs.statSync(historyFile).mode & 0o777,0o600);
+    wxAccount='another-account';
+    assert.equal((await invoke('summary-history',owned)).records.length,0);
+    assert.equal((await invoke('summary-task-target',wxInput.operationId)).ok,false);
+    workflow.invalidate();
+    console.log('Summary workflow passed: secure store contract, adapters, batching, confirmation, expired source, evidence.');
+  } finally { global.fetch = originalFetch; fs.rmSync(tmp, { recursive: true, force: true }); }
+}
+main().catch((e) => { console.error(e); process.exitCode = 1; });

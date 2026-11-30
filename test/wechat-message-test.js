@@ -1,0 +1,63 @@
+'use strict';
+const assert = require('node:assert/strict');
+const { parseWechatMessage, messageContent } = require('../src/wechat/wechat-message');
+
+// Small valid raw Zstandard frame, independent of system zstd availability.
+function rawFrame(text) {
+  const buf = Buffer.from(text);
+  assert.ok(buf.length < 256);
+  const header = Buffer.from([0x28,0xb5,0x2f,0xfd,0x20,buf.length,0,0,0]);
+  header.writeUIntLE((buf.length << 3) | 1, 6, 3);
+  return Buffer.concat([header,buf]);
+}
+const compressed = rawFrame('wxid_fixture:\n压缩正文');
+assert.equal(messageContent({ compress_content: compressed.toString('base64'), message_content: 'fallback' }), 'wxid_fixture:\n压缩正文');
+assert.equal(messageContent({ compress_content: Buffer.concat([compressed,compressed]), message_content: 'fallback' }), 'fallback');
+assert.equal(messageContent({ compress_content: rawFrame('不完整').subarray(0,12), message_content: 'fallback' }), 'fallback');
+const xml = 'wxid_fixture:\n<appmsg><title><![CDATA[@wxid_friend &amp; 好]]></title><type>57</type><refermsg><type>1</type><chatusr>wxid_friend</chatusr><displayname>老王</displayname><content>原始&lt;文本&gt;</content></refermsg></appmsg>';
+const result = parseWechatMessage({ local_type: '244813135921', message_content: xml, msgSource: '<msgsource><atuserlist><![CDATA[wxid_friend,notify@all]]></atuserlist></msgsource>' },true);
+assert.equal(result.type,49);
+assert.equal(result.sender,'wxid_fixture');
+assert.equal(result.label,'引用消息');
+assert.equal(result.body,'@wxid_friend & 好');
+assert.deepEqual(result.quote,{sender:'老王',senderId:'wxid_friend',text:'原始<文本>'});
+assert.deepEqual(result.mentions,['wxid_friend','notify@all']);
+assert.equal(parseWechatMessage({ local_type: 3, content:'wxid_fixture:\n<img />' },true).sender,'wxid_fixture');
+assert.equal(parseWechatMessage({ local_type: 1, content:'普通一句：\n不会当发言人' },true).sender,'');
+assert.equal(parseWechatMessage({ local_type: 1, content:'wxid_fixture:\n我发的' },true,'wxid_fixture').fromMe,true);
+const file = parseWechatMessage({ local_type:49, content:'<appmsg><title><![CDATA[清单 &amp; 备注.pdf]]></title><type>6</type><appattach><totallen>2300</totallen></appattach><md5>f7059123efadb8475100795cd088b3b3</md5></appmsg>' },false);
+assert.equal(file.label,'文件');
+assert.deepEqual(file.document,{title:'清单 & 备注.pdf',size:2300,digest:'f7059123efadb8475100795cd088b3b3'});
+assert.equal(result.document,null);
+console.log('WeChat structured messages: compressed content, composite type, quotes, mentions and sender recovery.');
+
+const recall=parseWechatMessage({local_type:10002,content:'<sysmsg type="revokemsg"><revokemsg><newmsgid>9223372036854775801</newmsgid><msgid>58</msgid><replacemsg><![CDATA[You recalled a message]]></replacemsg></revokemsg></sysmsg>'},true);
+assert.equal(recall.body,'You recalled a message');
+assert.equal(recall.recall.server,'9223372036854775801');
+assert.equal(recall.recall.local,'58');
+assert.equal(parseWechatMessage({local_type:10000,content:'“李明”撤回了一条消息'},true).recall.body,'“李明”撤回了一条消息');
+assert.equal(parseWechatMessage({local_type:1,content:'You recalled a message'},true).recall,undefined);
+const systemTemplate=(text,links,note='')=>`<sysmsg type="sysmsgtemplate"><sysmsgtemplate><content_template><plain/><template><![CDATA[${text}]]></template><link_list>${links}</link_list>${note}</content_template></sysmsgtemplate></sysmsg>`;
+const profile=(name,...members)=>`<link name="${name}" type="link_profile"><memberlist>${members.map(member=>`<member><nickname><![CDATA[${member}]]></nickname></member>`).join('')}</memberlist></link>`;
+const invitation=profile('inviter','Simon')+profile('invited','Li mo');
+const invited=parseWechatMessage({local_type:10002,content:`group@chatroom:\n${systemTemplate('$inviter$ invited $invited$ to the group chat',invitation,'<note>Note: &quot;Li mo&quot; is not friends with anyone else in this group chat.</note>')}`},true);
+assert.equal(invited.body,'Simon invited Li mo to the group chat\nNote: "Li mo" is not friends with anyone else in this group chat.');
+assert.deepEqual(invited.notice.parts.filter(part=>part.name).map(part=>part.text),['Simon','Li mo']);
+assert.equal(invited.recall,undefined);
+const joined=parseWechatMessage({local_type:10000,content:systemTemplate('“$adder$”邀请了$members$加入群聊 $undo$',profile('adder','小陈')+profile('members','小李','小吴')+'<link name="undo" hidden="1"><title>撤销</title></link>')},true);
+assert.equal(joined.body,'“小陈”邀请了小李、小吴加入群聊');
+assert.equal(parseWechatMessage({local_type:10002,content:systemTemplate('$missing$ joined',invitation)},true).body,'');
+assert.equal(parseWechatMessage({local_type:10000,content:'你邀请了小李加入群聊'},true).body,'你邀请了小李加入群聊');
+assert.equal(parseWechatMessage({local_type:10000,content:'<sysmsg><plain>群公告已更新</plain></sysmsg>'},true).body,'群公告已更新');
+const {parseReaderJSON}=require('../src/wechat/wechat-reader');
+const original=parseReaderJSON('[{"server_id":9223372036854775801,"content":"escaped \\"server_id\\":9223372036854775801"}]')[0];
+assert.equal(original.chatsHubExactServerId,'9223372036854775801');
+assert.equal(original.content,'escaped "server_id":9223372036854775801');
+const {resolveWechatRecalls}=require('../renderer/wechat-recall');
+const target={id:'original',recallIdentity:{server:'target'},body:'相同的正文'};
+const resend={id:'resent',recallIdentity:{server:'other'},body:target.body};
+const notice={id:'notice',type:'revoked',recallTarget:'target',timestamp:20};
+const latest={...notice,id:'latest-notice',timestamp:30};
+assert.deepEqual(resolveWechatRecalls([target,notice],[resend,latest]),{remove:['original','notice'],rows:[resend,latest]});
+assert.deepEqual(resolveWechatRecalls([latest],[target,resend]),{remove:[],rows:[resend]});
+assert.deepEqual(resolveWechatRecalls([target],[{id:'no-target',type:'revoked'}]).remove,[]);

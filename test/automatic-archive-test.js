@@ -1,0 +1,232 @@
+'use strict';
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs/promises');
+const path=require('node:path');
+const os=require('node:os');
+const {randomUUID}=require('node:crypto');
+const {openStore,restore}=require('../src/backup/store');
+const {runArchive,allTypes}=require('../src/backup/engine');
+const {publish}=require('../src/backup/viewer');
+const png=Buffer.from('89504e470d0a1a0a','hex');
+const abort=()=>new AbortController().signal;
+const message=(id,t,body,type='chat')=>({id,timestamp:t,senderName:'测试',body,type});
+
+async function fixture(t){
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'chats-archive-test-')));t.after(()=>fs.rm(root,{recursive:true,force:true}));
+ const id=randomUUID();await fs.writeFile(path.join(root,'.chatshub-archive'),id);const store=await openStore(root,id,{create:true});
+ const ts=Math.floor(Date.now()/1000)-200;
+ const plan={root,id,name:'档案 </script><script>alert(1)</script>',chats:[{id:'test',name:'示例会话'}],from:0,media:true,types:allTypes,zone:'Asia/Shanghai'};
+ const run=(source,options={})=>{const task={mode:options.mode||'sync'};return runArchive(plan,task,{source,valid:options.valid||(()=>true),signal:options.signal||abort()}).then(()=>task);};
+ return {store,plan,root,ts,run};
+}
+function source(read,media=async()=>({bytes:png,ext:'png',mime:'image/png'}),complete=true){return {open(_id,{from,until}){return {
+ async *pages(){const rows=await read();yield rows.filter(r=>(!from||r.timestamp>=from)&&(!until||r.timestamp<until));},coverage:async()=>({complete,reason:complete?'':'来源分片无法核实'}),media,close:async()=>{},
+};}};}
+
+test('archive increments idempotently, distinguishes same-second messages and repairs files',async t=>{
+ const {store,root,ts,run}=await fixture(t);const rows=[message('a',ts,'第一条'),message('b',ts,'第二条'),message('p1',ts,'图片','image'),message('p2',ts,'同一个文件','image')];
+ const s=source(()=>rows);const first=await run(s);assert.equal(first.status,'done');assert.equal(first.children[0].added,4);
+ assert.equal((await fs.readdir(path.join(root,'media'))).length,1);assert.equal((await fs.readdir(path.join(root,'snapshots'))).length,1);
+ const index=path.join(root,'index.html'),old=await fs.readFile(index,'utf8');assert.ok(!old.includes('</script><script>alert(1)'));assert.match(old,/示例会话/);
+ const second=await run(s);assert.equal(second.children[0].added,0);assert.equal(second.children[0].updated,0);const stableParts=text=>JSON.parse(text.match(/<script id="catalog" type="application\/json">(.*?)<\/script>/)[1]).chats.map(c=>c.days);assert.deepEqual(stableParts(await fs.readFile(index,'utf8')),stableParts(old));
+ rows.push(message('late',ts-10,'迟到'));const third=await run(s);assert.equal(third.children[0].added,1);
+ const asset=(await fs.readdir(path.join(root,'media')))[0];await fs.unlink(path.join(root,'media',asset));
+ await fs.unlink(index);const pieces=await fs.readdir(path.join(root,'viewer'));for(const p of pieces.filter(p=>p.endsWith('.js')))await fs.unlink(path.join(root,'viewer',p));
+ const repair=await run(s,{mode:'repair'});assert.equal(repair.status,'done');assert.equal((await store.q('SELECT count(*) n FROM messages;'))[0].n,5);
+ assert.deepEqual(await fs.readdir(path.join(root,'media')),[asset]);assert.match(await fs.readFile(index,'utf8'),/<title>ChatsHub 会话档案<\/title>/);
+});
+
+test('an old format rejection is retried immediately and the original ZIP stays in the offline archive',async t=>{
+ const {store,root,ts,run}=await fixture(t);
+ const {createHash}=require('node:crypto'),{locateWechatDocument}=require('../src/wechat/wechat-document'),{assetPattern}=require('../src/backup/store');
+ const timestamp=ts-10*86400, date=new Date(timestamp*1000), month=`${date.getFullYear()}-${String(date.getMonth()+1).padStart(2,'0')}`;
+ const wx=path.join(root,'fixture-wechat'), folder=path.join(wx,'msg','file',month);
+ await fs.mkdir(folder,{recursive:true});
+ const bytes=Buffer.from('PK fixture bytes'), title='附件.zip';
+ await fs.writeFile(path.join(folder,title),bytes);
+ const row=message('file',timestamp,title,'document');
+ const initial=await run(source(()=>[row],async()=>{throw new Error('media_format');}));
+ assert.equal(initial.children[0].attachmentFailed,1);
+ await store.write("DELETE FROM meta WHERE key='document-downloads-v2'; UPDATE messages SET retry=2147483600 WHERE reason='文件格式未支持';");
+ const fixed=source(()=>[row],()=>locateWechatDocument(wx,{title,timestamp,size:bytes.length,digest:createHash('md5').update(bytes).digest('hex')}));
+ const upgraded=await run(fixed);
+ assert.equal(upgraded.children[0].attachmentFailed,0);
+ const [stored]=await store.q('SELECT asset,reason FROM messages;');
+ assert.equal(stored.reason,null);assert.match(stored.asset,assetPattern);assert.match(stored.asset,/\.zip$/);
+ assert.deepEqual(await fs.readFile(path.join(root,'media',stored.asset)),bytes);
+ const checked=await run(fixed,{mode:'repair'});
+ assert.equal(checked.status,'done');assert.equal((await store.q('SELECT asset FROM messages;'))[0].asset,stored.asset);
+});
+
+test('partial source and interrupted pages never advance the covered boundary',async t=>{
+ const {store,ts,run}=await fixture(t);const row=message('a',ts,'已保存');
+ const part=await run(source(()=>[row],undefined,false));assert.equal(part.status,'partial');assert.equal((await store.q('SELECT covered FROM chats;'))[0].covered,null);
+ const stop=new AbortController();const s={open(){return {async *pages(){yield [row,message('b',ts,'批次已保存')];stop.abort();},coverage:async()=>({complete:true}),close:async()=>{}};}};
+ await assert.rejects(run(s,{signal:stop.signal}));assert.equal((await store.q('SELECT covered FROM chats;'))[0].covered,null);
+ const resumed=await run(source(()=>[row,message('b',ts,'批次已保存')]));assert.equal(resumed.status,'done');assert.equal(resumed.children[0].added,0);
+ assert.equal((await store.q('SELECT count(*) n FROM messages;'))[0].n,2);
+});
+
+test('retains the last published index on a failed publish and restores a damaged database from snapshot',async t=>{
+ const {plan,store,root,ts,run}=await fixture(t);const rows=[message('a',ts,'首次')];await run(source(()=>rows));
+ const index=path.join(root,'index.html'), previous=await fs.readFile(index,'utf8');
+ await fs.symlink(root,path.join(root,'viewer','publication-irrelevant'));
+ // A bad target cannot replace the valid index. The SQL data is still present for the next publish.
+ await store.write("INSERT OR IGNORE INTO dirty SELECT chat,day FROM messages;");
+ const piece=(await store.q('SELECT parts FROM pieces;'))[0];const [key]=JSON.parse(piece.parts);
+ await fs.rename(path.join(root,'viewer',key),path.join(root,'viewer',`${key}.saved`));await fs.symlink(index,path.join(root,'viewer',key));
+ await assert.rejects(publish(store,plan.name));assert.equal(await fs.readFile(index,'utf8'),previous);
+ await fs.unlink(path.join(root,'viewer',key));await fs.rename(path.join(root,'viewer',`${key}.saved`),path.join(root,'viewer',key));
+ await fs.writeFile(store.file,'not a database');await restore(root,plan.id);
+ const restored=await openStore(root,plan.id);assert.equal((await restored.q('SELECT COUNT(*) n FROM messages;'))[0].n,1);
+});
+
+test('WhatsApp Desktop archives attachments and same-time messages beyond the interactive export cap',async t=>{
+ const {execFileSync}=require('node:child_process');
+ const {createDesktopSource}=require('../src/whatsapp/desktop-source');
+ const dir=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'archive-desktop-test-')));t.after(()=>fs.rm(dir,{recursive:true,force:true}));
+ const db=path.join(dir,'ChatStorage.sqlite');
+ execFileSync('/usr/bin/sqlite3',[db,`CREATE TABLE ZWACHATSESSION (Z_PK INTEGER PRIMARY KEY,ZCONTACTJID TEXT,ZPARTNERNAME TEXT);
+ CREATE TABLE ZWAMESSAGE(Z_PK INTEGER PRIMARY KEY,ZCHATSESSION INTEGER,ZMESSAGEDATE REAL,ZTEXT TEXT,ZMESSAGETYPE INTEGER,ZSTANZAID TEXT);
+ CREATE TABLE ZWAMEDIAITEM(Z_PK INTEGER PRIMARY KEY,ZMESSAGE INTEGER,ZMEDIALOCALPATH TEXT,ZTHUMBNAILLOCALPATH TEXT);
+ INSERT INTO ZWACHATSESSION VALUES(1,'abc@g.us','模拟群聊');
+ WITH RECURSIVE rows(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM rows WHERE n<5060) INSERT INTO ZWAMESSAGE SELECT n,1,5,NULL,1,'stable-'||n FROM rows;
+ INSERT INTO ZWAMEDIAITEM VALUES(1,5060,'file.png','thumb.png'),(2,5059,'/etc/hosts','thumb.png'),(3,5058,NULL,'thumb.png');`]);
+ await fs.writeFile(path.join(dir,'file.png'),png);await fs.writeFile(path.join(dir,'thumb.png'),png);
+ const adapter=createDesktopSource(db);await adapter.probe();assert.equal(await adapter.conversationExists('abc@g.us'),true);
+ let cursor=null,total=0;
+ do{const r=await adapter.archivePage('abc@g.us',{from:978307204,until:978307206},cursor);
+   if(!total){assert.equal(r.messages[0].id,'source:stable-5060');assert.equal(await adapter.archiveMedia(r.messages[1].archiveFile),null);assert.equal(r.messages[2].archiveFile,null);assert.equal((await adapter.archiveMedia(r.messages[0].archiveFile)).file,path.join(dir,'file.png'));}
+   total+=r.messages.length;cursor=r.cursor;
+ }while(cursor);
+ assert.equal(total,5060);
+});
+
+test('backup IPC requires the main frame, explicit consent and a picker grant',async t=>{
+ const {registerBackup}=require('../src/backup/service');
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'archive-service-test-')));t.after(()=>fs.rm(root,{recursive:true,force:true}));
+ const home=path.join(root,'app');await fs.mkdir(home);const choose=path.join(root,'choose');await fs.mkdir(choose);
+ const handlers=new Map();const sender={mainFrame:{}};
+ const stub=registerBackup({ipcMain:{handle:(c,fn)=>handlers.set(c,fn)},window:()=>({webContents:sender}),dialog:{showOpenDialog:async()=>({filePaths:[choose]})},home,sourceFor:()=>({account:'a',connection:1,list:async()=>[{id:'c',name:'代号'}]}),foregroundBusy:()=>false});t.after(()=>stub.stop());
+ const invoke=(name,input,event={sender,senderFrame:sender.mainFrame})=>handlers.get(`bridge:backup-${name}`)(event,input);
+ assert.equal((await invoke('plans',null,{sender,senderFrame:{}})).ok,false);
+ const picked=await invoke('choose');assert.equal(picked.directory,choose);
+ const input={provider:'wechat',name:'测试计划',from:0,types:['text'],minutes:10,chats:['c'],ack:true};
+ assert.equal((await invoke('save',input)).ok,false);
+ assert.equal((await invoke('save',{...input,grant:picked.grant,ack:false})).ok,false);
+ const saved=await invoke('save',{...input,grant:picked.grant});assert.equal(saved.ok,true);assert.equal(saved.plan.account,undefined);
+ assert.equal((await invoke('remove',saved.plan.id)).ok,true);assert.ok((await fs.stat(saved.plan.root)).isDirectory());
+});
+
+test('rolling archive uses the export layout and searches all shards of the selected conversation',async()=>{
+ const {entry}=require('../src/backup/viewer'), vm=require('node:vm');
+ const viewer=require('../src/archive/chunked-archive-viewer');
+ const chunks=Array.from({length:27},(_,i)=>`${i.toString(16).padStart(64,'0')}.js`);
+ const other=`${'a'.repeat(64)}.js`;
+ const html=entry({title:'预览',chats:[{name:'模拟',days:[['2026-11-29',chunks]]},{name:'另一个群',days:[['2026-11-29',[other]]]}]});
+ assert.ok(html.includes(`<style>${viewer.css}</style>`),'the two readers share exactly the same CSS');
+ for(const id of ['timeline','reader','searchForm','kind','latest','archive-image-preview'])assert.ok(viewer.html.includes(`id="${id}"`)&&html.includes(`id="${id}"`));
+ const [catalog,script]=[...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].map(m=>m[1]);
+ const nodes=new Map();function element(tag,text=''){
+   const el={tag,tagName:tag.toUpperCase(),textContent:text,value:'',children:[],dataset:{},setAttribute(){},removeAttribute(){},addEventListener(){},remove(){},append(...items){this.children.push(...items);},prepend(...items){this.children.unshift(...items);},replaceChildren(...items){this.children=items;},add(item){this.append(item);},querySelector(){return null;},scrollIntoView(){},clientHeight:100,scrollHeight:500,scrollTop:0};
+   Object.defineProperties(el,{lastElementChild:{get:()=>el.children.at(-1)},firstElementChild:{get:()=>el.children[0]}});return el;
+ }
+ const $=id=>{if(!nodes.has(id))nodes.set(id,element(id));return nodes.get(id);};$('catalog').textContent=catalog;
+ const window={};const document={getElementById:$,createElement:element,head:{append(el){
+   assert.match(el.src,/^viewer\/[0-9a-f]{64}\.js$/);
+   const key=el.src.slice(7), i=chunks.indexOf(key);
+   setImmediate(()=>{window.chatshubArchiveChunk(key,[{sender:'联系人',category:'text',text:key===other?'其他群的内容':i===0?'最早分片里的关键词':'普通消息'},
+    ...(i===26?[{sender:'联系人',category:'document',text:'归档附件.zip',asset:`${'d'.repeat(64)}.zip`}]:[])]);el.onload();});
+ }}};
+ vm.runInNewContext(script,{document,window,AbortController,Option:function(text,value){return {text,value};},setTimeout,clearTimeout});
+ async function waitFor(check){for(let i=0;i<200;i++){if(check())return;await new Promise(r=>setTimeout(r,5));}throw Error('viewer timeout');}
+ const text=node=>[node.textContent,...node.children.map(text)].join(' ');
+ const links=node=>[...(node.tag==='a'?[node]:[]),...node.children.flatMap(links)];
+ await waitFor(()=>$('status').textContent.includes('按日期定位'));
+ assert.ok(links($('messages')).some(link=>link.download===''&&link.href===`media/${'d'.repeat(64)}.zip`));
+ $('query').value='关键词';$('kind').value='all';$('searchForm').onsubmit({preventDefault(){}});
+ await waitFor(()=>$('status').textContent.includes('全档匹配 1 条'));
+ assert.match(text($('messages')),/最早分片里的关键词/);
+ $('archiveConversation').value='1';$('archiveConversation').onchange();
+ await waitFor(()=>text($('messages')).includes('其他群的内容'));
+ assert.doesNotMatch(text($('messages')),/最早分片里的关键词/);
+});
+
+test('publishes the first message batch while its media is still blocked',async t=>{
+ const {store,root,ts,run}=await fixture(t);
+ let beginMedia, releaseMedia;
+ const entered=new Promise(resolve=>{beginMedia=resolve;});
+ const gate=new Promise(resolve=>{releaseMedia=resolve;});
+ const working=run(source(()=>[message('media',ts,'首批已经可以查阅','image')],async()=>{
+   beginMedia();await gate;throw new Error('image_missing');
+ }));
+ try{
+   await Promise.race([entered,working.then(()=>{throw new Error('归档提前结束');})]);
+   const html=await fs.readFile(path.join(root,'index.html'),'utf8');
+   const catalog=JSON.parse(html.match(/<script id="catalog" type="application\/json">(.*?)<\/script>/)[1]);
+   const key=catalog.chats[0].days[0][1][0];
+   assert.match(await fs.readFile(path.join(root,'viewer',key),'utf8'),/首批已经可以查阅/);
+   assert.equal((await store.q('SELECT reason FROM messages;'))[0].reason,'附件等待处理');
+ }finally{releaseMedia();}
+ const task=await working;
+ assert.equal(task.status,'partial');assert.equal(task.completedChats,1);
+ assert.equal(task.children[0].added,1);assert.equal(task.children[0].attachmentFailed,1);
+ assert.match((await store.q('SELECT reason FROM messages;'))[0].reason,/未找到图片/);
+ assert.deepEqual(task.range.chats,[{id:'test',name:'示例会话'}]);
+});
+
+test('archives local participant avatars once, preserving them on subsequent runs',async t=>{
+ const {store,root,ts,run}=await fixture(t);
+ const rows=['one','two'].map(id=>({...message(id,ts,id),senderId:'example-member'}));
+ const original=source(()=>rows);let requests=0;
+ const adapter={open(...args){return {...original.open(...args),async avatarsFor(ids){
+   requests++;assert.deepEqual(ids,['example-member']);return {'example-member':`data:image/png;base64,${png.toString('base64')}`};
+ }};}};
+ await run(adapter);await run(adapter);
+ assert.equal(requests,1);assert.equal((await fs.readdir(path.join(root,'avatars'))).length,1);
+ const records=await store.q("SELECT json_extract(payload,'$.avatarPath') avatar FROM messages;");
+ assert.equal(records[0].avatar,records[1].avatar);assert.match(records[0].avatar,/^avatars\/a[0-9a-f]{64}\.png$/);
+ const {parts}= (await store.q('SELECT parts FROM pieces;'))[0];
+ assert.ok((await fs.readFile(path.join(root,'viewer',JSON.parse(parts)[0]),'utf8')).includes(records[0].avatar));
+});
+
+test('a missing primary and JS are automatically recovered from snapshots without needing the old upstream rows',async t=>{
+ const {store,root,ts,run}=await fixture(t);
+ await run(source(()=>[message('old',ts,'应保留的历史')]));
+ await fs.unlink(store.file);
+ for(const file of await fs.readdir(path.join(root,'viewer')))if(file.endsWith('.js'))await fs.unlink(path.join(root,'viewer',file));
+ const repaired=await run(source(()=>[message('new',ts+1,'最新消息')]));
+ assert.equal(repaired.recovery.kind,'snapshot');
+ assert.equal(repaired.status,'done');
+ assert.deepEqual((await store.q('SELECT id FROM messages ORDER BY ts;')).map(row=>row.id),['old','new']);
+ assert.ok((await fs.readdir(path.join(root,'viewer'))).some(file=>file.endsWith('.js')));
+});
+
+test('a missing primary without any snapshot rebuilds only when the original source is available',async t=>{
+ const {store,root,ts,run}=await fixture(t);
+ await fs.unlink(store.file);
+ await assert.rejects(run(null,{mode:'repair'}),/连接原账号/);
+ await assert.rejects(fs.stat(store.file),{code:'ENOENT'});
+ const rebuilt=await run(source(()=>[message('new',ts,'可读取')]));
+ assert.equal(rebuilt.recovery.kind,'rebuild');
+ assert.match(rebuilt.warning,/无法确认旧档案全部补回/);
+ assert.equal((await store.q('SELECT count(*) n FROM messages;'))[0].n,1);
+ await fs.unlink(path.join(root,'.chatshub-archive'));
+ await fs.unlink(store.file);
+ await assert.rejects(run(source(()=>[])));
+ await assert.rejects(fs.stat(store.file),{code:'ENOENT'});
+});
+
+for(const provider of ['wechat','whatsapp'])test(`${provider}: deletion at the source is not propagated, and new messages still append`,async t=>{
+ const {store,plan,ts,run}=await fixture(t);plan.provider=provider;
+ const key=provider==='whatsapp'?'local:1':'wx-original';
+ let upstream=[message(key,ts,'旧消息')];const s=source(()=>upstream);
+ await run(s);upstream=[];await run(s);
+ assert.equal((await store.q('SELECT count(*) n FROM messages;'))[0].n,1);
+ // Desktop row primary keys may be reused after an upstream database rebuild.
+ upstream=[message(provider==='whatsapp'?key:'wx-new',ts+1,'新消息')];
+ await run(s);await run(s);
+ const archived=await store.q("SELECT json_extract(payload,'$.text') text FROM messages ORDER BY ts;");
+ assert.deepEqual(archived.map(row=>row.text),['旧消息','新消息']);
+});

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>com.muse.chatshub.wechat-speech</string>
+<key>NSSpeechRecognitionUsageDescription</key><string>按需在本机将所选微信语音转成文字，不使用麦克风。</string>
+</dict></plist>
