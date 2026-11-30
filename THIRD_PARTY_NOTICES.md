@@ -11,4 +11,4 @@ software and assets retain their own terms:
   ChatsHub is not affiliated with their owners.
 - The WeChat native runtime is sourced from TraceMemo; see
   [binary provenance](vendor/wechat-runtime/README.md). These binaries are not
-  covered by the ChatsHub MIT license. Public CI packages omit them.
+  covered by the ChatsHub MIT license. Full macOS packages include them.
