@@ -14,7 +14,12 @@ async function main() {
     const key = 'a4'.repeat(32), filename = path.join(directory,'saved.json');
     const storage = { isEncryptionAvailable:()=>true, encryptString:()=>Buffer.from('fixture'), decryptString:()=>key };
     const credentials = openWechatCredentials(filename,storage);
-    const source = { ready:()=>true, stop:async()=>{}, conversations:async()=>({ok:true,chats:[{id:'room',name:'单聊'}]}), messages:async(id)=>({ok:true,messages:[{id,body:'测试消息'}]}) };
+    let searchesClosed=0;
+    const source = { ready:()=>true, stop:async()=>{}, conversations:async()=>({ok:true,chats:[{id:'room',name:'单聊'}]}), messages:async(id)=>({ok:true,messages:[{id,body:'测试消息'}]}),
+      async *workspaceSearch(q,{chatId}){
+        try{yield {ok:true,hasMore:true,hits:[{q,chatId}]};yield {ok:true,hasMore:false,hits:[]};}
+        finally{searchesClosed++;}
+      },messageWindow:async(chatId,timestamp,id)=>({ok:true,chatId,timestamp,targetId:id}) };
     const attach = (openSource, account = credentials) => {
       const calls = new Map(), updates = [], registry = createSourceRegistry();
       const app = registerWechat({ipcMain:{handle:(key,fn)=>calls.set(key,fn)},dialog:{showMessageBox:async()=>({response:1})},window:()=>null,registry,credentials:account,
@@ -34,6 +39,14 @@ async function main() {
     assert.doesNotMatch(JSON.stringify(ready.updates),new RegExp(key));
     assert.equal((await ready.invoke('chats',current.connectionId)).chats[0].id,'room');
     assert.equal((await ready.invoke('messages','room',0,current.connectionId)).messages[0].body,'测试消息');
+    const input={scope:'conversation',id:'room',q:'关键词',requestId:'search-a',connectionId:current.connectionId};
+    assert.equal((await ready.invoke('search',input)).hasMore,true);
+    assert.equal((await ready.invoke('search',{...input,requestId:'stale',continue:true})).ok,false);
+    assert.equal((await ready.invoke('search',{...input,continue:true})).hasMore,false);
+    await new Promise(setImmediate);assert.equal(searchesClosed,1);
+    const msg='a'.repeat(32);
+    assert.equal((await ready.invoke('message-window',{connectionId:current.connectionId,id:msg,chatId:'room',timestamp:5})).targetId,msg);
+    assert.equal((await ready.invoke('message-window',{connectionId:'wrong',id:msg,chatId:'room',timestamp:5})).code,'source_changed');
     assert.equal((await ready.invoke('chats','wrong')).code,'source_changed');
     assert.equal((await ready.invoke('messages','room',0,'wrong')).code,'source_changed');
     assert.equal((await ready.invoke('share',true,'wrong')).ok,false);

@@ -14,6 +14,7 @@ function element() {
     get parentElement(){return this.parent;},get nextElementSibling(){return this.parent?.children[this.parent.children.indexOf(this)+1]||null;},
     insertBefore(node, next){node.parent=this;this.children.splice(this.children.indexOf(next), 0, node);},
     remove(){if(this.parent)this.parent.children.splice(this.parent.children.indexOf(this),1);this.parent=null;},
+    showModal(){this.open=true;},close(){this.open=false;listeners.close?.();},
     classList:{add:(x)=>cls.add(x),remove:(x)=>cls.delete(x),contains:(x)=>cls.has(x)},
     replaceChildren(...nodes){this.children=[];this.append(...nodes);},append(...nodes){for(const n of nodes)if(n && typeof n==='object')n.parent=this;this.children.push(...nodes);},
     prepend(fragment){for(const n of fragment.children)n.parent=this;this.children.unshift(...fragment.children);},setAttribute(){},removeAttribute(){},listeners,addEventListener(name,fn){const first=listeners[name];listeners[name]=first?(e)=>{first(e);fn(e);}:fn;} };
@@ -28,9 +29,9 @@ async function main() {
   const $=(id)=>{ if(!elements.has(id)) elements.set(id,element()); return elements.get(id); };
   $('wxWorkspace').hidden=true;
   let onStatus, onDataChanged, openChat, openOther, fetches=0, reads=0, failNext=false, changed=false, liveCallback, fallback, refreshGate, liveListGate, historyMode = false, historyReads = [];
-  const notices=[],clearedBadges=[],documentActions=[],voiceActions=[],players=[],observerByRoot=new Map(),avatarRequests=[];
+  const notices=[],clearedBadges=[],documentActions=[],voiceActions=[],players=[],observerByRoot=new Map(),avatarRequests=[],richLinks=[],copiedAccounts=[],searchInputs=[],windowInputs=[];
   let imageMode=false,imageReads=0,imageGate;const png='data:image/png;base64,AA==';
-  let videoMode=false,finishVideo,videoReads=0;
+  let videoMode=false,finishVideo,videoReads=0,lastVideoRequest;
   let documentMode=false;
   let voiceMode=false;
   let unreadCounts;
@@ -48,13 +49,26 @@ async function main() {
     wxMessageAvatars:async()=>({ok:true,avatars:{}}),
     wxChatAvatars:async(ids)=>{avatarRequests.push([...ids]);return {ok:true,avatars:Object.fromEntries(ids.map(id=>[id,[png]]))};},
     wxImage:async()=>{imageReads++;if(imageGate)await imageGate;return {ok:true,url:png,quality:'preview'};},
-    wxVideo:()=>{videoReads++;return new Promise(resolve=>{finishVideo=resolve;});},
+    wxVideo:input=>{videoReads++;lastVideoRequest=input;return new Promise(resolve=>{finishVideo=resolve;});},
     wxDocument:async(input)=>{documentActions.push(input);return input.action==='open'?{ok:true}:{ok:false,error:'本机没有找到这份附件。'};},
+    wxOpenLink:async(input)=>{richLinks.push(input);return {ok:true};},
+    wxSearch:async input=>{
+      searchInputs.push(input);
+      return {ok:true,hasMore:false,coverage:{totalConversations:2,checkedConversations:2,failedConversations:0,scanned:8100,matches:1},
+        hits:[{kind:'message',conversation:{id:'other',name:'另一个会话'},message:{id:'old',senderName:'李明',senderId:'author',body:'历史里的命中',timestamp:9}}]};
+    },
+    wxMessageWindow:async input=>{
+      windowInputs.push(input);
+      return {ok:true,targetId:input.id,nextAnchor:{before:8,skip:1},messages:[{id:'before',timestamp:8,type:'chat',body:'前文'},{id:input.id,timestamp:9,type:'chat',body:'历史里的命中'},{id:'after',timestamp:10,type:'chat',body:'后文'}]};
+    },
+    copyText:async(text)=>{copiedAccounts.push(text);},
     wxVoice:async(input)=>{voiceActions.push(input);return input.action==='play'?{ok:true,url:'data:audio/wav;base64,AA==',durationMs:2000}:{ok:true,text:'离线结果',durationMs:2000};},
     wxMessages:async(id,offset,connection,limit,interactive)=>{
       if(videoMode&&id==='other')return {ok:true,nextOffset:null,messages:[
         {id:'notice',timestamp:19,type:'system',senderName:'微信系统',body:'Simon invited Li mo',noticeParts:[{text:'Simon',name:true},{text:' invited '},{text:'Li mo',name:true}]},
-        {id:'video',timestamp:20,type:'video'}]};
+        {id:'video',timestamp:20,type:'video'},
+        {id:'articles',timestamp:21,type:'structured',body:'文章',rich:{kind:'share',label:'公众号文章',publisher:'产品手记',articles:[{title:'本周更新',description:'改动摘要',url:'https://mp.weixin.qq.com/s/1',cover:'https://mmbiz.qpic.cn/demo'},{title:'第二篇',url:'https://mp.weixin.qq.com/s/2'}]}},
+        {id:'card',timestamp:22,type:'structured',body:'联系人',rich:{kind:'contact',title:'李明',username:'wxid_fixture'}}]};
       if(imageMode&&id==='testchat')return {ok:true,nextOffset:null,messages:[{id:'image-9',timestamp:9,type:'image'}]};
       if (documentMode && id==='other') return {ok:true,nextOffset:null,messages:[{id:'h4',timestamp:4,body:'报表.pdf',type:'document',attachment:{name:'报表.pdf',openable:true,size:1024}}]};
       if (voiceMode && id==='testchat') return {ok:true,nextOffset:null,messages:[{id:'voice1',timestamp:8,type:'audio',durationMs:2000}]};
@@ -75,7 +89,7 @@ async function main() {
       return {ok:true,nextOffset:null,messages:[{id:'1',timestamp:1,body:'合同已确认',type:'chat',senderName:'示例'}]};
     },
   };
-  const ctx=vm.createContext({ $, performance, currentPage:'chats', wechatSummaryScope:null, exportSnapshot:null, summarySnapshot:null, viewerScope:null, updateAddedSources(){}, setAvatar(avatar,name,url){avatar.painted=url;}, notifyApp(...notice){notices.push(notice);},
+  const ctx=vm.createContext({ $, performance, URL, crypto:require('node:crypto'), currentPage:'chats', wechatSummaryScope:null, exportSnapshot:null, summarySnapshot:null, viewerScope:null, updateAddedSources(){}, setAvatar(avatar,name,url){avatar.painted=url;}, notifyApp(...notice){notices.push(notice);},
     Audio:class{constructor(url){this.src=url;this.paused=true;players.push(this);}async play(){this.paused=false;this.onplaying?.();}pause(){this.paused=true;}load(){}removeAttribute(){this.src='';}},
     clearTimeout(){liveCallback=null;}, setTimeout(cb){liveCallback=cb;return 1;},
     window:{bridge,matchMedia:()=>({matches:false}),addEventListener(){},setInterval(cb){fallback=cb;}},
@@ -252,23 +266,54 @@ async function main() {
   assert.match(notice.className,/wx-system-notice/);
   assert.equal(notice.children[0].textContent,'Simon invited Li mo');
   assert.deepEqual(notice.children[0].children.filter(part=>part.className==='wx-notice-name').map(part=>part.textContent),['Simon','Li mo']);
+  const richBox=id=>messageRows().find(row=>row.dataset.messageId===id).children[1].children[1].children[0].children[0];
+  const articleCard=richBox('articles');
+  assert.equal(articleCard.dataset.kind,'share');
+  assert.match(articleCard.textContent,/产品手记.*本周更新.*改动摘要.*第二篇/);
+  const [firstArticle,secondArticle]=articleCard.children[1].children;
+  assert.equal(firstArticle.children[1].referrerPolicy,'no-referrer');
+  await secondArticle.onclick();
+  assert.equal(richLinks[0].url,'https://mp.weixin.qq.com/s/2');
+  assert.equal(richLinks[0].connectionId,'fixture-a');
+  const contactCard=richBox('card');assert.equal(contactCard.dataset.kind,'contact');
+  assert.match(contactCard.textContent,/微信名片.*李明.*wxid_fixture/);
+  await contactCard.children[1].children[1].children.at(-1).onclick();
+  assert.deepEqual(copiedAccounts,['wxid_fixture']);
   const videoBody=messageRows().find(row=>row.dataset.messageId==='video').children[1].children[1].children[0];
   const videoFrame=videoBody.children[0];
   assert.equal(videoFrame.className,'wx-video-frame');assert.equal(videoFrame.dataset.state,'pending');
   mediaObserver.callback([{target:videoBody,isIntersecting:true}]);await tick();
   assert.equal(videoFrame.dataset.state,'loading');
-  finishVideo({ok:false,error:'暂时无法读取视频',code:'source_busy'});await tick();
+  finishVideo({ok:false,error:'暂时无法读取视频',code:'video_missing'});await tick();
   assert.equal(videoBody.children[0],videoFrame);assert.equal(videoFrame.dataset.state,'failed');
   assert.match(videoFrame.textContent,/视频加载失败.*暂时无法读取视频/);
   videoFrame.children[0].children.at(-1).onclick();await tick();assert.equal(videoReads,2);
-  finishVideo({ok:true,url:`chatshub-media://local/${'a'.repeat(48)}`});await tick();
-  const video=videoFrame.children[1];
+  assert.equal(lastVideoRequest.refresh,true);assert.equal(lastVideoRequest.timestamp,20);
+  const asset=(hex)=>`chatshub-media://local/${hex.repeat(48)}`;
+  finishVideo({ok:true,url:asset('a'),poster:asset('b'),alternates:[{url:asset('c'),poster:asset('d')}]});await tick();
+  const firstVideo=videoFrame.children[1];
+  assert.equal(firstVideo.poster,asset('b'));
+  firstVideo.error={code:4};firstVideo.onerror();
+  assert.equal(videoFrame.dataset.state,'loading');assert.equal(videoReads,2,'the alternate does not require a second search');
+  const video=videoFrame.children[1];assert.equal(video.src,asset('c'));assert.equal(video.poster,asset('d'));
   video.onloadedmetadata();
   assert.equal(videoBody.children[0],videoFrame);assert.equal(videoFrame.dataset.state,'ready');
   assert.equal(videoFrame.children[0],video);
-  video.onerror();
+  video.error={code:3};video.onerror();
   assert.equal(videoBody.children[0],videoFrame);assert.equal(videoFrame.dataset.state,'failed');
-  assert.match(videoFrame.textContent,/编码不受支持/);
+  assert.match(videoFrame.textContent,/应用内播放器解码失败/);
+  $('wxSearchAccount').onclick();$('wxQuery').value='命中';$('wxSearchForm').onsubmit({preventDefault(){}});await tick();
+  assert.equal(searchInputs[0].scope,'account');assert.equal(Object.hasOwn(searchInputs[0],'from'),false);
+  assert.match($('wxSearchNote').textContent,/8,100 条消息/);
+  await $('wxSearchResults').children[0].children[0].onclick();
+  assert.equal($('wxSearchDialog').open,false);assert.equal(windowInputs[0].id,'old');
+  assert.deepEqual(messageRows().map(row=>row.dataset.messageId),['before','old','after']);
+  assert.ok(messageRows()[1].classList.contains('wx-search-jump-target'));assert.equal($('wxLatestMessages').hidden,false);
+  $('wxSearchHistory').onclick();$('wxQuery').value='命中';$('wxSearchForm').onsubmit({preventDefault(){}});await tick();
+  assert.equal(searchInputs[1].scope,'conversation');assert.equal(searchInputs[1].id,'other');
+  assert.match($('wxSearchScope').textContent,/全部本机历史/);$('wxSearchDialog').close();
+  $('wxLatestMessages').onclick();await tick();
+  assert.ok(!messageRows().some(row=>row.dataset.messageId==='old'),'latest view replaces the historical window');
   $('wxWorkspace').hidden=true;
   $('chatWxInWx').onclick();await tick();
   assert.equal($('wxThreadTitle').textContent,'约定','switching back from WhatsApp selects the first WeChat conversation');

@@ -11,10 +11,9 @@ const { apiConnectionInfo } = require('./reader-skill');
 const DAY = 86400000;
 const MAX_ROWS = 12000;
 const MAX_BYTES = 8 * 1024 * 1024;
+const PAYLOAD_LIMIT = 128 * 1024;
 const AUDIT_STATE = Symbol('apiAudit');
-const legacy = ['skill/chatshub-reader','current_time','status','qr','chats','chat_messages','contacts','search'];
-const routes = [...catalog.map(({ id, method, path }) => ({ id, method, path })),
-  ...legacy.map(id => ({ id:`v1-${id.split('/')[0]}`, method:'GET', path:`/api/v1/${id}` }))];
+const routes = catalog.map(({ id, method, path, title, group }) => ({ id, method, path, title, group }));
 const routeRules = routes.map(r => ({ ...r,
   pattern: new RegExp(`^${r.path.split('/').map(segment => segment.startsWith(':') ? '([^/]+)' : segment.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')).join('/')}/?$`, 'i'),
   keys: [...r.path.matchAll(/:([a-zA-Z]+)/g)].map(x => x[1]),
@@ -24,7 +23,19 @@ const types = new Set(['text','image','video','audio','document','other']);
 const formats = new Set(['json','markdown','html','csv']);
 const errors = new Set(('unauthorized loopback_required invalid_time_range invalid_query invalid_conversation_id source_not_found source_not_ready capability_unavailable source_changed conversation_not_found source_read_failed json_body_required request_too_large invalid_json invalid_target unknown_parameter invalid_page invalid_filter query_busy pagination_unavailable response_too_large invalid_context message_not_in_page invalid_export_format not_a_group empty_export not_found whatsapp_not_ready login_in_browser qr_not_applicable already_authenticated skill_not_found').split(' '));
 const uaFamilies = [ [/\bcurl\//i,'curl','cli'], [/\bWget\//i,'wget','cli'], [/\bHTTPie\//i,'httpie','cli'],[/\bPostmanRuntime\//i,'postman','app'],[/\bInsomnia\//i,'insomnia','app'],[/\b(?:Mozilla|Chrome|Safari|Firefox)\//i,'browser','app'],[/\b(?:node|undici|python-requests|python-httpx|axios)\b/i,'http-library','app'] ];
-const clientHints = new Set(['codex','claude-code','openclaw','cli','script','other']);
+const clientHints = new Set(['codex','claude-code','openclaw','gemini','muse','deepseek','grok','cli','script','other']);
+function matchesClient(row, filter) {
+  if (!filter) return true;
+  const kind=row.client?.kind || 'unknown';
+  if (filter==='internal') return kind==='app' && row.client.confidence==='verified';
+  if (filter==='external-app') return kind==='app' && row.client.confidence!=='verified';
+  return kind===filter;
+}
+const knownMime = new Set(['application/json','text/plain','text/html','text/markdown','text/csv','application/octet-stream']);
+const mimeType = (value) => {
+  const type=typeof value==='string'&&value.length<=256?value.split(';',1)[0].trim().toLowerCase():null;
+  return knownMime.has(type)?type:undefined;
+};
 const safeUInt = (value, max = 1e12) => {
   const n = typeof value === 'string' && /^\d{1,13}$/.test(value) ? Number(value) : value;
   return Number.isSafeInteger(n) && n >= 0 && n <= max ? n : undefined;
@@ -35,7 +46,8 @@ function peerAddress(addr) {
 }
 function clientIdentity(req, audit, ip) {
   const key = req.headers['x-chatshub-audit-ticket'];
-  if ((ip === '127.0.0.1' || ip === '::1') && audit.consumeTicket(key)) return { kind:'debugger', confidence:'verified' };
+  const trusted=(ip === '127.0.0.1' || ip === '::1') && audit.consumeTicket(key);
+  if (trusted) return { kind:trusted, confidence:'verified' };
   const hint = req.headers['x-chatshub-client'];
   const ua = typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'].slice(0,256) : '';
   const known = uaFamilies.find(([re]) => re.test(ua));
@@ -79,16 +91,63 @@ function auditResult(res, data) {
   state.result = Object.fromEntries(Object.entries(result).filter(([,v])=>v!==undefined));
   return data;
 }
-function createAuditMiddleware(audit, registry, legacyMode) {
+function capturePayload(value, format, secret) {
+  const redact=text=>{
+    if(typeof secret==='string'&&secret.length>=8)text=text.replaceAll(secret,'[已隐藏]');
+    return text.replace(/\bBearer[ \t]+[A-Za-z0-9._~+\/=-]+/gi,'Bearer [已隐藏]');
+  };
+  try {
+    const raw=format==='json'?JSON.stringify(value,(key,item)=>{
+      if(/(?:authorization|cookie|token|apikey|password|passwd|secret|credential|privatekey)/i.test(key.replace(/[^a-z]/gi,'')))return '[已隐藏]';
+      return typeof item==='string'?redact(item):item;
+    }):redact(value);
+    if(typeof raw!=='string')return undefined;
+    if(Buffer.byteLength(raw)>PAYLOAD_LIMIT)return {omitted:'too-large'};
+    return {format,text:format==='json'&&typeof secret==='string'&&secret.length>=8?raw.replaceAll(secret,'[已隐藏]'):raw};
+  } catch { return {omitted:'unavailable'}; }
+}
+function captureText(value,type,secret) {
+  if(typeof value!=='string'||!type||type==='application/octet-stream')return {omitted:'unavailable'};
+  if(Buffer.byteLength(value)>PAYLOAD_LIMIT)return {omitted:'too-large'};
+  if(type==='application/json'){
+    try{return capturePayload(JSON.parse(value),'json',secret);}catch{return {omitted:'unavailable'};}
+  }
+  return capturePayload(value,'text',secret);
+}
+function unmatchedPath(pathname, template) {
+  if (template) return template;
+  if (pathname === '/') return '/';
+  const version = /^\/api\/v[0-9]{1,3}(?=\/|$)/i.exec(pathname)?.[0].toLowerCase();
+  const prefix = version || (/^\/api(?:\/|$)/i.test(pathname)?'/api':/^\/health(?:\/|$)/i.test(pathname)?'/health':'');
+  return pathname.toLowerCase()===prefix ? prefix||'/' : `${prefix}/…`;
+}
+function createAuditMiddleware(audit, registry, {capture,secret,proxy=false}={}) {
   return (req,res,next) => {
-    const pathname = req.path;
-    const apiVersion = /^\/api\/v[12](?:\/|$)/i.test(pathname) ? Number(pathname[6]) : null;
-    if (!apiVersion && !/^\/health\/?$/i.test(pathname)) return next();
-    const rule = pathname.length <= 4096 && routeRules.find(r=>r.method===req.method && r.pattern.test(pathname));
+    const pathname = req.path || '/';
+    const apiVersion = /^\/api\/v2(?:\/|$)/i.test(pathname) ? 2 : null;
+    const method = req.method === 'HEAD' ? 'GET' : req.method;
+    const matchedPath = pathname.length <= 4096 ? routeRules.find(r=>r.pattern.test(pathname)) : undefined;
+    const rule = matchedPath?.method===method ? matchedPath : undefined;
     const id = randomUUID(), startedAt = Date.now(), start = performance.now();
     const ip = peerAddress(req.socket.remoteAddress);
     const client = clientIdentity(req,audit,ip);
     const state = res[AUDIT_STATE] = { authorized:false, result:{} };
+    const captures=!!rule&&apiVersion===2&&req.method!=='HEAD'&&capture?.()===true;
+    let response;
+    if (captures) {
+      const json=res.json, send=res.send;
+      res.json=function(value){
+        if(state.authorized)response=capturePayload(value,'json',secret?.());
+        return json.call(this,value);
+      };
+      res.send=function(value){
+        if(state.authorized&&!response&&value!=null){
+          const type=mimeType(this.getHeader('content-type'));
+          response=captureText(value,type,secret?.());
+        }
+        return send.call(this,value);
+      };
+    }
     res.setHeader('X-ChatsHub-Request-Id',id);
     let done = false;
     const complete = (aborted) => {
@@ -102,17 +161,25 @@ function createAuditMiddleware(audit, registry, legacyMode) {
         }
         const target = req.method === 'POST' ? req.body : pathParams;
         const sourceId = target?.sourceId;
-        const conversationId = apiVersion===1 ? req.query?.chatId : target?.conversationId;
-        const source = !state.authorized ? undefined : apiVersion===1 && rule ? { provider:'whatsapp', mode:legacyMode }
-          : typeof sourceId==='string' && sourceId.length<=512 ? registry.describe?.(sourceId) : undefined;
+        const conversationId = target?.conversationId;
+        const source = state.authorized && typeof sourceId==='string' && sourceId.length<=512 ? registry.describe?.(sourceId) : undefined;
         const status = aborted ? undefined : res.statusCode;
         const { result } = state;
         if (!result.errorCode && status >= 400) result.errorCode = status===401 ? 'unauthorized' : status===403 ? 'loopback_required' : status===404 ? 'not_found' : undefined;
         if (result.bytes === undefined) result.bytes = safeUInt(res.getHeader('content-length'), 2**32);
         audit.append({ id, at:startedAt, type:'request', route:rule?.id || 'unknown', method:['GET','POST','HEAD','OPTIONS','PUT','DELETE','PATCH'].includes(req.method)?req.method:'OTHER', apiVersion,
           status, outcome:aborted?'aborted':status>=400||state.businessFailed?'error':'ok', elapsedMs:Math.round(performance.now()-start), ip, client, source,
+          ...(!rule&&{pathHint:unmatchedPath(pathname,matchedPath?.path),...(pathname.length<=4096&&{pathRef:audit.reference(pathname)})}),
+          ...(proxy&&{proxy:true}),
           ...(state.authorized && rule && { params:requestSummary(req) }), result,
-          ...(source && typeof conversationId==='string' && conversationId.length>0 && conversationId.length<=512 ? { conversationRef:audit.reference(`${sourceId || legacyMode}:${conversationId}`) } : {}),
+          requestMeta:{auth:rule?.id==='health'?'public':state.authorized?'verified':'unverified',
+            contentType:mimeType(req.headers['content-type']),bytes:safeUInt(req.headers['content-length'],2**32)},
+          responseMeta:{contentType:mimeType(res.getHeader('content-type'))},
+          ...(source && typeof conversationId==='string' && conversationId.length>0 && conversationId.length<=512 ? { conversationRef:audit.reference(`${sourceId}:${conversationId}`) } : {}),
+          ...(captures&&capture?.()===true&&state.authorized&&{
+            payload:{query:Object.keys(req.query||{}).length?capturePayload(req.query,'json',secret?.()):undefined,
+              request:req.method==='POST'&&req.body!==undefined?capturePayload(req.body,'json',secret?.()):undefined,response:aborted?undefined:response},
+          }),
         });
       } catch { audit.noteLoss(); }
     };
@@ -197,18 +264,19 @@ function createAuditStore(file, { now = Date.now, maxRows=MAX_ROWS, maxBytes=MAX
     return active;
   }
   function query(options={}) {
-    const { days=7, kind, provider, mode, client, outcome, hideHealth=true, requestId, route, before }=options || {};
+    const { days=7, kind, provider, mode, client, outcome, hideHealth=true, requestId, route, before, includePayload=false }=options || {};
     const elapsed = safeUInt(options?.minMs,3600000) || 0;
     const span = [1,7,30].includes(days)?days:7;
     const since = now()-span*DAY;
     return ready.then(()=>{
       prune(); if(rewrite) schedule();
       const current=[...pending,...rows].filter(row=>{
+        if(row.apiVersion===1 || row.route?.startsWith?.('v1-'))return false;
         if (requestId) return row.id===requestId;
-        return row.at>=since && (!hideHealth || row.route!=='health' || row.outcome!=='ok') && (!kind || row.type===kind) && (!provider || row.source?.provider===provider) && (!mode || row.source?.mode===mode) && (!client || row.client?.kind===client) && (!outcome || row.outcome===outcome) && (!route || row.route===route) && (!elapsed || row.elapsedMs>=elapsed);
+        return row.at>=since && (!hideHealth || row.route!=='health' || row.outcome!=='ok') && (!kind || row.type===kind) && (!provider || row.source?.provider===provider) && (!mode || row.source?.mode===mode) && matchesClient(row,client) && (!outcome || row.outcome===outcome) && (!route || row.route===route) && (!elapsed || row.elapsedMs>=elapsed);
       }).sort(order);
       const page=current.filter(row=>!before || !Number.isSafeInteger(before.at) || typeof before.id!=='string' || order(row,before)>0);
-      const records=page.slice(0,50), last=records.at(-1);
+      const records=page.slice(0,50).map(({payload,...row})=>includePayload&&requestId?{...row,payload}:row), last=records.at(-1);
       return {records,total:current.length,next:page.length>50?{at:last.at,id:last.id}:null,writable,missed,retentionDays:30,maxRows,maxBytes};
     });
   }
@@ -217,10 +285,10 @@ function createAuditStore(file, { now = Date.now, maxRows=MAX_ROWS, maxBytes=MAX
     append(row) { if (closed || pending.length>=2000) { missed++; return; } pending.push(row);schedule(); },
     noteLoss(){missed++;}, query, flush,
     reference:(value)=>createHmac('sha256',key).update(value).digest('hex').slice(0,12),
-    ticket(){ if (tickets.size>=128) tickets.delete(tickets.keys().next().value); const ticket=randomUUID();tickets.set(ticket,now()+30000);return ticket; },
-    consumeTicket(value){ const expiry = tickets.get(value); tickets.delete(value);return expiry>now(); },
+    ticket(kind='debugger'){ if (tickets.size>=128) tickets.delete(tickets.keys().next().value); const ticket=randomUUID();tickets.set(ticket,{expires:now()+30000,kind:kind==='app'?'app':'debugger'});return ticket; },
+    consumeTicket(value){ const ticket=tickets.get(value);tickets.delete(value);return ticket?.expires>now()?ticket.kind:null; },
     async close(){closed=true;clearInterval(maintenance);clearTimeout(timer);await flush();},
   };
 }
 
-module.exports = { createAuditStore, createAuditMiddleware, auditAuthorized, auditResult, auditEvent, auditRoutes:routes.map(({id,path,method})=>({id,path,method})) };
+module.exports = { createAuditStore, createAuditMiddleware, auditAuthorized, auditResult, auditEvent, auditRoutes:routes, PAYLOAD_LIMIT };

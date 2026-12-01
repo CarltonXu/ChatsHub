@@ -91,6 +91,44 @@ async function main() {
       assert.equal(sticker.md5, '2123456789abcdef0123456789abcdef');
       assert.equal(sticker.url, 'https://emoji.qpic.cn/test.gif');
     } finally { await mediaSource.stop(); }
+    const richXml='<appmsg><type>5</type><title>团队周报</title><url>https://mp.weixin.qq.com/s/demo</url></appmsg>';
+    const richSource=await createWechatSource({directory:account,direct:true,key,reader:async(_r,_d,_k,action,id)=>{
+      if(action==='sessions')return [{username:'rich@chatroom'},{username:'contact'}];
+      if(action==='messages')return [{local_id:7,create_time:123,local_type:id==='contact'?1:49,sender_username:'writer',message_content:richXml}];
+      return {};
+    }});
+    try{
+      for(const chatId of ['rich@chatroom','contact']){
+        const [row]=(await richSource.messages(chatId,10)).messages;
+        assert.equal(row.rich.kind,'share');assert.equal(row.body,'团队周报');
+        const oldType=chatId==='contact'?1:49;
+        const legacy=oldType===1?richXml:'团队周报';
+        const expected=require('node:crypto').createHash('sha256').update(JSON.stringify([chatId,'7',123,'writer',legacy,oldType])).digest('hex').slice(0,32);
+        assert.equal(row.id,expected,'the old message ID remains stable after card parsing');
+      }
+    }finally{await richSource.stop();}
+    const windowRows=[
+      {local_id:1,create_time:100,local_type:1,message_content:'更早'},
+      ...Array.from({length:70},(_,i)=>({local_id:i+2,create_time:123,local_type:1,message_content:`同秒 ${i+1}`})),
+      {local_id:72,create_time:124,local_type:1,message_content:'紧接着'},
+      {local_id:73,create_time:500,local_type:1,message_content:'之后'},
+    ];
+    const windows=await createWechatSource({directory:account,direct:true,key,reader:async(_r,_d,_k,action,id,limit,offset,_account,extra)=>{
+      if(action==='sessions')return [{username:'window'}];
+      if(!action.startsWith('messages'))return {};
+      const [from,until]=extra?extra.split(':').map(Number):[0,0];
+      const rows=windowRows.filter(row=>(!from||row.create_time>=from)&&(!until||row.create_time<=until));
+      return (action==='messages-forward'?rows:rows.reverse()).slice(offset,offset+limit);
+    }});
+    try{
+      const initial=await windows.messages('window',110);
+      const target=initial.messages.find(m=>m.body==='同秒 1');
+      const around=await windows.messageWindow('window',123,target.id);
+      assert.equal(around.ok,true);assert.equal(around.targetId,target.id);
+      assert.equal(around.messages.find(m=>m.id===target.id).body,'同秒 1');
+      assert.equal(around.messages.find(m=>m.timestamp===124).body,'紧接着');
+      assert.ok(around.messages.some(m=>m.body==='更早'));
+    }finally{await windows.stop();}
     let inbox = [104,103,103,102,101,100].map((timestamp,index)=>({create_time:timestamp,local_id:index+1,local_type:1,message_content:`row${index}`}));
     const slices = [];
     const stable = await createWechatSource({ directory:account, direct:true, key, reader:async (_r,_db,_key,action,id,limit,offset,_account,extra) => {

@@ -108,7 +108,7 @@ test('renderer can open only the verified attachment or reveal it; stale frames 
   const frame={},webContents={mainFrame:frame}, event={sender:webContents,senderFrame:frame};
   const app=registerWechat({ipcMain:{handle:(name,fn)=>handlers.set(name,fn)},window:()=>({webContents}),dialog:{},resources:tmp,
     credentials:{saved:()=>true,available:()=>true,read:()=>({directory:account,key})},
-    shell:{async openPath(file){operations.push(['open',file]);return '';},showItemInFolder(file){operations.push(['reveal',file]);}},
+    shell:{async openPath(file){operations.push(['open',file]);return '';},showItemInFolder(file){operations.push(['reveal',file]);},async openExternal(url){operations.push(['external',url]);}},
     openSource:opts=>createWechatSource({...opts,reader:async(_r,_db,_key,action)=>{
       if(action==='sessions')return [{username:'room',nickname:'Room'}];
       if(action==='messages')return [msg(1,title,'right'),msg(2,'bundle.zip','pack')];
@@ -125,5 +125,10 @@ test('renderer can open only the verified attachment or reveal it; stale frames 
   assert.equal((await view({action:'open',chatId:'unrelated'})).code,'document_reference_missing');
   assert.equal((await view({action:'open',connectionId:'old'})).code,'source_changed');
   assert.equal((await view({action:'open'},{...event,senderFrame:{}})).ok,false);
-  assert.deepEqual(operations,[['open',pdf],['reveal',archive]]);
+  const open=(url,e=event,id=connectionId)=>handlers.get('bridge:wx-open-link')(e,{connectionId:id,url});
+  assert.equal((await open('https://mp.weixin.qq.com/s/demo')).ok,true);
+  for(const url of ['javascript:alert(1)','weixin://dl/business','file:///tmp/private','https://username@mp.weixin.qq.com/s'])assert.equal((await open(url)).ok,false);
+  assert.equal((await open('https://mp.weixin.qq.com/s/demo',{...event,senderFrame:{}})).ok,false);
+  assert.equal((await open('https://mp.weixin.qq.com/s/demo',event,'old')).code,'source_changed');
+  assert.deepEqual(operations,[['open',pdf],['reveal',archive],['external','https://mp.weixin.qq.com/s/demo']]);
 });

@@ -63,24 +63,23 @@ async function main() {
     assert.equal(health.me, null);
     assert.equal(svc.getInfo().me.pushname, 'My profile');
     assert.match(svc.getInfo().me.avatarUrl, /^data:image\/png/);
-    assert.equal((await json('/api/v1/status')).listenHost, '127.0.0.1');
-    assert.equal((await get('/api/v1/chats', false)).status, 401);
-    assert.equal((await get('/api/v1/qr')).status, 409);
-    const chats = await json('/api/v1/chats');
+    assert.equal(svc.getInfo().listenHost, '127.0.0.1');
+    assert.equal((await get('/api/v2/sources', false)).status, 401);
+    for(const route of ['/api/v1/status','/api/v1/qr','/api/v1/chats','/api/v1/chat_messages'])assert.equal((await get(route)).status,404);
+    const chats = await svc.readChats('all');
     assert.deepEqual(chats.chats.map((c) => c.name), ['Team', 'Alice']);
     assert.equal(chats.chats[0].lastMessage.fromMe, true);
     assert.match(chats.chats[0].avatarUrl, /^data:image\/png/);
     assert.equal(chats.chats[1].avatarUrl, null);
-    const thread = await json('/api/v1/chat_messages?chatId=2%40g.us&limit=all');
+    const thread = await svc.readMessages('2@g.us','all');
     assert.deepEqual(thread.messages.map((m) => m.body), ['Earlier', "It's ready"]);
     assert.equal(thread.messages[0].senderName, 'Lincoln');
     assert.equal(thread.messages[0].author, '222@c.us');
     assert.match(thread.messages[0].avatarUrl, /^data:image\/png/);
     assert.equal(thread.messages[0].time, '2001-01-01T00:01:40.000Z');
-    assert.equal((await json('/api/v1/chat_messages?chatId=2%40g.us&limit=1')).complete, false);
-    assert.equal((await get('/api/v1/chat_messages?chatId=missing')).status, 404);
-    assert.equal((await json('/api/v1/contacts?q=ali')).contacts[0].name, 'Alice');
-    assert.equal((await json('/api/v1/search?q=' + encodeURIComponent("it's"))).hits[0].message.body, "It's ready");
+    assert.equal((await svc.readMessages('2@g.us',1)).complete, false);
+    assert.equal((await adapter.getContacts('ali',100)).contacts[0].name, 'Alice');
+    assert.equal((await adapter.search("it's",20,20)).hits[0].message.body, "It's ready");
     assert.deepEqual((await json('/api/v2/sources')).sources,[],'a source is private by default');
     shared=true;
     assert.equal(svc.setApiAccess(true),true);
@@ -109,9 +108,9 @@ async function main() {
     assert.match(capped.reason, /上限/);
     const dated = await svc.readSummaryHistory('2@g.us', { from: 978307299, until: 978307301 }, 10, () => {}, new AbortController().signal);
     assert.deepEqual(dated.messages.map((m) => m.id), ['1']);
-    assert.ok((await json('/api/v1/status')).desktop.lastReadAt);
+    assert.ok(svc.getInfo().desktop.lastReadAt);
     sql(`INSERT INTO ZWAMESSAGE (Z_PK,ZCHATSESSION,ZMESSAGEDATE,ZPUSHNAME,ZTEXT,ZISFROMME,ZFROMJID) VALUES (5,1,105,'Alice','Newly committed',0,'111@c.us');`);
-    assert.equal((await json('/api/v1/chats')).chats[0].name, 'Alice');
+    assert.equal((await svc.readChats('all')).chats[0].name, 'Alice');
     sql(`WITH RECURSIVE ids(n) AS (SELECT 10 UNION ALL SELECT n+1 FROM ids WHERE n<259)
       INSERT INTO ZWACHATSESSION (Z_PK, ZCONTACTJID, ZPARTNERNAME)
       SELECT n, (10000+n) || '@c.us', 'Test chat ' || n FROM ids;`);
@@ -120,11 +119,11 @@ async function main() {
     assert.equal(all.count, all.total);
     assert.equal(new Set(all.chats.map((chat) => chat.id)).size, all.total);
     assert.equal(all.chats[0].name, 'Alice');
-    const limited = await json('/api/v1/chats?limit=200');
+    const limited = await svc.readChats(200);
     assert.equal(limited.count, 200);
     assert.equal(limited.total, 252);
     await svc.restart();
-    assert.equal((await json('/api/v1/status')).ready, true);
+    assert.equal((await (await get('/health',false)).json()).ready, true);
     console.log('Desktop SQLite fixture and authenticated HTTP integration passed');
   } finally {
     if (svc) await svc.stop();

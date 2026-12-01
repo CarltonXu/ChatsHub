@@ -116,14 +116,14 @@ function bootArchive(info, options = {}) {
     if (foundAt != null) return bubble;
     const asset=assetPath(row.asset?.path);
     if (asset) {
-      if (row.category==='video' || row.category==='audio') {
+      if (row.category==='video' && /\.mp4$/.test(asset) || row.category==='audio' && /\.(?:ogg|mp3|wav|m4a)$/.test(asset)) {
         const player=document.createElement(row.category);player.controls=true;player.preload='none';player.src=asset;bubble.append(player);
       } else {
-        if (row.category==='image' || row.type==='sticker') {
+        if ((row.category==='image' || row.type==='sticker') && /\.(?:png|jpg|gif|webp|avif)$/.test(asset)) {
           const open=document.createElement('button');open.type='button';open.className='archive-image-button';open.dataset.archiveImage='';open.setAttribute('aria-label','放大图片');
           const img=document.createElement('img');img.className='attachment';img.src=asset;img.alt=names[category(row)];img.loading='lazy';img.onerror=()=>open.replaceWith(Object.assign(document.createElement('small'),{textContent:'图片文件不可用'}));open.append(img);bubble.append(open);
         } else {
-          const link=document.createElement('a');link.href=asset;link.download='';link.textContent='下载附件';bubble.append(link);
+          const link=document.createElement('a');link.href=asset;link.download='';link.textContent=/\.wxgf$/.test(asset)?'下载图片原件（WXGF，无法预览）':'下载附件原件';bubble.append(link);
         }
       }
     } else if (row.asset?.status==='unavailable') text(bubble,'small',`${names[category(row)] || '附件'}未包含：${row.asset.message || '不可用'}`);

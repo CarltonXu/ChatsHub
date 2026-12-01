@@ -7,6 +7,8 @@ const path = require('node:path');
 const os = require('node:os');
 const { pathToFileURL } = require('node:url');
 const {documentTypes,sourceIdentity}=require('../archive/attachment-formats');
+const archiveMediaKinds={jpg:'image',jpeg:'image',png:'image',gif:'image',webp:'image',avif:'image',heic:'image',heif:'image',tif:'image',tiff:'image',mp4:'video',mov:'video',m4a:'audio',wav:'audio',ogg:'audio',opus:'audio',mp3:'audio'};
+const archivePlayable=new Set(['jpg','png','gif','webp','avif','mp4','m4a','wav','ogg','mp3']);
 const run = promisify(execFile);
 const defaultDesktopPath = () => path.join(os.homedir(), 'Library', 'Group Containers', 'group.net.whatsapp.WhatsApp.shared', 'ChatStorage.sqlite');
 const epoch = 978307200;
@@ -343,9 +345,10 @@ function createDesktopSource(filename = defaultDesktopPath()) {
       return {cursor:last&&rows.length===64?{date:last.cursorDate,mid:last.mid}:null,messages:rows.map(row=>{
         const m=message({...row,mediaPath:null});
         const ext=path.extname(row.originalPath||row.mediaPath||'').slice(1).toLowerCase();
-        const type=(row.messageType===8||documentTypes.has(ext)&&ext!=='bin'?'document':
-          ({jpg:'image',jpeg:'image',png:'image',gif:'image',webp:'image',avif:'image',mp4:'video',mov:'video',m4a:'audio',wav:'audio',ogg:'audio',opus:'audio',mp3:'audio'})[ext]
-          ||({1:'image',2:'video',3:'audio'})[row.messageType])||(m.hasMedia||row.originalPath?'media':'chat');
+        const type=row.messageType===8?'document':
+          (Object.hasOwn(archiveMediaKinds,ext)?archiveMediaKinds[ext]:null) ||
+          (documentTypes.has(ext)?'document':null) || ({1:'image',2:'video',3:'audio'})[row.messageType] ||
+          (row.originalPath?'document':m.hasMedia?'media':'chat');
         return {...m,id:typeof row.stableId==='string'&&row.stableId.trim()?`source:${row.stableId}`:`local:${m.id}`,type,hasMedia:type!=='chat',archiveFile:row.originalPath||null,archiveAvatarPath:m.fromMe?lookupPerson(account?.wid)?.avatarPath||null:m.avatarPath};
       })};
     },
@@ -354,12 +357,14 @@ function createDesktopSource(filename = defaultDesktopPath()) {
       const base=await fs.realpath(root),file=await fs.realpath(candidate), rel=path.relative(base,file);
       if(!rel||path.isAbsolute(rel)||rel==='..'||rel.startsWith('..'+path.sep))return null;
       const ext=path.extname(file).toLowerCase().slice(1).replace(/^jpeg$/,'jpg');
-      if(document){
-        const suffix=documentTypes.has(ext)?ext:'bin', stat=await fs.lstat(file,{bigint:true});
-        if(!stat.isFile())return null;
-        return {file,ext:suffix,mime:documentTypes.get(suffix),identity:sourceIdentity(stat),downloadOnly:true};
+      const stat=await fs.lstat(file,{bigint:true});
+      if(!stat.isFile())return null;
+      const identity=sourceIdentity(stat);
+      if(document||!archivePlayable.has(ext)){
+        const suffix=documentTypes.has(ext)?ext:'bin';
+        return {file,ext:suffix,mime:documentTypes.get(suffix),identity,downloadOnly:true};
       }
-      return {file,ext};
+      return {file,ext,identity,preserveOriginal:true};
     },
     async summaryPage(chatId, range, cursor, limit) {
       const where = [visible, `s.ZCONTACTJID=${quote(chatId)}`, `m.ZTEXT IS NOT NULL AND length(trim(m.ZTEXT))>0`];

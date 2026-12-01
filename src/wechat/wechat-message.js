@@ -1,5 +1,6 @@
 'use strict';
 const { decompress } = require('../../vendor/fzstd');
+const { appHeader, parseRichMessage } = require('./wechat-rich');
 const MAX = 1024 * 1024;
 const fields = (row, names) => names.map((name) => row[name]).filter((v) => v !== undefined && v !== null && v !== '');
 const primary = ['message_content','messageContent','content','msg_content','msgContent','WCDB_CT_message_content'];
@@ -162,7 +163,26 @@ function parseWechatMessage(row, isGroup, account = '') {
     const notice=systemNotice(content);
     return {type,content,sender,fromMe,body:notice.body,notice,mentions:[],quote:null,label:'系统消息'};
   }
-  const refer = type === 49 ? tag(content,'refermsg') : '';
+  // Preserve the historical identity digest when raw text is reclassified
+  // as a rich card or when a newly parsed title differs from the old snippet.
+  const oldRefer = type===49?tag(content,'refermsg'):'';
+  const oldApp = type===49&&!oldRefer?tag(content.slice(0,65536),'appmsg'):'';
+  const legacyType = type===49&&!oldRefer&&(tag(oldApp,'type').trim()==='47'||/<(?:emoji|sticker|emoticon)\b/i.test(oldApp))?47:type;
+  const legacyBody = legacyType===1?content:legacyType===49?xmlText(tag(content.split(/<refermsg\b/i,1)[0],'title')).slice(0,2000):'';
+  const markup=content.slice(0,256*1024).trimStart();
+  const xml=/^&lt;(?:\?xml|msg\b|appmsg\b|mmreader\b|refermsg\b|card\b|location\b|voipmsg\b)/i.test(markup)?xmlText(markup):markup;
+  const rooted=xml.replace(/^<\?xml\b[^>]*>\s*/i,'');
+  const embeddedApp=/^<(?:msg|appmsg|mmreader|refermsg)\b/i.test(rooted)&&/<(?:appmsg|mmreader|refermsg)\b/i.test(rooted);
+  const inferType=type===1||!Object.hasOwn(types,type);
+  if(inferType){
+    if(embeddedApp)type=49;
+    else if(/^<(?:msg|location)\b/i.test(rooted)&&/<location\b/i.test(rooted))type=48;
+    else if(/^<(?:msg|card)\b/i.test(rooted)&&
+      /(?:<card\b|<msg\b[^>]+\s(?:nickname|username)\s*=|<cardUsername\b)/i.test(rooted))type=42;
+  }
+  const app = type===49?tag(xml,'appmsg'):'';
+  const subtype=tag(appHeader(app),'type').trim();
+  const refer = type===49&&!['6','19','33','36','47','74','2000','2001'].includes(subtype)?tag(xml,'refermsg'):'';
   const referType = refer && Number(tag(refer,'type'));
   const quote = refer ? {
     sender: xmlText(tag(refer,'displayname')).slice(0,160), senderId: [tag(refer,'chatusr'),tag(refer,'fromusr')].map(xmlText).find(validId) || '',
@@ -170,16 +190,18 @@ function parseWechatMessage(row, isGroup, account = '') {
   } : null;
   const source = fields(row,['msg_source','msgSource','message_source','messageSource','WCDB_CT_msg_source','WCDB_CT_message_source'])[0];
   const mentions = [...new Set(xmlText(tag(decoded(source,true) || content,'atuserlist')).split(/[,;\s]+/u).filter(validId))].slice(0,64);
-  const app = type === 49 && !refer ? tag(content.slice(0,65536),'appmsg') : '';
-  if (type === 49 && !refer && (tag(app, 'type').trim() === '47' || /<(?:emoji|sticker|emoticon)\b/i.test(app))) type = 47;
+  if (type === 49 && !refer && (subtype === '47' || !['6','19','33','36','74'].includes(subtype)&&/<(?:emoji|sticker|emoticon)\b/i.test(app))) type = 47;
   const attach = app && tag(app,'appattach');
-  const document = app && tag(app,'type').trim() === '6' ? {
+  const document = app && (subtype==='6'||subtype==='74') ? {
     title: xmlText(tag(app,'title')).slice(0,255),
     size: /^\d{1,13}$/.test(tag(attach || '', 'totallen').trim()) ? Number(tag(attach,'totallen')) : 0,
     digest: [tag(attach || '','filemd5'),tag(app,'md5')].map((value) => value.trim().toLowerCase()).find((value) => /^[a-f\d]{32}$/.test(value)) || '',
   } : null;
-  const label = type === 49 ? (refer ? '引用消息' : document ? '文件' : '分享消息') : types[type] || '';
-  const body = type === 1 ? content : type === 49 ? xmlText(tag(content.split(/<refermsg\b/i,1)[0],'title')).slice(0,2000) : '';
-  return { type, content, sender, fromMe, quote, mentions, label, body, document, sticker: type === 47 ? parseSticker(content, row) : null };
+  const rich=!refer&&!document?parseRichMessage(type,xml,{app,subtype,tag,decode:xmlText}):null;
+  if(inferType&&type!==47&&!quote&&!document&&!rich)type=legacyType;
+  const label = rich?.label || (type === 49 ? (refer ? '引用消息' : document ? '文件' : '分享消息') : types[type] || '');
+  const body = type===1?content:rich?.title||(type===49?xmlText(tag(xml.split(/<refermsg\b/i,1)[0],'title')).slice(0,2000):'');
+  return { type, content, sender, fromMe, quote, mentions, label, body, document, rich, legacyType, legacyBody,
+    sticker:type===47?parseSticker(xml,row):null };
 }
 module.exports = { parseWechatMessage, messageContent, messageType, binary };

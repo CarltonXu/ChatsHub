@@ -37,7 +37,8 @@ const { registerSummary } = require('./src/summary/summary-workflow');
 const { createSummaryHistory } = require('./src/summary/summary-history');
 const { defaultDesktopPath } = require('./src/whatsapp/desktop-source');
 const { loadReaderSkill, renderReaderSkill, apiConnectionInfo, DEFAULT_API_PORT } = require('./src/api/reader-skill');
-const { createAuditStore, auditEvent, auditRoutes } = require('./src/api/api-audit');
+const {vpnOrigin,startReaderGateway,READER_GATEWAY_PORT}=require('./src/api/reader-gateway');
+const { createAuditStore, auditEvent, auditRoutes, PAYLOAD_LIMIT } = require('./src/api/api-audit');
 // Preserve existing LocalAuth/cache and keychain-backed model settings without copying profiles.
 if (app.isPackaged) {
   const support = app.getPath('appData');
@@ -84,9 +85,34 @@ let backup;
 let exportHistoryPath;
 const sourceRegistry = createSourceRegistry();
 const videoTokens = createVideoTokens();
-protocol?.registerSchemesAsPrivileged([{ scheme: MEDIA_SCHEME, privileges: { stream: true, secure: true } }]);
+protocol?.registerSchemesAsPrivileged([{ scheme: MEDIA_SCHEME, privileges: { standard: true, stream: true, secure: true, supportFetchAPI: true } }]);
 let wechat;
 let wechatStorage;
+let readerGateway, readerGatewayBusy=false, readerGatewayError='';
+const readerGatewayStatus=()=>({ok:true,origin:config.readerVpnOrigin||'',active:!!readerGateway,
+  target:`http://127.0.0.1:${READER_GATEWAY_PORT}`,error:readerGatewayError});
+async function applyReaderGateway(value){
+  if(readerGatewayBusy||isQuitting)return {...readerGatewayStatus(),ok:false,error:'Reader 入口正在切换，请稍候。'};
+  const origin=value===''?'':vpnOrigin(value);
+  if(origin===null)return {...readerGatewayStatus(),ok:false,error:'请输入 HTTPS 域名，可含端口，但不能包含路径、参数或凭据。'};
+  readerGatewayBusy=true;
+  const previous=config.readerVpnOrigin;
+  try{
+    if(readerGateway?.origin!==origin){
+      const old=readerGateway;readerGateway=null;
+      await old?.close();
+      if(origin&&!isQuitting)readerGateway=await startReaderGateway({origin,registry:sourceRegistry,
+        token:()=>token,reader:readerTemplate,version:APP_VERSION,audit:apiAudit,auditCapture:()=>config.apiAuditCapture===true});
+    }
+    config.readerVpnOrigin=origin;saveConfig(true);readerGatewayError='';
+    return readerGatewayStatus();
+  }catch(e){
+    config.readerVpnOrigin=previous;
+    await readerGateway?.close();readerGateway=null;
+    readerGatewayError=e.code==='EADDRINUSE'?`本机端口 ${READER_GATEWAY_PORT} 已占用。`:'无法启动或保存私有代理入口。';
+    return {...readerGatewayStatus(),ok:false};
+  }finally{readerGatewayBusy=false;}
+}
 
 function serviceErrorMessage(error) {
   return error.code === 'EADDRINUSE'
@@ -246,11 +272,13 @@ function maskToken(t) {
 // ---- 本地 HTTP 调用（主进程代界面调本机服务，Token 不进渲染进程） ------------
 async function apiFetch(pathname, init) {
   if (!service || !liveInfo?.startedAt || lifecycleBusy) throw new Error('ChatsHub 本地 API 未就绪。');
+  const ticket=apiAudit?.ticket('app');
   const res = await fetch(`${serviceBase()}${pathname}`, {
     ...(init || {}),
     headers: {
       Authorization: `Bearer ${token}`,
       ...(init && init.headers ? init.headers : {}),
+      ...(ticket ? {'X-ChatsHub-Audit-Ticket':ticket} : {}),
     },
   });
   const text = await res.text();
@@ -399,6 +427,7 @@ async function startBridgeService({ strictHost = false } = {}) {
     token,
     reader: readerTemplate,
     audit: apiAudit,
+    auditCapture: () => config.apiAuditCapture===true,
     source: config.source,
     browserPreference: browserPreference(),
     desktopPath: config.desktopPath,
@@ -511,6 +540,7 @@ function setAutoLaunch(enabled) {
 async function quitApp() {
   isQuitting = true;
   logLine('[app] 正在退出…');
+  await readerGateway?.close();
   await backup?.stop().catch(() => {});
   const job = exportJob;
   if (job && job.task.status !== 'choosing') {
@@ -694,7 +724,12 @@ function registerIpc() {
         },coverage:async scanned=>{
           const complete=await local.countArchiveRows(id,{from,until})===scanned;
           return {complete,reason:complete?'仅覆盖当前 WhatsApp Desktop 的本机可读范围。':'消息计数与实际扫描不同，覆盖范围待核对。'};
-        },media:row=>local.archiveMedia(row.archiveFile,{document:row.category==='document'}),avatarFor:row=>local.archiveAvatar(row),close:async()=>{},
+        },media:async row=>{
+          if(!row.archiveFile)throw new Error('media_reference_missing');
+          const asset=await local.archiveMedia(row.archiveFile,{document:row.category==='document'});
+          if(!asset)throw new Error('media_file_missing');
+          return asset;
+        },avatarFor:row=>local.archiveAvatar(row),close:async()=>{},
       })};
   };
   backup=registerBackup({ipcMain,window:()=>mainWindow,dialog,shell,home:app.getPath('userData'),sourceFor:archiveSource,
@@ -770,8 +805,13 @@ function registerIpc() {
   });
   ipcMain.handle('bridge:get-reader-skill', () => {
     if (!readerTemplate) return { ok: false };
-    return { ok: true, ...renderReaderSkill(readerTemplate, currentApiHost(), currentApiPort()) };
+    return { ok: true, ...renderReaderSkill(readerTemplate, currentApiHost(), currentApiPort()),
+      listenAddress:apiConnectionInfo(currentApiHost(),currentApiPort()).listenAddress };
   });
+  const readerRequestAllowed=event=>mainWindow&&!mainWindow.isDestroyed()&&event.sender===mainWindow.webContents&&
+    !!event.senderFrame&&event.senderFrame===mainWindow.webContents.mainFrame;
+  ipcMain.handle('bridge:reader-vpn-status',event=>readerRequestAllowed(event)?readerGatewayStatus():null);
+  ipcMain.handle('bridge:reader-vpn-save',(event,value)=>readerRequestAllowed(event)?applyReaderGateway(value):null);
   ipcMain.handle('bridge:api-host-options', () => ({
     ok: true, host: config.apiHost || '127.0.0.1', port: configuredApiPort(), candidates: apiHostCandidates(),
   }));
@@ -822,14 +862,10 @@ function registerIpc() {
       const requestedLimit = limit === 'all' ? 'all' : Math.min(Math.max(Number(limit) || 200, 1), 500);
       const source = service, readyAt = liveInfo?.readyAt;
       if (typeof chatId !== 'string' || !source || serviceState !== 'ready') return { ok: false, error: 'whatsapp_not_ready' };
-      if (offset !== undefined || live===true) {
-        if ((offset!==undefined&&(!Number.isSafeInteger(offset) || offset < 0 || offset > 100000)) || requestedLimit === 'all') return { ok: false, error: 'invalid_offset' };
-        const data = await source.readMessages(chatId, requestedLimit, { historyOffset: offset ?? null, recentOnly:live===true });
-        return service === source && serviceState === 'ready' && liveInfo?.readyAt === readyAt ? data : { ok: false, error: 'source_changed' };
-      }
-      const r = await apiFetch(`/api/v1/chat_messages?chatId=${encodeURIComponent(chatId)}&limit=${requestedLimit}`, { signal: AbortSignal.timeout(45000) });
-      if (service !== source || serviceState !== 'ready' || liveInfo?.readyAt !== readyAt) return { ok: false, error: 'source_changed' };
-      return r.data || { ok: false, error: `http_${r.status}` };
+      if ((offset !== undefined || live===true) &&
+          ((offset!==undefined&&(!Number.isSafeInteger(offset) || offset < 0 || offset > 100000)) || requestedLimit === 'all')) return { ok: false, error: 'invalid_offset' };
+      const data = await source.readMessages(chatId, requestedLimit, { historyOffset: offset ?? null, recentOnly:live===true });
+      return service === source && serviceState === 'ready' && liveInfo?.readyAt === readyAt ? data : { ok: false, error: 'source_changed' };
     } catch (e) {
       return { ok: false, error: browserReadError(e) || '无法读取会话。' };
     }
@@ -1190,7 +1226,18 @@ function registerIpc() {
   ipcMain.handle('bridge:logout', async () => manageService(logoutAndClearSession));
 
   ipcMain.handle('bridge:get-logs', logSnapshot);
-  ipcMain.handle('bridge:api-audit', async (_event, options) => ({ ...await apiAudit.query(options), routes:auditRoutes }));
+  ipcMain.handle('bridge:api-audit', async (event, options) => readerRequestAllowed(event)
+    ? { ...await apiAudit.query({...options,includePayload:false}), routes:auditRoutes, capture:config.apiAuditCapture===true, payloadLimit:PAYLOAD_LIMIT } : null);
+  ipcMain.handle('bridge:api-audit-detail', async (event, id) => {
+    if(!readerRequestAllowed(event)||typeof id!=='string'||!/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/.test(id))return null;
+    return (await apiAudit.query({requestId:id,includePayload:true})).records[0]||null;
+  });
+  ipcMain.handle('bridge:api-audit-capture', (event, enabled) => {
+    if(!readerRequestAllowed(event)||typeof enabled!=='boolean')return {ok:false};
+    const previous=config.apiAuditCapture;
+    config.apiAuditCapture=enabled;
+    try{saveConfig(true);return {ok:true};}catch{config.apiAuditCapture=previous;return {ok:false};}
+  });
 
   ipcMain.handle('bridge:get-appearance', () => ({ mode: appearanceMode() }));
   ipcMain.handle('bridge:set-appearance', (_event, mode) => {
@@ -1240,6 +1287,7 @@ else app.whenReady().then(async () => {
   }
   protocol.handle(MEDIA_SCHEME, (request) => videoTokens.serve(request));
   registerIpc();
+  if(config.readerVpnOrigin)void applyReaderGateway(config.readerVpnOrigin);
   createWindow();
   createTray();
   void wechat.restore();

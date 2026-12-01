@@ -62,9 +62,11 @@ async function runArchive(plan,task,{source,valid,signal,notify=()=>{},waitForFo
   const {store,recovery}=await openRecoverableStore(plan.root,plan.id,{signal,mayRebuild:()=>!!source&&valid()});
   if(plan.media&&source){
     check();
-    const [upgraded]=await store.q("SELECT 1 FROM meta WHERE key='document-downloads-v2';");
-    if(!upgraded)await store.write(`UPDATE messages SET retry=0 WHERE asset IS NULL AND reason=${sql(describeMediaReason('media_format'))}
-      AND json_extract(payload,'$.category')='document'; INSERT OR IGNORE INTO meta VALUES('document-downloads-v2','1');`);
+    const [upgraded]=await store.q("SELECT 1 FROM meta WHERE key='original-downloads-v3';");
+    if(!upgraded)await store.write(`UPDATE messages SET retry=0 WHERE asset IS NULL AND (
+      reason IN (${['media_format','image_wxgf','image_format'].map(code=>sql(describeMediaReason(code))).join(',')})
+      ${plan.provider==='whatsapp'?`OR (reason=${sql(describeMediaReason('media_unsupported'))} AND json_extract(payload,'$.category')='other')`:''}
+      ); INSERT OR IGNORE INTO meta VALUES('original-downloads-v3','1');`);
   }
   if(recovery){
     task.recovery=recovery;

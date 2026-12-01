@@ -23,7 +23,7 @@ function fixture(respond){
     applyMessageFilter(){},applyChatsFilter(){},reconcileActiveChat(){},clearMedia(){},setAvatar(){},hydrateThreadAvatars(){},updateLatestJump(){},
     document:{createDocumentFragment(){return {nodes:[],append(node){this.nodes.push(node);}};}},
     window:{bridge:{wxMessages:async(id,offset)=>respond(id,offset)}}});
-  vm.runInContext(`let status={connected:true,connectionId:'test'}, messageRun=0, viewedUnread, loadingThread, retryOffset, selected, nextMessage, liveQueued=false, seen=new Map();
+  vm.runInContext(`let status={connected:true,connectionId:'test'}, messageRun=0, viewedUnread, loadingThread, retryOffset, selected, nextMessage, liveQueued=false, historyWindow=false, seen=new Map();
   function messageBubble(_chat,m){seen.set(m.id,m);return {dataset:{timestamp:String(m.timestamp),messageId:m.id},remove(){stream.children.splice(stream.children.indexOf(this),1);},get nextElementSibling(){return stream.children[stream.children.indexOf(this)+1];}};}
   ${wxThread}`,ctx);
   return {open:(chat,offset=0)=>vm.runInContext(`thread({id:${JSON.stringify(chat)}},${offset})`,ctx),stream,$,threadCache};

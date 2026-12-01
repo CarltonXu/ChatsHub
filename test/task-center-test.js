@@ -24,17 +24,43 @@ function element(tag){
     replaceChildren(...items){this.children=items;},contains(item){return this.children.includes(item);},focus(){},
     querySelector(){return this.children[0];},classList:{add:name=>classes.add(name),remove:name=>classes.delete(name),contains:name=>classes.has(name)}};
 }
-function harness(bridge){
+function harness(bridge,clock=Date){
   const ids=new Map(), $=id=>{if(!ids.has(id))ids.set(id,element(id));return ids.get(id);};
   const make=(field,values)=>values.map(value=>{const el=element('button');el.dataset[field]=value;el.append(element('span'));return el;});
   const tabs=make('taskType',['summary','export','backup']), filters=make('taskFilter',['all','active','done','problem']);
   const window={bridge,matchMedia:()=>({matches:false})};
   const document={querySelectorAll:s=>s==='[data-task-type]'?tabs:filters,createElement:element,activeElement:null};
-  vm.runInNewContext(source+'\nbindTaskCenter()', {window,document,$,fmtTime:String,formatArchiveDuration:String,formatArchiveBytes:String,exportMetricRows:()=>[['大小','18 MB'],['预计','暂不可估算'],['已用时','18 秒'],['剩余','暂不可估算']],currentPage:'tasks',summaryStatus:{done:'已完成'},notifyApp(){}});
+  vm.runInNewContext(source+'\nbindTaskCenter()', {window,document,$,Date:clock,fmtTime:String,formatArchiveDuration:String,formatArchiveBytes:String,exportMetricRows:()=>[['大小','18 MB'],['预计','暂不可估算'],['已用时','18 秒'],['剩余','暂不可估算']],currentPage:'tasks',summaryStatus:{done:'已完成'},notifyApp(){}});
   return {$,window,tabs,filters};
 }
 const texts=node=>[node.textContent,...node.children.flatMap(texts)].join(' ');
 const settle=()=>new Promise(setImmediate);
+
+test('task rows keep status separate from useful metadata and distinguish dates from same-day time',async()=>{
+  const today=new Date(2026,11,1,10,42);
+  const Clock=class extends Date{constructor(...args){super(...(args.length?args:[today.getTime()]));}};
+  const rows=[
+    {...done(1),status:'running',updatedAt:today.getTime(),phase:'media',phasePercent:68},
+    {...done(2),status:'choosing',updatedAt:today.getTime()},
+    {...done(3),status:'failed',provider:'whatsapp',updatedAt:new Date(2026,10,29,10,42).getTime()},
+    {...done(4),zip:true,updatedAt:new Date(2025,10,29,10,42).getTime()},
+  ];
+  const {$,window}=harness({exportTasks:async()=>({ok:true,tasks:rows})},Clock);
+  await window.refreshExportTasks();
+  const read=id=>{
+    const [top,meta]=$('taskList').children.find(row=>row.dataset.taskId===id).children;
+    return {status:top.children[1].textContent,source:meta.children[0].textContent,time:meta.children[1]};
+  };
+  assert.equal(read('item-1').source,'微信 · 处理附件 68%');
+  assert.equal(read('item-1').time.textContent,'10:42');
+  assert.equal(read('item-1').time.dateTime,today.toISOString());
+  assert.equal(read('item-2').source,'微信');
+  assert.equal(read('item-3').source,'WhatsApp');
+  assert.equal(read('item-3').status,'失败');
+  assert.equal(read('item-3').time.textContent,'11/29');
+  assert.equal(read('item-4').source,'微信 · HTML + ZIP');
+  assert.equal(read('item-4').time.textContent,'2025/11/29');
+});
 
 test('archive detail distinguishes known and unknown progress and keeps range and actions',async()=>{
   const chat={id:'c',name:'项目群',status:'running',read:13,attachmentFailed:1};

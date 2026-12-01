@@ -159,7 +159,7 @@ async function decodeStoredImage(bytes,keys,signal){
   try{return decodeImage(bytes,keys);}
   catch(e){if(e.code!=='image_wxgf'||!e.bytes)throw e;return convertWxgf(e.bytes,signal);}
 }
-async function loadWechatImage(root, loc, lookup, keys, { details = false, original = false, preferPreview = false, requireEncrypted = false, validate, readDirectory = (dir) => fs.readdir(dir).catch(()=>[]), readMonths = imageMonths, heavy = (fn)=>fn(), timing = ()=>{}, signal } = {}) {
+async function loadWechatImage(root, loc, lookup, keys, { details = false, original = false, preserveWxgf = false, preferPreview = false, requireEncrypted = false, validate, readDirectory = (dir) => fs.readdir(dir).catch(()=>[]), readMonths = imageMonths, heavy = (fn)=>fn(), timing = ()=>{}, signal } = {}) {
   signal?.throwIfAborted();
   let plainFound = false;
   const emit = (url, encrypted, via, candidate) => {
@@ -192,7 +192,7 @@ async function loadWechatImage(root, loc, lookup, keys, { details = false, origi
     if (original || preferPreview) for (const ext of extensions) for (const id of identities) add(id,ext);
     else for (const id of identities) for (const ext of extensions) add(id,ext);
   };
-  let failure, conversions = 0;
+  let failure, wxgfOriginal, conversions = 0;
   const attempt = async (candidate, via) => {
     let encrypted = false;
     try {
@@ -208,6 +208,7 @@ async function loadWechatImage(root, loc, lookup, keys, { details = false, origi
       try {return emit(decodeImage(data,keys),encrypted,via,candidate);}
       finally {timing('imageDecodeMs',performance.now()-beforeDecode);}
     } catch (e) {
+      if (original && preserveWxgf && e.code === 'image_wxgf' && e.bytes && !wxgfOriginal) wxgfOriginal=e.bytes;
       if (e.code === 'image_wxgf' && e.bytes && ++conversions <= (original ? 2 : 1)) {
         try { return emit(await heavy(async()=>{
           signal?.throwIfAborted();const before=performance.now();
@@ -258,6 +259,8 @@ async function loadWechatImage(root, loc, lookup, keys, { details = false, origi
       const result = await attempt(file,via);
       if (result) return result;
     }
+    signal?.throwIfAborted();
+    if (wxgfOriginal) return { bytes:wxgfOriginal, ext:'wxgf', downloadOnly:true };
     throw failure || error('image_missing');
   }
   const findBubble = async (months) => {

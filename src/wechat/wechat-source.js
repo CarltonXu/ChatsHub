@@ -6,9 +6,9 @@ const path = require('node:path');
 const { limiter } = require('../archive/media-scheduler');
 const { createWechatReader } = require('./wechat-reader');
 const { startWechatMonitor } = require('./wechat-monitor');
-const { searchWechatHistory, searchWechatAccount, readWechatSummaryHistory } = require('./wechat-history');
+const { searchWechatHistory, searchWechatAccount, searchWechatWorkspace, readWechatSummaryHistory } = require('./wechat-history');
 const { locateWechatDocument, locateWechatDocumentForView, canOpenWechatDocument } = require('./wechat-document');
-const { videoLocator, locateWechatVideo } = require('./wechat-video');
+const { videoLocator, createWechatVideoIndex, locateWechatVideo } = require('./wechat-video');
 const { auditWechatImages } = require('./wechat-image-audit');
 const { imageMonths, imageLocator, loadWechatImage, parseImageKeys, decodeStoredImage } = require('./wechat-image');
 const { parseWechatMessage, messageType } = require('./wechat-message');
@@ -61,13 +61,14 @@ function message(row, groupId, names, avatars, parsed, groupNames) {
   const target=recall?.server?recallKey('server',recall.server):recallKey('local',recall?.local);
   const identity=recall?null:{server:recallKey('server',value(row,['chatsHubExactServerId'])||server),local:recallKey('local',local)};
   // Improving notice display must not change existing message/backup identities.
-  const identityBody=notice?(type===10000&&!parsed.content.startsWith('<')?parsed.content:''):body;
-  const id = createHash('sha256').update(JSON.stringify([groupId, stable, timestamp, sender, identityBody, type])).digest('hex').slice(0,32);
+  const identityBody=notice?(type===10000&&!parsed.content.startsWith('<')?parsed.content:''):parsed.legacyBody??body;
+  const id = createHash('sha256').update(JSON.stringify([groupId, stable, timestamp, sender, identityBody, parsed.legacyType??type])).digest('hex').slice(0,32);
   const document = parsed.document;
   return { id, timestamp, senderId: recall||notice?'':sender, senderName: recall?(recall.actor||'微信系统'):notice?'微信系统':senderName, fromMe: recall||notice?false:fromMe, type: recall?'revoked':notice?'system':document ? 'document' : mediaTypes.get(type) || (quote ? 'quote' : label ? 'structured' : 'unsupported'),
     ...(notice?.parts&&{noticeParts:notice.parts}),
     ...(recall?{recallTarget:target,recallByServer:!!recall.server}:identity&&(identity.server||identity.local)?{recallIdentity:identity}:{}),
     ...(document && { attachment:{ name:document.title, size:document.size, openable:canOpenWechatDocument(document.title) } }),
+    ...(parsed.rich&&{rich:parsed.rich}),
     ...(type===34 && {durationMs:voiceDuration(parsed.content)}),
     ...(label ? { label } : {}), ...(quote ? { quote } : {}), ...(mentions.length ? { mentions } : {}), ...(avatars ? { avatarUrl: avatars.get(sender) || null } : {}), hasMedia: !!document || type === 3 || type === 34 || type === 43 || type === 47, body };
 }
@@ -167,35 +168,50 @@ async function createWechatSource({ directory, resources, staging, key, reader, 
     const query = reader || (nativeReader
       ? (_resources, _db, _key, action, id, limit, offset, _account, extra) => nativeReader.query(action, id, limit, offset, extra)
       : await createPlainReader(db));
+    const videoIndex=direct?createWechatVideoIndex(root):null;
+    const videoHardlinks=new Map();
+    const videoHardlinkDb=direct?path.join(root,'db_storage','hardlink','hardlink.db'):null;
+    const hasVideoHardlinks=async()=>!!videoHardlinkDb&&await fs.realpath(videoHardlinkDb).catch(()=>null)===videoHardlinkDb;
+    async function resolveVideoMapping(digest){
+      if(videoHardlinks.has(digest))return videoHardlinks.get(digest);
+      if(!await hasVideoHardlinks())return null;
+      const record=await read(()=>query(resources,db,key,'video-path',digest,0,0,account,videoHardlinkDb));
+      if(/^[a-f0-9]{32}$/i.test(record?.resolved_md5||'')){
+        videoHardlinks.set(digest,record);
+        if(videoHardlinks.size>1024)videoHardlinks.delete(videoHardlinks.keys().next().value);
+      }
+      return record;
+    }
     let chats, ids;
     const names = new Map();
-    const hydrate = async (usernames, lookup = query) => {
+    const hydrate = async (usernames, lookup = query, store=names) => {
       if (!direct) return;
       // Secondary metadata is bounded and optional; failure must not hide readable messages.
-      const batch = [...new Set(usernames.filter((id) => idOk(id) && !names.has(id)))].slice(0, 120);
-      if (!batch.length || names.size >= 4096) return;
+      const batch = [...new Set(usernames.filter((id) => idOk(id) && !store.has(id)))].slice(0, 120);
+      if (!batch.length || (store===names&&store.size>=4096)) return;
+      if(store!==names)while(store.size+batch.length>4096)store.delete(store.keys().next().value);
       try {
         const raw = await lookup(resources, db, key, 'names', JSON.stringify(batch), 0, 0, account);
         const entries = Array.isArray(raw) ? raw.map((r) => [session(r).id, value(r, ['remark','nickname','displayName','display_name','name'])]) : Object.entries(raw || {});
         const result = new Map(entries);
         for (const id of batch) {
           const name = result.get(id);
-          names.set(id, typeof name === 'string' ? name.trim().slice(0, 256) : '');
+          store.set(id, typeof name === 'string' ? name.trim().slice(0, 256) : '');
         }
-      } catch { for (const id of batch) names.set(id, ''); }
+      } catch { for (const id of batch) store.set(id, ''); }
     };
     const groupCache = new Map();
-    const readGroupNames = async (id, lookup = query) => {
+    const readGroupNames = async (id, lookup = query, store=groupCache) => {
       if (!direct || !id.endsWith('@chatroom')) return null;
-      if (groupCache.has(id)) return groupCache.get(id);
+      if (store.has(id)) return store.get(id);
       const names = new Map();
       try {
         const raw = await lookup(resources, db, key, 'group-names', id, 0, 0, account);
         const pairs = Array.isArray(raw) ? raw.map((r) => [session(r).id, value(r, ['groupNickname','group_nickname','nickname','nickName','displayName','name'])]) : Object.entries(raw || {});
         for (const [user, name] of pairs.slice(0, 5000)) if (idOk(user) && typeof name === 'string' && name.trim()) names.set(user, name.trim().slice(0,256));
       } catch { /* Fallback to account contact names. */ }
-      groupCache.set(id, names);
-      if (groupCache.size > 10) groupCache.delete(groupCache.keys().next().value);
+      store.set(id, names);
+      if (store.size > 10) store.delete(store.keys().next().value);
       return names;
     };
     const avatars = new Map(), missingAvatars = new Map();
@@ -225,13 +241,13 @@ async function createWechatSource({ directory, resources, staging, key, reader, 
       conversationsLoaded = true;
     };
     await refresh();
-    const readMessages = async (id, limit, offset = 0, { includeAvatars = false, retainMedia = false, interactive = false, anchor = null, range = null } = {}) => {
+    const readMessages = async (id, limit, offset = 0, { includeAvatars = false, retainMedia = false, interactive = false, anchor = null, range = null, ascending=false } = {}) => {
       if (!ids.has(id)) return { ok: false, error: 'chat_not_found' };
       return read(async () => {
         const ranged = direct && !!(anchor || range?.from || range?.until);
         const until = range?.until ? range.until - 1 : 0;
         const end = anchor ? (until ? Math.min(until, anchor.before) : anchor.before) : until;
-        const rows = await query(resources, db, key, ranged ? 'messages-range' : 'messages', id, limit + 1,
+        const rows = await query(resources, db, key, ranged ? (ascending?'messages-forward':'messages-range') : 'messages', id, limit + 1,
           anchor ? anchor.skip : offset, account, ranged ? `${range?.from || 0}:${end}` : undefined);
         const page = rows.slice(0, limit);
         const parsed = page.map((row) => parseWechatMessage(row, id.endsWith('@chatroom'), account));
@@ -268,12 +284,94 @@ async function createWechatSource({ directory, resources, staging, key, reader, 
         const oldest = page.length ? messageTime(page.at(-1)) : null;
         // WCDB's descending range is inclusive; only skip messages tied on the
         // boundary second, rather than replaying every newer page from the start.
-        const seekable = direct && hasMore && oldest > 0 && oldest <= 2147483647 && page.every((row) => (messageTime(row) || 0) >= oldest);
+        const seekable = !ascending && direct && hasMore && oldest > 0 && oldest <= 2147483647 && page.every((row) => (messageTime(row) || 0) >= oldest);
         let nextAnchor = seekable ? { before: oldest, skip: (anchor?.before === oldest ? anchor.skip : 0) + page.filter((row) => messageTime(row) === oldest).length } : null;
         if (anchor && hasMore && !nextAnchor) throw new Error('db_read_failed');
         return { ok: true, chat: { id, name: names.get(id) || chats.find((c)=>c.id===id)?.name, isGroup:id.endsWith('@chatroom') }, coverage: direct ? 'local_account_page' : 'local_snapshot_page', messages, nextOffset: hasMore ? offset + limit : null, nextAnchor };
       }, interactive);
     };
+    async function* workspaceSearch(input,{chatId,signal,progress}){
+      const check=()=>{signal.throwIfAborted();if(!active)throw new Error('source_changed');};
+      check();
+      const worker=nativeReader?createWechatReader({resources,db,key,account}):null;
+      const stop=()=>{void worker?.stop();};
+      if(worker)exportReaders.add(worker);
+      signal.addEventListener('abort',stop,{once:true});
+      const lookup=worker?(_r,_db,_key,action,id,limit,offset,_account,extra)=>worker.query(action,id,limit,offset,extra):query;
+      const searchNames=new Map(), searchGroups=new Map();
+      try{
+        const raw=chatId?null:worker?await worker.query('sessions'):null;
+        const all=raw?[...new Map(raw.map(session).filter(c=>idOk(c.id)).map(c=>[c.id,c])).values()]
+          :chatId?chats:(await readConversations('all',0,{refresh:true})).chats;
+        const catalog=(chatId?all.filter(c=>c.id===chatId):all.slice().sort((a,b)=>(b.lastMessageTime||0)-(a.lastMessageTime||0))).map(c=>({...c}));
+        if(chatId&&!catalog.length)throw new Error('chat_not_found');
+        const unresolved=catalog.filter(c=>c.name===c.id);
+        for(let i=0;i<unresolved.length;i+=120){
+          check();
+          const part=unresolved.slice(i,i+120);
+          await hydrate(part.map(c=>c.id),lookup,searchNames);
+          for(const c of part){if(searchNames.get(c.id))c.name=searchNames.get(c.id);}
+        }
+        async function* readPages(id){
+          if(!worker){
+            let anchor=null, offset=0;
+            for(;;){
+              check();
+              const res=await readMessages(id,64,offset,{anchor});
+              if(!res.ok)throw new Error('db_read_failed');
+              yield [...res.messages].reverse();
+              if(res.nextOffset==null)break;
+              if(!res.messages.length||res.nextOffset<=offset)throw new Error('db_read_failed');
+              offset=res.nextOffset;anchor=res.nextAnchor;
+            }
+            return;
+          }
+          const grouped=await readGroupNames(id,lookup,searchGroups);
+          check();
+          await worker.query('search-open',id,48,0,'0:0');
+          try{
+            for(;;){
+              check();
+              const {rows,more}=await worker.query('archive-next');
+              if(more&&!rows.length)throw new Error('db_read_failed');
+              const parsed=rows.map(row=>parseWechatMessage(row,id.endsWith('@chatroom'),account));
+              await hydrate(parsed.map(m=>m.fromMe?account:m.sender),lookup,searchNames);
+              check();
+              yield rows.map((row,i)=>{
+                const m=message(row,id,searchNames,null,parsed[i],grouped);
+                return {...m,contactName:searchNames.get(m.fromMe?account:m.senderId)};
+              });
+              if(!more)break;
+            }
+          }finally{if(!signal.aborted)await worker.query('archive-close').catch(()=>{});}
+        }
+        check();
+        yield* searchWechatWorkspace({chats:catalog,readPages,input,signal,progress,account:!chatId});
+      }finally{
+        signal.removeEventListener('abort',stop);
+        if(worker){exportReaders.delete(worker);await worker.stop();}
+      }
+    }
+    async function messageWindow(chatId,timestamp,id) {
+      if(!direct||!Number.isSafeInteger(timestamp)||timestamp<1||timestamp>=2147483647)return {ok:false,error:'无法按时间定位这条消息。'};
+      if(!ids.has(chatId))await readConversations('all',0,{refresh:true});
+      let offset=0, anchor=null, newerSame=[];
+      for(;;){
+        const older=await readMessages(chatId,40,offset,{range:{until:timestamp+1},anchor,includeAvatars:true});
+        if(!older.ok)return older;
+        const present=older.messages.find(m=>m.id===id&&m.timestamp===timestamp);
+        if(present){
+          const newer=await readMessages(chatId,24,0,{range:{from:timestamp+1},ascending:true,includeAvatars:true}).catch(()=>null);
+          const messages=[...new Map([...older.messages,...newerSame,...(newer?.ok?newer.messages:[])].map(m=>[m.id,m])).values()]
+            .sort((a,b)=>(a.timestamp||0)-(b.timestamp||0));
+          return {ok:true,messages,chat:older.chat,nextAnchor:older.nextAnchor,targetId:id};
+        }
+        if(older.nextOffset==null||older.nextOffset<=offset||older.nextAnchor?.before!==timestamp)break;
+        newerSame=older.messages.filter(m=>m.timestamp===timestamp).slice(-24);
+        offset=older.nextOffset;anchor=older.nextAnchor;
+      }
+      return {ok:false,error:'原消息已不存在，或本机暂时无法定位。'};
+    }
     function openExport(chatId, { from = 0, until = 0, signal, includeMedia = false, backup = false } = {}) {
       // A saved archive plan was validated at creation; its session can briefly leave
       // the conversation list after the source is cleared, then receive messages again.
@@ -425,9 +523,13 @@ async function createWechatSource({ directory, resources, staging, key, reader, 
           if (row.type === 'sticker' && backup) throw new Error('media_unsupported');
           if (row.type === 'sticker') return {dataUrl:await stickers.resolve(root,{ ...record, resolveUrl:async () => (await lookupAsset('sticker-url',record.md5,root))?.url || '', signal,timing })};
           if (row.category === 'document') return locateWechatDocument(root,record,{current:()=>active&&!signal?.aborted,readDirectory:archiveDirectory});
-          if (row.category === 'image') return {dataUrl:await loadWechatImage(root,record, (id) => lookupAsset('image-path',id,root), imageKeys,{original:backup,readDirectory:archiveDirectory,readMonths:archiveMonths,heavy,timing,signal})};
+          if (row.category === 'image') {
+            const image=await loadWechatImage(root,record, (id) => lookupAsset('image-path',id,root), imageKeys,{original:backup,preserveWxgf:backup,readDirectory:archiveDirectory,readMonths:archiveMonths,heavy,timing,signal});
+            return typeof image==='string'?{dataUrl:image}:image;
+          }
           if (row.category === 'video') {
-            const v = await locateWechatVideo(root,record, (id) => lookupAsset('video-path',id,path.join(root,'db_storage','hardlink','hardlink.db')),signal,{readDirectory:archiveDirectory,readMonths:archiveMonths,memoHash:memoVideoHash,heavy});
+            const hasMapping=await hasVideoHardlinks();
+            const v = await locateWechatVideo(root,record, (id) => hasMapping?lookupAsset('video-path',id,videoHardlinkDb):null,signal,{index:videoIndex,memoHash:memoVideoHash,heavy});
             return {file:v.file,ext:'mp4',mime:'video/mp4'};
           }
           return null;
@@ -457,6 +559,8 @@ async function createWechatSource({ directory, resources, staging, key, reader, 
       monitorChanges: direct && nativeReader ? notify=>startWechatMonitor({resources,db,key,account},notify) : undefined,
       conversationPagination: true,
       messagePagination: true,
+      workspaceSearch,
+      messageWindow,
       conversations: readConversations,
       conversationInfo: async (id) => read(async()=>{
         const chat=chats.find((row)=>row.id===id);
@@ -760,10 +864,13 @@ async function createWechatSource({ directory, resources, staging, key, reader, 
         if(!active||!record||record.chatId!==chatId)throw new Error('voice_reference_missing');
         return readVoice(root,record,(action,chat,time,local,extra)=>read(()=>query(resources,db,key,action,chat,time,local,account,extra)));
       },
-      video(id, chatId) {
+      async video(id, chatId, { refresh=false, timestamp }={}) {
+        if(direct && !videos.has(id) && ids.has(chatId) && Number.isInteger(timestamp) && timestamp>0 && timestamp<2147483647)
+          await readMessages(chatId,100,0,{range:{from:timestamp,until:timestamp+1}});
         const record = videos.get(id);
-        if (!record || record.chatId !== chatId) throw new Error('video_reference_missing');
-        return locateWechatVideo(root, record, (digest) => read(() => query(resources, db, key, 'video-path', digest, 0, 0, account, path.join(root,'db_storage','hardlink','hardlink.db'))));
+        if (!active || !direct || !record || record.chatId !== chatId) throw new Error('video_reference_missing');
+        if(refresh)for(const digest of record.ids)videoHardlinks.delete(digest);
+        return locateWechatVideo(root,record,resolveVideoMapping,undefined,{index:videoIndex,refresh,maxCandidates:3});
       },
       search: (id, q, signal, range) => searchWechatHistory(readMessages, id, q, signal, range),
       readSummaryHistory: (id, range, cap, progress, signal) => readWechatSummaryHistory(readMessages, id, range, cap, progress, signal),

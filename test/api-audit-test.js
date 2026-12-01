@@ -6,7 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { EventEmitter } = require('node:events');
 const { randomUUID } = require('node:crypto');
-const { createAuditStore, createAuditMiddleware, auditAuthorized, auditResult, auditEvent } = require('../src/api/api-audit');
+const { createAuditStore, createAuditMiddleware, auditAuthorized, auditResult, auditEvent, auditRoutes } = require('../src/api/api-audit');
 const { createSourceRegistry, mountSourceRoutes } = require('../src/api/source-registry');
 
 function response() {
@@ -80,6 +80,35 @@ test('V2 hooks capture validated scopes and export statistics without writing or
   assert.doesNotMatch(JSON.stringify(record),/Do not retain|secret|Bearer valid/);
 });
 
+test('audit distinguishes verified ChatsHub application calls from a self-identified Agent and stable V2 metadata',async t=>{
+  const {store,file}=await create(t);
+  const audit=createAuditMiddleware(store,{},'desktop');
+  const ticket=store.ticket('app');
+  const call=(path,headers,peer='127.0.0.1')=>{
+    const res=response();
+    audit(req(path,{headers,socket:{remoteAddress:peer}}),res,()=>{
+      auditAuthorized(res);res.setHeader('Content-Type','application/json; charset=utf-8');res.send();
+    });
+    return store.query({requestId:idFrom(res)}).then(data=>data.records[0]);
+  };
+  const spoof=await call('/api/v2/status',{'x-chatshub-audit-ticket':ticket,'x-chatshub-client':'codex'},'192.0.2.10');
+  assert.deepEqual(spoof.client,{kind:'agent',label:'codex',confidence:'declared'});
+  const own=await call('/api/v2/status',{'x-chatshub-audit-ticket':ticket,'content-type':'application/json; ignored=PRIVATE','content-length':'80'});
+  assert.deepEqual(own.client,{kind:'app',confidence:'verified'});
+  assert.equal(own.source,undefined);
+  assert.deepEqual(own.requestMeta,{auth:'verified',contentType:'application/json',bytes:80});
+  assert.deepEqual(own.responseMeta,{contentType:'application/json'});
+  const other=await call('/api/v2/status',{'x-chatshub-audit-ticket':ticket,'user-agent':'undici'});
+  assert.equal(other.client.confidence,'inferred');
+  assert.equal((await store.query({client:'internal'})).total,1);
+  assert.equal((await store.query({client:'external-app'})).total,1);
+  assert.equal(auditRoutes.some(r=>r.id.startsWith('v1-')),false);
+  store.append({id:randomUUID(),at:Date.now(),type:'request',apiVersion:1,route:'v1-status',outcome:'ok'});
+  assert.equal((await store.query()).total,3);
+  await store.flush();
+  assert.doesNotMatch(await fs.readFile(file,'utf8'),/PRIVATE|ignored|charset/);
+});
+
 test('bounded retention and cursor pagination survive an application restart',async t=>{
   const day=86400000;let now=Date.UTC(2026,10,27);
   const {store,file}=await create(t,{now:()=>now,maxRows:60});
@@ -93,4 +122,38 @@ test('bounded retention and cursor pagination survive an application restart',as
   const read=createAuditStore(file,{now:()=>now,maxRows:60});t.after(()=>read.close());
   assert.equal((await read.query({minMs:55})).total,7);
   now+=31*day;await read.flush();assert.equal((await read.query({days:30})).total,0);assert.equal(await fs.readFile(file,'utf8'),'');
+});
+
+test('opt-in audit bodies are per-request, bounded, redacted and available only in detail',async t=>{
+  const {store,file}=await create(t);
+  const secret='Fixture_Real_Token_12345';
+  let enabled=false;
+  const audit=createAuditMiddleware(store,{}, {capture:()=>enabled,secret:()=>secret,proxy:true});
+  const call=async({authorized=true,large=false,text=false}={})=>{
+    const request=req('/api/v2/query/messages',{method:'POST',query:{q:'原关键词'},body:{limit:12,api_key:'FIXTURE_API_KEY',nested:{cookie:'FIXTURE_COOKIE'}}});
+    const res=response();
+    audit(request,res,()=>{
+      if(authorized)auditAuthorized(res);
+      if(text){res.setHeader('content-type','application/json');res.send(JSON.stringify({messages:['export'],password:'FIXTURE_PASSWORD'}));}
+      else res.json({messages:[large?'x'.repeat(256*1024):`原始正文 ${secret}`]});
+    });
+    const id=idFrom(res);
+    const plain=(await store.query({requestId:id})).records[0];
+    const row=(await store.query({requestId:id,includePayload:true})).records[0];
+    assert.equal(plain.payload,undefined);assert.equal(row.proxy,true);
+    return row.payload;
+  };
+  assert.equal(await call(),undefined);
+  enabled=true;
+  assert.equal(await call({authorized:false}),undefined);
+  const payload=await call();
+  assert.deepEqual(JSON.parse(payload.request.text),{limit:12,api_key:'[已隐藏]',nested:{cookie:'[已隐藏]'}});
+  assert.deepEqual(JSON.parse(payload.query.text),{q:'原关键词'});
+  assert.deepEqual(JSON.parse(payload.response.text),{messages:['原始正文 [已隐藏]']});
+  assert.deepEqual((await call({large:true})).response,{omitted:'too-large'});
+  assert.deepEqual(JSON.parse((await call({text:true})).response.text),{messages:['export'],password:'[已隐藏]'});
+  assert.ok((await store.query({includePayload:true})).records.every(row=>!row.payload));
+  enabled=false;assert.equal(await call(),undefined);
+  await store.flush();
+  assert.doesNotMatch(await fs.readFile(file,'utf8'),/Fixture_Real|FIXTURE_API_KEY|FIXTURE_COOKIE|FIXTURE_PASSWORD/);
 });

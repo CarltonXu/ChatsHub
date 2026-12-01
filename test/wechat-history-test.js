@@ -1,6 +1,6 @@
 'use strict';
 const assert = require('node:assert/strict');
-const { searchWechatHistory, searchWechatAccount, readWechatSummaryHistory } = require('../src/wechat/wechat-history');
+const { searchWechatHistory, searchWechatAccount, searchWechatWorkspace, readWechatSummaryHistory } = require('../src/wechat/wechat-history');
 
 async function main() {
   const rows = Array.from({ length: 1600 }, (_, i) => ({ id: `msg${i}`, timestamp: 10000 - i,
@@ -71,6 +71,26 @@ async function main() {
   assert.match(capped.coverage.reason, /上限/);
   const controller = new AbortController();
   await assert.rejects(searchWechatAccount(accountList, accountRead, '目标', controller.signal, () => controller.abort()), /取消/);
+  const fixtureChats=Array.from({length:50},(_,i)=>({id:String(i),name:i===48?'目标联系人':`会话${i}`}));
+  let visited=0;const updates=[];
+  const full=searchWechatWorkspace({chats:fixtureChats,input:'目标',pageSize:1,progress:p=>updates.push(p),async *readPages(id){
+    visited++;
+    for(let j=0;j<3;j++)yield Array.from({length:64},(_,i)=>({id:`${j}-${i}`,body:id==='49'&&j===2&&i===63?'x'.repeat(620)+'目标原文':'普通',timestamp:10000-i}));
+  }});
+  const person=(await full.next()).value;
+  assert.deepEqual(person.hits.map(h=>h.kind),['conversation']);assert.equal(person.hits[0].conversation.id,'48');
+  const message=(await full.next()).value;
+  assert.equal(message.hits[0].conversation.id,'49');assert.match(message.hits[0].message.body,/目标原文/);
+  const end=(await full.next()).value;
+  assert.equal(end.hasMore,false);assert.equal(end.coverage.scanned,50*3*64);
+  assert.equal(end.coverage.finishedConversations,50);assert.equal(visited,50);
+  assert.ok(updates.some(p=>p.preview.some(h=>h.kind==='message')));
+  const deep=searchWechatWorkspace({chats:[fixtureChats[0]],input:'目标',account:false,async *readPages(){
+    for(let j=0;j<35;j++)yield Array.from({length:64},(_,i)=>({id:`${j}-${i}`,senderName:j===34&&i===63?'目标成员':'甲'}));
+  }});
+  const deepPage=(await deep.next()).value;
+  assert.equal(deepPage.hasMore,false);assert.equal(deepPage.coverage.scanned,2240);
+  assert.equal(deepPage.hits[0].message.senderName,'目标成员');
   console.log('WeChat history passed: previous pages, limits, time filtering, partial and canceled reads.');
 }
 main().catch((error) => { console.error(error); process.exitCode = 1; });

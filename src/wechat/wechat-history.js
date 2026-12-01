@@ -31,6 +31,59 @@ function searchQuery(input) {
   return input.trim().toLowerCase();
 }
 
+// Desktop-only search. One result page is kept at a time; the reader stays
+// parked at the exact scan position until the next page is requested.
+async function* searchWechatWorkspace({ chats, readPages, input, signal, progress=()=>{}, pageSize=40, account=true }) {
+  const q=searchQuery(input), hits=[];
+  const coverage={totalConversations:chats.length,checkedConversations:0,finishedConversations:0,failedConversations:0,scanned:0,matches:0};
+  let lastReport=0;
+  const check=()=>signal?.throwIfAborted();
+  const report=(force=false)=>{
+    if(force||Date.now()-lastReport>=250){
+      lastReport=Date.now();progress({...coverage,preview:hits.slice()});
+    }
+  };
+  const add=hit=>{hits.push(hit);coverage.matches++;};
+  const page=hasMore=>({ok:true,hits:hits.splice(0),coverage:{...coverage},hasMore});
+  report(true);
+  for(const chat of chats){
+    check();
+    coverage.checkedConversations++;
+    const conversation={id:chat.id,name:chat.name||chat.id,isGroup:!!chat.isGroup};
+    if(account&&[conversation.name,conversation.id].some(x=>x.toLowerCase().includes(q))){
+      add({kind:'conversation',conversation});
+      if(hits.length>=pageSize){report(true);yield page(true);check();}
+    }
+    try{
+      for await(const rows of readPages(chat.id)){
+        check();
+        for(const m of rows){
+          coverage.scanned++;
+          if(!m?.id)continue;
+          const contains=x=>typeof x==='string'&&x.toLowerCase().includes(q);
+          const matchedText=[m.body,m.rich?.description,...(m.rich?.articles||[]).flatMap(x=>[x.title,x.description])].find(contains);
+          if(!matchedText&&![m.senderName,m.contactName,m.senderId,m.fromMe?'我':''].some(contains))continue;
+          const text=matchedText||m.body||'', start=matchedText?Math.max(0,text.toLowerCase().indexOf(q)-64):0;
+          add({kind:'message',conversation,message:{id:m.id,timestamp:m.timestamp,senderId:m.senderId,senderName:m.senderName,fromMe:m.fromMe,
+            body:typeof text==='string'?`${start?'…':''}${text.slice(start,start+320)}${text.length>start+320?'…':''}`:'',label:m.label}});
+          if(hits.length>=pageSize){report(true);yield page(true);check();}
+        }
+        report();
+        // Yield even for readers that complete synchronously (fixture and
+        // snapshot readers), so search cancellation remains responsive.
+        await new Promise(resolve=>setImmediate(resolve));
+      }
+      coverage.finishedConversations++;
+    }catch(error){
+      check();
+      if(error?.message==='source_changed')throw error;
+      coverage.failedConversations++;
+    }
+    report();
+  }
+  check();report(true);yield page(false);
+}
+
 // Walk the read adapter, not the renderer buffer. Progress and limits count source rows, not hits.
 async function walkHistory({ read, chatId, range = {}, cap = VISIT_CAP, signal, progress = () => {}, visit, timeout = 28000 }) {
   const started = Date.now();
@@ -151,4 +204,4 @@ async function readWechatSummaryHistory(read, chatId, range, cap, progress, sign
   } });
   return { messages, reason: [coverage.reason, truncated ? '达到文本准备上限，部分记录未纳入。' : ''].filter(Boolean).join(' '), boundary: `微信本机 · 已检查 ${coverage.scanned} 条记录` };
 }
-module.exports = { searchWechatHistory, searchWechatAccount, readWechatSummaryHistory };
+module.exports = { searchWechatHistory, searchWechatAccount, searchWechatWorkspace, readWechatSummaryHistory };

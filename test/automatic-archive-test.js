@@ -48,7 +48,7 @@ test('an old format rejection is retried immediately and the original ZIP stays 
  const row=message('file',timestamp,title,'document');
  const initial=await run(source(()=>[row],async()=>{throw new Error('media_format');}));
  assert.equal(initial.children[0].attachmentFailed,1);
- await store.write("DELETE FROM meta WHERE key='document-downloads-v2'; UPDATE messages SET retry=2147483600 WHERE reason='文件格式未支持';");
+ await store.write("DELETE FROM meta WHERE key='original-downloads-v3'; INSERT OR REPLACE INTO meta VALUES('document-downloads-v2','1'); UPDATE messages SET retry=2147483600 WHERE reason='文件格式未支持';");
  const fixed=source(()=>[row],()=>locateWechatDocument(wx,{title,timestamp,size:bytes.length,digest:createHash('md5').update(bytes).digest('hex')}));
  const upgraded=await run(fixed);
  assert.equal(upgraded.children[0].attachmentFailed,0);
@@ -92,12 +92,26 @@ test('WhatsApp Desktop archives attachments and same-time messages beyond the in
  CREATE TABLE ZWAMEDIAITEM(Z_PK INTEGER PRIMARY KEY,ZMESSAGE INTEGER,ZMEDIALOCALPATH TEXT,ZTHUMBNAILLOCALPATH TEXT);
  INSERT INTO ZWACHATSESSION VALUES(1,'abc@g.us','模拟群聊');
  WITH RECURSIVE rows(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM rows WHERE n<5060) INSERT INTO ZWAMESSAGE SELECT n,1,5,NULL,1,'stable-'||n FROM rows;
- INSERT INTO ZWAMEDIAITEM VALUES(1,5060,'file.png','thumb.png'),(2,5059,'/etc/hosts','thumb.png'),(3,5058,NULL,'thumb.png');`]);
+ UPDATE ZWAMESSAGE SET ZMESSAGETYPE=49 WHERE Z_PK=5057;
+ INSERT INTO ZWAMEDIAITEM VALUES(1,5060,'file.png','thumb.png'),(2,5059,'/etc/hosts','thumb.png'),(3,5058,NULL,'thumb.png'),(4,5057,'original.unknown','thumb.png'),(5,5056,'misnamed.jpg','thumb.png');`]);
  await fs.writeFile(path.join(dir,'file.png'),png);await fs.writeFile(path.join(dir,'thumb.png'),png);
+ const original=Buffer.from('raw, not a browser preview');
+ await fs.writeFile(path.join(dir,'original.unknown'),original);
+ await fs.writeFile(path.join(dir,'misnamed.jpg'),original);
+ const {writeAsset}=require('../src/archive/conversation-archive');
+ await fs.mkdir(path.join(dir,'media'));
  const adapter=createDesktopSource(db);await adapter.probe();assert.equal(await adapter.conversationExists('abc@g.us'),true);
  let cursor=null,total=0;
  do{const r=await adapter.archivePage('abc@g.us',{from:978307204,until:978307206},cursor);
-   if(!total){assert.equal(r.messages[0].id,'source:stable-5060');assert.equal(await adapter.archiveMedia(r.messages[1].archiveFile),null);assert.equal(r.messages[2].archiveFile,null);assert.equal((await adapter.archiveMedia(r.messages[0].archiveFile)).file,path.join(dir,'file.png'));}
+   if(!total){
+     assert.equal(r.messages[0].id,'source:stable-5060');assert.equal(await adapter.archiveMedia(r.messages[1].archiveFile),null);assert.equal(r.messages[2].archiveFile,null);assert.equal((await adapter.archiveMedia(r.messages[0].archiveFile)).file,path.join(dir,'file.png'));
+     assert.equal(r.messages[3].type,'document');
+     for(const i of [3,4]){
+       const asset=await adapter.archiveMedia(r.messages[i].archiveFile,{document:r.messages[i].type==='document'});
+       const written=await writeAsset(dir,`fixture-${i}`,asset,1024,abort());
+       assert.match(written.path,/\.bin$/);assert.deepEqual(await fs.readFile(path.join(dir,written.path)),original);
+     }
+   }
    total+=r.messages.length;cursor=r.cursor;
  }while(cursor);
  assert.equal(total,5060);
@@ -137,7 +151,7 @@ test('rolling archive uses the export layout and searches all shards of the sele
    assert.match(el.src,/^viewer\/[0-9a-f]{64}\.js$/);
    const key=el.src.slice(7), i=chunks.indexOf(key);
    setImmediate(()=>{window.chatshubArchiveChunk(key,[{sender:'联系人',category:'text',text:key===other?'其他群的内容':i===0?'最早分片里的关键词':'普通消息'},
-    ...(i===26?[{sender:'联系人',category:'document',text:'归档附件.zip',asset:`${'d'.repeat(64)}.zip`}]:[])]);el.onload();});
+    ...(i===26?[{sender:'联系人',category:'document',text:'归档附件.zip',asset:`${'d'.repeat(64)}.zip`},{sender:'联系人',category:'image',asset:`${'e'.repeat(64)}.wxgf`}]:[])]);el.onload();});
  }}};
  vm.runInNewContext(script,{document,window,AbortController,Option:function(text,value){return {text,value};},setTimeout,clearTimeout});
  async function waitFor(check){for(let i=0;i<200;i++){if(check())return;await new Promise(r=>setTimeout(r,5));}throw Error('viewer timeout');}
@@ -145,6 +159,7 @@ test('rolling archive uses the export layout and searches all shards of the sele
  const links=node=>[...(node.tag==='a'?[node]:[]),...node.children.flatMap(links)];
  await waitFor(()=>$('status').textContent.includes('按日期定位'));
  assert.ok(links($('messages')).some(link=>link.download===''&&link.href===`media/${'d'.repeat(64)}.zip`));
+ assert.ok(links($('messages')).some(link=>link.href===`media/${'e'.repeat(64)}.wxgf`&&link.textContent.includes('无法预览')));
  $('query').value='关键词';$('kind').value='all';$('searchForm').onsubmit({preventDefault(){}});
  await waitFor(()=>$('status').textContent.includes('全档匹配 1 条'));
  assert.match(text($('messages')),/最早分片里的关键词/);

@@ -149,7 +149,7 @@
           <header class="thread-header" data-window-drag>
             <div class="thread-identity"><button type="button" id="wxBackToChats" class="thread-back" aria-label="返回微信会话列表"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg></button><span class="thread-avatar" id="wxThreadAvatar" aria-hidden="true">聊</span><div class="thread-heading"><h3 id="wxThreadTitle">聊天记录</h3><p class="muted" id="wxThreadSubtitle">只读浏览</p></div></div>
             <div class="thread-tools" id="wxThreadTools" role="group" aria-label="当前微信会话工具" hidden>
-              <div class="thread-search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4 4"/></svg><input type="search" id="wxMessageSearch" aria-label="搜索当前记录" placeholder="搜索当前记录"></div>
+              <div class="thread-search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4 4"/></svg><input type="search" id="wxMessageSearch" aria-label="筛选已加载消息" placeholder="筛选已加载消息"></div>
               <div class="thread-actions">
                 <div class="thread-view-switch" role="group" aria-label="会话内容视图">
                   <button type="button" id="wxThreadMessages" aria-pressed="true" aria-controls="wxThreadViewport">消息</button>
@@ -317,7 +317,7 @@
     <!-- 导出任务 -->
     <section class="page workspace-page" id="page-tasks">
       <header class="workspace-header" data-window-drag>
-        <div><h2>任务</h2><p class="page-lede">查看摘要和导出任务的进度与结果</p></div>
+        <div><h2>任务</h2><p class="page-lede">查看摘要、导出和归档任务的进度与结果</p></div>
         <button type="button" class="quiet" id="btnRefreshExportTasks">刷新任务</button>
       </header>
       <div class="task-toolbar">
@@ -354,22 +354,67 @@
     <!-- API -->
     <section class="page workspace-page" id="page-api">
       <header class="workspace-header" data-window-drag>
-        <div><h2>ChatsHub Reader</h2><p class="page-lede">让本机 Agent 或脚本读取已授权的微信与 WhatsApp 会话。查看运行状态、接入指令和接口能力。</p></div>
+        <div><h2>ChatsHub Reader</h2><p class="page-lede">让本机或可信内网中的 Agent 查询已授权的微信与 WhatsApp 会话。</p></div>
         <span class="api-page-scope">V2 / 只读</span>
       </header>
       <div class="workspace-body api-layout" data-workspace-scroll>
         <div class="api-main">
           <section class="agent-guide-card" aria-labelledby="apiReaderTitle">
             <header class="api-reader-heading">
-              <div><h3 id="apiReaderTitle">Reader Skill</h3><p>选择客户端，获取适用于当前本机地址的接入指令。</p></div>
+              <div><h3 id="apiReaderTitle">Reader Skill</h3><p>让你使用的 Agent 通过 ChatsHub 只读查询会话。</p></div>
               <span id="readerSkillVersion" class="api-reader-version">读取版本中…</span>
             </header>
-            <ol class="api-reader-route" aria-label="数据读取路径"><li>本机 Agent</li><li>Reader Skill</li><li>本地 HTTP API</li><li>已授权来源</li></ol>
+            <figure class="api-reader-route" id="readerRoute" data-state="idle" aria-labelledby="readerRouteTitle">
+              <figcaption>
+                <strong id="readerRouteTitle">一次会话查询如何往返</strong>
+                <span class="reader-route-status" id="readerRouteStatus" role="status">正在检查本机 API</span>
+              </figcaption>
+              <div class="reader-topology">
+                <div class="reader-node reader-endpoints">
+                  <h4>请求端 Agent</h4>
+                  <ul class="reader-port-list reader-agent-brands">
+                    <li><span class="reader-brand-mark"><img src="reader-brands/codex.svg" alt=""></span><span>Codex</span></li>
+                    <li><span class="reader-brand-mark"><img src="reader-brands/claude-color.svg" alt=""></span><span>Claude Code</span></li>
+                    <li><span class="reader-brand-mark"><img src="reader-brands/gemini-color.svg" alt=""></span><span>Gemini</span></li>
+                    <li><span class="reader-brand-mark"><img src="reader-brands/muse.png" alt=""></span><span>Muse</span></li>
+                    <li><span class="reader-brand-mark"><img src="reader-brands/deepseek-color.svg" alt=""></span><span>DeepSeek</span></li>
+                    <li><span class="reader-brand-mark"><img src="reader-brands/grok.svg" alt=""></span><span>Grok Bot</span></li>
+                    <li><span class="reader-brand-mark"><img src="reader-brands/openclaw-color.svg" alt=""></span><span>OpenClaw</span></li>
+                    <li><span class="reader-brand-mark"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 8h8v8H8zM12 3v5m0 8v5M3 12h5m8 0h5"/></svg></span><span>其他 Agent</span></li>
+                  </ul>
+                </div>
+                <div class="reader-signals">
+                  <div class="reader-signal"><span>发送查询</span><span class="reader-signal-track" aria-hidden="true"><span class="reader-packets"><span class="reader-packet"><b>query</b></span><span class="reader-packet reader-packet-tail"><b>scope</b></span></span></span></div>
+                  <div class="reader-signal reader-signal-return reader-signal-result"><span>返回结果</span><span class="reader-signal-track" aria-hidden="true"><span class="reader-packets"><span class="reader-packet"><b>{json}</b></span><span class="reader-packet reader-packet-tail"><b>done</b></span></span></span></div>
+                </div>
+                <div class="reader-node reader-processor">
+                  <h4>ChatsHub Reader</h4>
+                  <div class="reader-core">
+                    <picture><source media="(prefers-color-scheme: dark)" srcset="logo-dark.png"><img src="logo.png" width="48" height="48" alt=""></picture>
+                    <code>/api/v2</code>
+                    <small>校验访问权限 · 筛选数据</small>
+                  </div>
+                </div>
+                <div class="reader-signals">
+                  <div class="reader-signal reader-signal-read"><span>只读查询</span><span class="reader-signal-track" aria-hidden="true"><span class="reader-packets"><span class="reader-packet"><b>READ</b></span><span class="reader-packet reader-packet-tail"><b>filter</b></span></span></span></div>
+                  <div class="reader-signal reader-signal-return reader-signal-data"><span>返回数据</span><span class="reader-signal-track" aria-hidden="true"><span class="reader-packets"><span class="reader-packet"><b>rows[]</b></span><span class="reader-packet reader-packet-tail"><b>fields</b></span></span></span></div>
+                </div>
+                <div class="reader-node reader-endpoints">
+                  <h4>本地数据源</h4>
+                  <ul class="reader-port-list reader-source-brands">
+                    <li><span class="reader-brand-mark"><img src="reader-brands/wechat.png" alt=""></span><span>微信</span></li>
+                    <li><span class="reader-brand-mark"><img src="reader-brands/whatsapp.png" alt=""></span><span>WhatsApp</span></li>
+                  </ul>
+                  <small>仅限已授权来源</small>
+                </div>
+              </div>
+              <div class="reader-route-caption"><span>结果仅返回发起查询的 Agent</span><span>模拟数据流 · 非实时流量</span><button type="button" id="btnPauseReaderFlow" class="quiet reader-flow-control" aria-pressed="false">暂停动效</button></div>
+            </figure>
             <h4 class="api-setup-title">接入 Agent</h4>
             <ol class="guide-steps">
               <li class="guide-step">
                 <span class="step-number" aria-hidden="true">1</span>
-                <div><strong>确认来源可读</strong><p>连接数据源。微信还需单独开放本机 API 读取权限。</p></div>
+                <div><strong>授权会话来源</strong><p>连接微信或 WhatsApp，并在「数据源 API 权限」确认允许读取。</p></div>
               </li>
               <li class="guide-step">
                 <span class="step-number" aria-hidden="true">2</span>
@@ -385,11 +430,15 @@
               <li class="guide-step">
                 <span class="step-number" aria-hidden="true">3</span>
                 <div class="guide-output">
-                  <strong id="guideTitle">发给 Codex 的安装提示词</strong>
-                  <p id="guideDescription">把指令发给同一台 Mac 上的 Agent。</p>
+                  <strong id="guideTitle">为 Codex 安装 Reader Skill</strong>
+                  <p id="guideDescription">首次接入或更新 Skill，把安装指令发给 Codex。</p>
                   <div class="guide-actions">
                     <button id="btnCopyAgentGuide" class="primary" type="button" disabled>复制安装指令</button>
                     <button id="btnCopyAgentTest" type="button" disabled>复制测试命令</button>
+                  </div>
+                  <p class="guide-config-note" id="guideConfigHint"><strong>已经安装？</strong> 地址或端口变了，只需更新连接配置，不用重装。</p>
+                  <div class="guide-actions">
+                    <button id="btnCopyReaderConnection" type="button" aria-describedby="guideConfigHint" disabled>复制本机连接配置</button>
                   </div>
                   <details class="reader-preview prompt-preview"><summary>预览安装指令</summary><pre id="agentGuideText" class="guide-code" tabindex="0" aria-label="安装指令"></pre></details>
                 </div>
@@ -397,7 +446,7 @@
             </ol>
             <details class="reader-preview skill-preview">
               <summary>预览 SKILL.md</summary>
-              <p class="hint">这是按当前 V2 本机访问地址生成的版本，与 Skill API 返回的正文一致。不含 Token 或安装路径。</p>
+              <p class="hint">Skill 只负责读取规则。地址和 Token 单独配置；切换地址不用重装。</p>
               <pre id="readerSkillText" class="guide-code" tabindex="0" aria-label="SKILL.md">正在读取…</pre>
               <button id="btnCopyReaderSkill" type="button" disabled>复制 SKILL.md</button>
             </details>
@@ -409,19 +458,38 @@
             <ul id="apiEndpointList" class="api-endpoints"></ul>
           </section>
         </div>
-        <aside class="api-side" aria-label="运行与接入信息">
+        <aside class="api-side" aria-label="连接与权限">
           <section class="api-rail-section" aria-labelledby="apiRuntimeTitle">
-            <h3 id="apiRuntimeTitle">运行状态</h3>
-            <p id="apiState" class="api-runtime-state" role="status">正在检查服务</p>
-            <dl class="api-runtime-facts">
-              <div><dt>监听地址</dt><dd id="apiListen" class="api-tech">—</dd></div>
-              <div><dt>V2 本机访问</dt><dd id="apiClientBase" class="api-tech">—</dd></div>
-              <div><dt>V2 访问范围</dt><dd>仅本机</dd></div>
-              <div><dt>启动时间</dt><dd id="apiReadyAt">—</dd></div>
-              <div><dt>运行时长</dt><dd id="apiUptime">—</dd></div>
-              <div><dt>应用版本</dt><dd id="apiVersion" class="api-tech">—</dd></div>
+            <div class="api-rail-heading"><h3 id="apiRuntimeTitle">连接信息</h3><p id="apiState" class="api-runtime-state" role="status">正在检查服务</p></div>
+            <dl class="api-connection-addresses">
+              <div><dt>本机 Agent</dt><dd class="api-connection-address"><code id="apiClientBase">—</code><button type="button" id="btnCopyApiLocal" aria-label="复制本机地址" disabled>复制</button></dd></div>
+              <div><dt>其他设备</dt>
+                <dd class="api-connection-address" id="apiDirectAddress" hidden><code id="apiDirectBase"></code><button type="button" id="btnCopyApiDirect" aria-label="复制直连地址" disabled>复制</button></dd>
+                <dd class="hint" id="apiDirectNote">正在检查监听地址…</dd>
+              </div>
             </dl>
-            <div class="api-rail-actions"><button id="btnRestart" type="button">重启服务</button><button id="btnQuit" class="quiet" type="button">退出应用</button></div>
+            <p id="apiConnectionFeedback" class="api-feedback" role="status"></p>
+            <details id="apiServiceDetails" class="api-service-details">
+              <summary>服务详情</summary>
+              <dl class="api-runtime-facts">
+                <div><dt>监听地址</dt><dd id="apiListen" class="api-tech">—</dd></div>
+                <div><dt>启动时间</dt><dd id="apiReadyAt">—</dd></div>
+                <div><dt>运行时长</dt><dd id="apiUptime">—</dd></div>
+                <div><dt>应用版本</dt><dd id="apiVersion" class="api-tech">—</dd></div>
+              </dl>
+              <div class="api-rail-actions"><button id="btnRestart" type="button">重启服务</button><button id="btnQuit" class="quiet" type="button">退出应用</button></div>
+              <details class="reader-preview reader-remote" id="readerVpnPanel">
+                <summary>私有 HTTPS 代理（可选）</summary>
+                <div class="reader-remote-body">
+                  <p class="hint">已有私有 HTTPS 代理时，可继续转发到下方目标。仅向可信内网开放代理，不要启用公网访问。</p>
+                  <div class="guide-actions"><code id="readerVpnTarget">http://127.0.0.1:16132</code><button id="btnCopyReaderVpnTarget" type="button">复制转发目标</button></div>
+                  <div class="guide-actions"><input id="readerVpnOrigin" type="url" maxlength="256" placeholder="https://mac.example.ts.net" aria-label="私有 HTTPS 访问地址"><button id="btnSaveReaderVpn" type="button">保存并启用</button><button id="btnDisableReaderVpn" type="button" class="quiet" hidden>关闭入口</button></div>
+                  <p id="readerVpnStatus" class="hint" role="status"></p>
+                  <div class="guide-actions" id="readerVpnActions" hidden><button id="btnCopyVpnGuide" type="button">复制安装指令</button><button id="btnCopyVpnConnection" type="button">复制连接配置</button><button id="btnCopyVpnTest" type="button">复制测试命令</button></div>
+                  <p id="apiProxyFeedback" class="api-feedback" role="status"></p>
+                </div>
+              </details>
+            </details>
           </section>
           <section class="api-rail-section" aria-labelledby="apiTokenTitle">
             <h3 id="apiTokenTitle">API Token</h3>
@@ -448,7 +516,7 @@
           </details>
           <section class="api-rail-section" aria-labelledby="apiPrivacyTitle">
             <h3 id="apiPrivacyTitle">隐私</h3>
-            <p class="hint">API 不发送消息，也不会主动上传记录。只向你信任的本机客户端提供 Token。</p>
+            <p class="hint">API 不发送消息，也不会主动上传记录。只把 Token 提供给你信任的客户端。</p>
           </section>
         </aside>
       </div>
@@ -475,22 +543,45 @@
           <div class="request-region request-region-fill"><pre id="logView" class="log-view">加载中…</pre></div>
         </div>
         <section class="card api-audit-panel" id="apiAuditPanel" aria-label="API 审计" hidden>
-          <div class="audit-heading"><div><h3>API 审计</h3><p>记录本机调用摘要与权限变更，不保存聊天正文、搜索原词或 Token。</p></div><button id="btnRefreshApiAudit" type="button">刷新</button></div>
-          <form id="apiAuditFilters" class="audit-filters">
-            <label>时间<select name="days"><option value="1">最近 24 小时</option><option value="7" selected>最近 7 天</option><option value="30">最近 30 天</option></select></label>
-            <label>记录类型<select name="kind"><option value="">全部</option><option value="request">API 请求</option><option value="event">配置变更</option></select></label>
-            <label>接口<select name="route"><option value="">所有接口</option></select></label>
-            <label>来源<select name="provider"><option value="">全部来源</option><option value="wechat">微信</option><option value="whatsapp">WhatsApp（全部）</option><option value="whatsapp:web">WhatsApp Web</option><option value="whatsapp:desktop">WhatsApp Desktop</option></select></label>
-            <label>调用方<select name="client"><option value="">全部</option><option value="debugger">内置调试器</option><option value="agent">Agent（客户端自报）</option><option value="cli">CLI</option><option value="app">应用或 HTTP 脚本</option><option value="unknown">未知</option></select></label>
-            <label>结果<select name="outcome"><option value="">全部</option><option value="ok">成功</option><option value="error">失败</option><option value="aborted">请求提前关闭</option></select></label>
-            <label>耗时<select name="minMs"><option value="0">不限</option><option value="500">至少 500 ms</option><option value="1000">至少 1 秒</option><option value="5000">至少 5 秒</option></select></label>
-            <label class="audit-request-filter">请求 ID<input name="requestId" type="search" maxlength="36" placeholder="输入完整请求 ID"></label>
-            <label class="audit-health"><input name="showHealth" type="checkbox">显示成功的健康检查</label>
-            <button type="submit" class="primary">查询</button><button type="reset" class="quiet">重置</button>
+          <div class="audit-heading">
+            <div><h3>API 审计</h3><p>查看到达本机 API 的请求，包括失败和未匹配的接口。</p></div>
+            <div class="audit-header-actions">
+              <div class="audit-capture-control">
+                <label class="audit-switch-label"><input class="audit-switch" type="checkbox" id="apiAuditCapture" aria-describedby="apiAuditCaptureStatus" disabled>留存请求与响应正文</label>
+                <p id="apiAuditCaptureStatus" class="hint" role="status">正在读取留存设置…</p>
+              </div>
+              <button id="btnRefreshApiAudit" type="button">刷新记录</button>
+            </div>
+          </div>
+          <form id="apiAuditFilters" class="audit-filters" aria-label="筛选审计记录">
+            <div class="audit-filter-main">
+              <label>时间<select name="days"><option value="1">最近 24 小时</option><option value="7" selected>最近 7 天</option><option value="30">最近 30 天</option></select></label>
+              <label>接口<select name="route"><option value="">所有接口</option></select></label>
+              <label>调用方<select name="client"><option value="">全部</option><option value="internal">ChatsHub 应用</option><option value="debugger">ChatsHub 调试器</option><option value="agent">第三方 Agent</option><option value="cli">命令行客户端</option><option value="external-app">外部 HTTP 客户端</option><option value="unknown">未识别客户端</option></select></label>
+              <label>结果<select name="outcome"><option value="">全部</option><option value="ok">成功</option><option value="error">失败</option><option value="aborted">请求提前关闭</option></select></label>
+              <div class="audit-filter-actions"><button type="submit" class="primary">查询</button><button type="reset" class="quiet">重置</button></div>
+            </div>
+            <details class="audit-filter-more">
+              <summary>更多筛选<span id="apiAuditMoreCount" hidden></span></summary>
+              <div class="audit-filter-fields">
+                <label>记录类型<select name="kind"><option value="">全部</option><option value="request">API 请求</option><option value="event">配置变更</option></select></label>
+                <label>数据来源<select name="provider"><option value="">全部来源</option><option value="wechat">微信</option><option value="whatsapp">WhatsApp（全部）</option><option value="whatsapp:web">WhatsApp 浏览器会话</option><option value="whatsapp:desktop">WhatsApp 本地数据库</option></select></label>
+                <label>耗时<select name="minMs"><option value="0">不限</option><option value="500">至少 500 ms</option><option value="1000">至少 1 秒</option><option value="5000">至少 5 秒</option></select></label>
+                <label class="audit-request-filter">请求 ID<input name="requestId" type="search" maxlength="36" placeholder="输入完整请求 ID"></label>
+              </div>
+            </details>
           </form>
-          <div class="audit-meta"><p id="apiAuditStatus" class="hint" role="status"></p><p id="apiAuditRetention" class="hint">本机保存最多 30 天</p></div>
+          <div class="audit-meta">
+            <div class="audit-totals"><p id="apiAuditStatus" class="hint" role="status"></p><p id="apiAuditRetention" class="hint">本机保存最多 30 天</p></div>
+            <label class="audit-switch-label"><input class="audit-switch" name="showHealth" type="checkbox" form="apiAuditFilters">显示成功的健康检查</label>
+          </div>
           <div class="request-region audit-results"><div id="apiAuditResults"></div></div>
           <footer class="audit-pagination" aria-label="审计分页"><button id="btnApiAuditPrevious" type="button" disabled>上一页</button><span id="apiAuditPage" class="hint"></span><button id="btnApiAuditNext" type="button" disabled>下一页</button></footer>
+          <aside id="apiAuditDetailPane" class="audit-detail-pane" aria-labelledby="apiAuditDetailTitle" hidden>
+            <header class="dialog-header"><div><h2 id="apiAuditDetailTitle" tabindex="-1">审计详情</h2><p id="apiAuditDetailSubtitle"></p></div><button type="button" id="btnCloseAuditDetail" class="quiet" aria-label="关闭审计详情">关闭</button></header>
+            <div id="apiAuditDetailBody" class="audit-dialog-body"></div>
+            <footer class="audit-dialog-footer"><p class="hint" id="apiAuditDetailFeedback" role="status"></p><button type="button" id="btnCopyAuditRequestId" hidden>复制请求 ID</button></footer>
+          </aside>
         </section>
       </div>
     </section>
@@ -641,7 +732,7 @@
               </section>
               <section class="card source-permission" aria-labelledby="waPermissionTitle">
                 <h3 id="waPermissionTitle">API 权限</h3>
-                <p class="hint">单独授权后，本机 API 才能读取此来源。</p>
+                <p class="hint">单独授权后，Reader API 才能读取此来源。</p>
                 <div class="source-api-access"><span id="waApiAccessStatus" class="access-tag" data-access="closed">未开放</span><button type="button" id="btnWaManageApi" class="quiet">管理权限</button></div>
               </section>
             </div>
@@ -796,7 +887,7 @@
               <div class="settings-provider"><img src="platforms/wechat.png" alt=""><div><div class="settings-provider-name"><strong>微信</strong><span id="settingsWxAccess" class="access-tag">正在检查</span></div><p class="hint" id="settingsWxState">正在检查</p></div><div class="actions"><button type="button" id="btnSettingsWechat">管理连接</button><button type="button" id="btnSettingsWxShare" class="access-action" disabled>开放 API</button></div></div>
             </div>
             <div class="settings-access-footer">
-              <p class="hint">开放后，持有 ChatsHub API Token 的本机客户端可通过统一 API（V2）读取该来源。撤销不影响应用内浏览。</p>
+              <p class="hint">开放后，能访问 API 且持有有效 Token 的客户端可读取该来源。撤销不影响应用内浏览。</p>
               <div class="actions"><button type="button" id="btnSettingsApi">前往 API 页管理 Token</button></div>
             </div>
 
@@ -804,7 +895,7 @@
               <div class="section-heading"><h3 id="apiListenerSettingsTitle">网络监听</h3><span id="apiHostState" class="settings-source-badge">正在读取</span></div>
               <label class="api-host-field">监听地址<select id="apiHostSelect"></select></label>
               <label class="api-host-field">服务端口<input type="number" id="apiPortInput" min="1" max="65535" step="1" value="6132" required></label>
-              <p class="hint">V2 始终只允许本机访问。选择 0.0.0.0 会监听所有 IPv4 网卡，旧版 V1 接口可能对局域网可见。</p>
+              <p class="hint">Reader V2 使用此监听设置。远程接入优先选择可信内网网卡；选择 0.0.0.0 会让所有可达 IPv4 网卡都接收请求。当前没有 IP 白名单，不要将服务暴露到公网。V2 仍需 Token。</p>
               <div class="actions"><button type="button" id="btnTestApiHost">测试地址与端口</button><button type="button" id="btnSaveApiHost" class="primary" disabled>保存并重启服务</button></div>
               <p id="apiHostNote" class="hint" role="status"></p>
               <dl class="api-host-facts"><div><dt>服务端口</dt><dd id="apiHostPort">6132</dd></div><div><dt>当前地址</dt><dd id="apiHostCurrent">—</dd></div></dl>
@@ -1002,12 +1093,16 @@
 <dialog id="wxSearchDialog" class="workspace-dialog export-dialog" aria-labelledby="wxSearchTitle">
   <header class="dialog-header"><div><h2 id="wxSearchTitle">搜索微信历史</h2><p id="wxSearchScope"></p></div><button type="button" data-close-dialog="wxSearchDialog" class="dialog-close" aria-label="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></header>
   <form id="wxSearchForm" class="workspace-form wx-export-form">
-    <label>正文或发言人<input type="search" id="wxQuery" maxlength="200" required></label>
-    <label id="wxSearchChatRow" hidden>搜索范围<select id="wxSearchChat"></select></label>
-    <div id="wxSearchDates" class="date-range" hidden><label>开始日期<input type="date" id="wxSearchFrom"></label><label>结束日期（含）<input type="date" id="wxSearchUntil"></label></div>
+    <label><span id="wxSearchQueryLabel">正文或发言人</span><input type="search" id="wxQuery" maxlength="200" required></label>
     <div class="dialog-actions"><button class="primary" type="submit" id="wxSearchSubmit">搜索当前会话</button></div>
     <p id="wxSearchNote" class="hint" role="status"></p>
     <div class="request-region"><ul id="wxSearchResults" class="wx-history-results"></ul></div>
+    <div class="wx-search-pager" aria-label="搜索结果分页">
+      <button type="button" id="wxSearchPrev" hidden>上一页</button>
+      <span id="wxSearchPage" class="hint"></span>
+      <button type="button" id="wxSearchNext" hidden>继续搜索</button>
+      <button type="button" id="wxSearchCancel" class="quiet" hidden>停止搜索</button>
+    </div>
   </form>
 </dialog>
 <dialog id="wxProofDialog" class="workspace-dialog export-dialog" aria-labelledby="wxProofTitle">

@@ -61,17 +61,53 @@ const agentTestCommand = (base) => [
   `  -H "Authorization: Bearer $CHATSHUB_API_TOKEN" "${base}/api/v2/status"`,
 ].join('\n');
 
-function agentPrompt(skill, agent) {
+let readerVpn=null, readerVpnPending=false, readerVpnReading=false;
+function readerConnection(skill, mode='local', vpn=readerVpn){
+  if(!skill)return null;
+  return mode==='vpn'?(vpn?.active?{base:vpn.origin,remote:true}:null):{base:skill.baseUrl,remote:false};
+}
+function readerAddresses(status) {
+  const local = status?.health?.ok ? status.apiBaseUrl || '' : '';
+  const host = status?.listenHost || '127.0.0.1';
+  const port = status?.listenPort || 6132;
+  const view = { local, direct: '', note: '服务未就绪，暂不能直连。' };
+  if (!status?.health?.ok) return view;
+  if (host.startsWith('127.') || host === '::1') {
+    return { ...view, note: '当前仅监听本机。其他设备要直连，请在设置中选择 Mac 的内网地址。' };
+  }
+  if (host === '0.0.0.0' || host === '::') {
+    const scope = host === '0.0.0.0' ? '所有 IPv4 网卡' : 'IPv6 通配地址';
+    return { ...view, note: `当前监听${scope}。其他设备使用这台 Mac 可达的内网 IP，端口 ${port}。HTTP 直连仅用于可信的加密内网。` };
+  }
+  if (host.includes('%') || /^fe[89ab][0-9a-f]:/i.test(host)) {
+    return { ...view, note: '当前绑定接口专用的 IPv6 地址。要直连，请在设置中选择其他设备可达的内网地址。' };
+  }
+  return { local, direct: `http://${host.includes(':') ? `[${host}]` : host}:${port}`,
+    note: '在可信的加密内网中，将此地址设为 Agent 的 CHATSHUB_API_BASE_URL。' };
+}
+function readerConfigText(connection,skill){
+  const listener=skill.listenAddress||'以 ChatsHub API 页显示为准';
+  const scope=listener.startsWith('0.0.0.0:')?'（所有 IPv4 网卡；这不是请求地址）':listener.startsWith('[::]:')?'（IPv6 通配监听；这不是请求地址）':'';
+  return `Reader 使用固定的 /api/v2 路径。请在 Agent 的持久连接配置或运行环境中设置 CHATSHUB_API_BASE_URL=${connection.base}，不要写入 SKILL.md。不需要重装 Skill。
+ChatsHub 主服务实际监听：${listener}${scope}。
+${connection.remote?'从可信内网中的 Agent 设备访问上方私有 HTTPS 入口，正常校验 TLS。不要把 Mac 的回环或通配地址当作远程地址。':'此地址仅用于同一台 Mac。其他设备请让用户从「连接信息」确认可达的内网地址与端口，不要自行替换回环地址或尝试其他网卡。'}
+保留已有 CHATSHUB_API_TOKEN；未配置或返回 401 时，请用户在 Agent 侧单独配置。先不带 Token 检查 /health，确认 service=chatshub、baseUrl 一致，再带 Token 检查 /api/v2/status。不要发送 Token 到其他地址、跟随重定向、猜端口或回退到旧接口。HTTP 可达不代表数据源已连接或已授权。`;
+}
+function readerConnectionPrompt(skill, connection) {
+  return `为已安装的 ChatsHub Reader 更新连接配置。不要安装、更新或修改 Skill 文件。\n\n${readerConfigText(connection,skill)}`;
+}
+function agentPrompt(skill, agent, connection=readerConnection(skill)) {
+  if(!connection)return '先保存并启用所选连接，再复制指令。';
   const { name, version } = skill.manifest;
-  const base = skill.baseUrl;
-  return `请在运行 ChatsHub 的同一台 Mac 上，为 ${agent.name} 安装或更新 ${name} v${version}。不需要查找 .app 或开发目录，也不配置 MCP。
+  const base = connection.base;
+  return `为 ${agent.name} 安装或更新 ${name} v${version}。不查找开发目录或 .app，不配置 MCP。
 
-V2 本机访问地址：${base}
+${readerConfigText(connection,skill)}
 
-1. 请求 GET ${base}/health（不带 Token、不跟随重定向），确认 ok、service 为 chatshub、skill.name 为 ${name}、skill.version 为 ${version}，且 baseUrl 与上方一致。不一致就停止，不覆盖旧文件。
-2. 请用户从 ChatsHub「API」复制 Token，并在 Agent 本机环境配置 CHATSHUB_API_TOKEN。不要让用户在对话中粘贴 Token，不要打印请求头或记录 Token。用 Authorization: Bearer $CHATSHUB_API_TOKEN 请求 GET ${base}/api/v2/status 和 GET ${base}/api/v2/skill/${name}，不要读取聊天。未配置 Token 时停在这一步。
-3. 核对 Skill API 返回的 name、version、baseUrl，再计算 markdown 的 UTF-8 SHA-256，确认与响应 contentHash 和 /health 的 skill.contentHash 都相同。${agent.target} 经用户确认后，备份已有的同名 SKILL.md，将 markdown 原样保存为目标目录 ${name}/SKILL.md；不修改其他配置。
-4. 报告安装版本、鉴权和已授权来源是否就绪。/health 的 ready 只是旧 WhatsApp 状态；以 V2 status 和 sources 为准。更改 ChatsHub 端口后，重新从 API 页获取安装提示词，或经用户确认后在 Agent 本机环境设置 CHATSHUB_API_BASE_URL。不要开放端口、设置转发或扩大数据授权。`;
+1. 在 Agent 所在设备请求 GET ${base}/health（不带 Token、不跟随重定向），确认 ok、service 为 chatshub、baseUrl 一致及 skill.name、skill.version 匹配。不一致就停止，不覆盖旧文件。
+2. 通过 Agent 环境中的 CHATSHUB_API_TOKEN 调用 GET ${base}/api/v2/status 和 GET ${base}/api/v2/skill/${name}，不要请求聊天。不要在对话里索取、打印或记录 Token。
+3. 核对 Skill 响应的 name、version、baseUrl；计算 markdown 的 UTF-8 SHA-256，核对响应与 /health 的 contentHash。${agent.target} 经用户确认后，备份同名旧文件，将 markdown 原样保存为 ${name}/SKILL.md。
+4. 报告安装版本、鉴权和已授权来源状态。远程必须在 Agent 所在设备验证；不要自动设置转发或扩大授权。`;
 }
 
 function fmtTime(iso) {
@@ -407,7 +443,7 @@ function renderConnectionProgress(st) {
   const phaseStep = {launch:1,page:2,version:3,socket:4,qr:5,scan:5,session:5,'browser-login':5,'browser-handoff':6,sync:6,ready:7};
   const done = desktop ? (state === 'ready' ? 2 : st.startedAt ? 1 : 0)
     : !st.startedAt ? 0 : state === 'ready' ? 7 : state === 'authenticated' ? 6 : ['qr','auth_failure'].includes(state) ? 5 : phaseStep[d.phase] || 1;
-  const steps = desktop ? [['启动本地服务', '仅本机访问'], ['检测本地数据库', '检查读取权限和 SQLite 结构']] : [
+  const steps = desktop ? [['启动本地服务', '按网络监听设置启动 API'], ['检测本地数据库', '检查读取权限和 SQLite 结构']] : [
     ['启动本地服务', st.startedAt ? `已监听 ${st.listenPort || 6132} 端口` : '等待 API 开始监听'],
     ['准备浏览器', browser.label ? `${browser.label} · ${browser.visible ? '扫码窗口' : '后台读取'}` : '检查本机浏览器'],
     ['载入官方网页', d.httpStatus ? `HTTP ${d.httpStatus}${d.dom ? ` · DOM ${d.dom}` : ''}` : '尚未收到主页面响应'],
@@ -519,16 +555,24 @@ function applyStatus(st) {
   currentState = st.state || 'init';
   latestStatus = st;
   const baseChanged = window.chatshubApiBaseUrl !== st.apiBaseUrl;
+  const listenerChanged = !!previousStatus && (st.listenHost !== previousStatus.listenHost || st.listenPort !== previousStatus.listenPort);
   window.chatshubApiBaseUrl = st.apiBaseUrl;
-  $('apiClientBase').textContent = st.apiBaseUrl || '—';
+  const addresses = readerAddresses(st);
+  $('apiClientBase').textContent = addresses.local || '—';
+  $('apiDirectBase').textContent = addresses.direct;
+  $('apiDirectAddress').hidden = !addresses.direct;
+  $('apiDirectNote').textContent = addresses.note;
+  $('btnCopyApiLocal').disabled = !addresses.local;
+  $('btnCopyApiDirect').disabled = !addresses.direct;
+  if (baseChanged || listenerChanged) $('apiConnectionFeedback').textContent = '';
   $('curlExample').textContent = st.apiBaseUrl ? agentTestCommand(st.apiBaseUrl) : '正在检查本机访问地址…';
-  $('btnCopyCurl').disabled = $('btnCopyAgentTest').disabled = !st.apiBaseUrl || !st.health?.ok;
-  if (baseChanged) {
+  $('btnCopyCurl').disabled = !st.apiBaseUrl || !st.health?.ok;
+  if (baseChanged || listenerChanged) {
     readerSkill = null;
-    window.dispatchEvent(new Event('chatshub-api-address'));
+    if (baseChanged) window.dispatchEvent(new Event('chatshub-api-address'));
     void initReaderSkill();
   }
-  $('btnCopyAgentGuide').disabled = !readerSkill || !st.health?.ok;
+  renderAgentGuide();
   if (currentPage === 'api' && (previousStatus?.startedAt !== st.startedAt || previousStatus?.state !== st.state || previousStatus?.apiAccess?.whatsapp !== st.apiAccess?.whatsapp)) void refreshApiSources(true);
   updateWorkspace(st);
   const desktop = st.source === 'desktop';
@@ -554,7 +598,7 @@ function applyStatus(st) {
   renderSidebarAccount();
 
   // API 页运行状态
-  $('apiState').textContent = st.health?.ok ? 'HTTP 服务在线' : 'HTTP 服务未就绪';
+  $('apiState').textContent = st.health?.ok ? '服务在线' : '服务未就绪';
   $('apiState').dataset.state = st.health?.ok ? 'online' : 'offline';
   $('apiReadyAt').textContent = fmtTime(st.startedAt);
   $('apiUptime').textContent = fmtUptime();
@@ -1194,9 +1238,21 @@ async function refreshApiSources(quiet = false) {
 
 function renderAgentGuide() {
   const guide = AGENT_GUIDES[selectedAgent];
-  $('guideTitle').textContent = `发给 ${guide.name} 的安装提示词`;
-  $('guideDescription').textContent = guide.target;
-  $('agentGuideText').textContent = readerSkill ? agentPrompt(readerSkill, guide) : '正在读取随应用附带的 Skill…';
+  $('guideTitle').textContent = `为 ${guide.name} 安装 Reader Skill`;
+  $('guideDescription').textContent = `首次接入或更新 Skill，把下方安装指令发给本机的 ${guide.name}。`;
+  const connection=readerConnection(readerSkill);
+  const ready=!!connection&&!!latestStatus?.health?.ok;
+  // The diagram always describes the default local path; remote setup does not change it.
+  $('readerRoute').dataset.state=latestStatus?.health?.ok?'local':'idle';
+  const routeStatus=latestStatus?.health?.ok?'本机 API 可用':latestStatus?'本机 API 未就绪':'正在检查本机 API';
+  if($('readerRouteStatus').textContent!==routeStatus)$('readerRouteStatus').textContent=routeStatus;
+  $('agentGuideText').textContent = readerSkill ? (ready?agentPrompt(readerSkill,guide,connection):'本机入口未就绪，请先启动服务。') : '正在读取随应用附带的 Skill…';
+  for(const id of ['btnCopyAgentGuide','btnCopyReaderConnection','btnCopyAgentTest'])$(id).disabled=!ready;
+  $('readerVpnTarget').textContent=readerVpn?.target||'http://127.0.0.1:16132';
+  $('readerVpnStatus').textContent=readerVpnReading?'正在检查代理配置…':readerVpn?.error||(readerVpn?.active?'本机转发目标已就绪。请从 Agent 所在设备验证连接。':'尚未启用代理入口。');
+  $('readerVpnActions').hidden=!readerVpn?.active;
+  $('btnDisableReaderVpn').hidden=!readerVpn?.active&&!readerVpn?.origin;
+  for(const id of ['btnCopyVpnGuide','btnCopyVpnConnection','btnCopyVpnTest'])$(id).disabled=readerVpnPending||!readerConnection(readerSkill,'vpn');
   document.querySelectorAll('.agent-tab').forEach((tab) => {
     tab.classList.toggle('active', tab.dataset.agent === selectedAgent);
     tab.setAttribute('aria-pressed', tab.dataset.agent === selectedAgent ? 'true' : 'false');
@@ -1207,7 +1263,7 @@ async function initReaderSkill() {
   const request = ++readerSkillRequest;
   $('btnCopyAgentGuide').disabled = $('btnCopyReaderSkill').disabled = true;
   $('readerSkillVersion').textContent = '读取版本中…';
-  $('readerSkillText').textContent = '正在生成本机 SKILL.md…';
+  $('readerSkillText').textContent = '正在读取随应用附带的 SKILL.md…';
   renderAgentGuide();
   try {
     const result = await window.bridge.getReaderSkill();
@@ -1216,24 +1272,23 @@ async function initReaderSkill() {
     readerSkill = result;
     $('readerSkillVersion').textContent = `v${readerSkill.manifest.version}`;
     $('readerSkillText').textContent = readerSkill.markdown;
-    $('btnCopyAgentGuide').disabled = !latestStatus?.health?.ok;
     $('btnCopyReaderSkill').disabled = false;
     renderAgentGuide();
   } catch {
     if (request !== readerSkillRequest) return;
     $('readerSkillVersion').textContent = '不可用';
-    $('readerSkillText').textContent = '未能生成 SKILL.md，请检查安装后重新进入 API 页。';
+    $('readerSkillText').textContent = '未能读取 SKILL.md，请检查安装后重新进入 API 页。';
     $('agentGuideText').textContent = '未能生成安装提示词，请重新进入 API 页。';
   }
 }
 
-async function copyAgentText(text, success) {
-  const status = $('agentCopyStatus');
+async function copyAgentText(text, success, statusId='agentCopyStatus') {
+  const status = $(statusId);
   try {
     await window.bridge.copyText(text);
     status.textContent = success;
   } catch {
-    status.textContent = '复制失败，可在预览里选择文本手动复制。';
+    status.textContent = statusId === 'agentCopyStatus' ? '复制失败，可在预览里选择文本手动复制。' : '复制失败，请重试。';
   }
 }
 
@@ -1424,10 +1479,49 @@ function bindEvents() {
       renderAgentGuide();
     };
   });
-  $('btnCopyAgentGuide').onclick = () => {
-    if (readerSkill) return copyAgentText(agentPrompt(readerSkill, AGENT_GUIDES[selectedAgent]), '安装提示词已复制，不含 Token。');
+  const copyAddress = (kind) => {
+    const address = readerAddresses(latestStatus)[kind];
+    if (address) return copyAgentText(address,'地址已复制。','apiConnectionFeedback');
   };
-  $('btnCopyAgentTest').onclick = () => { if (window.chatshubApiBaseUrl) return copyAgentText(agentTestCommand(window.chatshubApiBaseUrl), '测试命令已复制，只引用本机环境变量。'); };
+  $('btnCopyApiLocal').onclick=()=>copyAddress('local');
+  $('btnCopyApiDirect').onclick=()=>copyAddress('direct');
+  $('btnPauseReaderFlow').onclick=()=>{
+    const route=$('readerRoute'), button=$('btnPauseReaderFlow');
+    const paused=route.dataset.flowPaused!=='true';
+    route.dataset.flowPaused=String(paused);
+    button.setAttribute('aria-pressed',String(paused));
+    button.textContent=paused?'继续动效':'暂停动效';
+  };
+  $('readerVpnPanel').ontoggle=async()=>{
+    if(!$('readerVpnPanel').open||readerVpnReading||readerVpnPending)return;
+    readerVpnReading=true;renderAgentGuide();
+    try{
+      const result=await window.bridge.readerVpnStatus();
+      if(!readerVpnPending&&result){readerVpn=result;if(!$('readerVpnOrigin').value)$('readerVpnOrigin').value=result.origin||'';}
+    }catch{if(!readerVpnPending)readerVpn={...readerVpn,error:'无法读取代理配置，请重新展开重试。'};}
+    finally{readerVpnReading=false;renderAgentGuide();}
+  };
+  async function saveVpn(origin){
+    if(readerVpnPending||readerVpnReading)return;
+    $('apiProxyFeedback').textContent='';
+    readerVpnPending=true;renderAgentGuide();$('btnSaveReaderVpn').disabled=$('btnDisableReaderVpn').disabled=true;
+    try{
+      readerVpn=await window.bridge.saveReaderVpn(origin)||{active:false,error:'无法更新代理入口。'};
+      if(readerVpn.ok)$('readerVpnOrigin').value=readerVpn.origin;
+    }catch{readerVpn={active:false,error:'无法更新代理入口。'};}
+    finally{readerVpnPending=false;$('btnSaveReaderVpn').disabled=$('btnDisableReaderVpn').disabled=false;renderAgentGuide();}
+  }
+  $('btnSaveReaderVpn').onclick=()=>{const url=$('readerVpnOrigin').value.trim();if(url)return saveVpn(url);$('readerVpnStatus').textContent='请填写私有 HTTPS 地址。';};
+  $('btnDisableReaderVpn').onclick=()=>saveVpn('');
+  $('btnCopyReaderVpnTarget').onclick=()=>copyAgentText($('readerVpnTarget').textContent,'已复制本机转发目标。','apiProxyFeedback');
+  $('btnCopyAgentGuide').onclick = () => {
+    const connection=readerConnection(readerSkill);if(connection)return copyAgentText(agentPrompt(readerSkill,AGENT_GUIDES[selectedAgent],connection),'安装提示词已复制，不含 Token。');
+  };
+  $('btnCopyReaderConnection').onclick=()=>{const c=readerConnection(readerSkill);if(c)return copyAgentText(readerConnectionPrompt(readerSkill,c),'本机连接配置已复制，不含 Token。');};
+  $('btnCopyAgentTest').onclick=()=>{const c=readerConnection(readerSkill);if(c)return copyAgentText(agentTestCommand(c.base),'测试命令已复制，请在 Agent 所在设备执行。');};
+  $('btnCopyVpnGuide').onclick=()=>{const c=readerConnection(readerSkill,'vpn');if(c)return copyAgentText(agentPrompt(readerSkill,AGENT_GUIDES[selectedAgent],c),'安装指令已复制，不含 Token。','apiProxyFeedback');};
+  $('btnCopyVpnConnection').onclick=()=>{const c=readerConnection(readerSkill,'vpn');if(c)return copyAgentText(readerConnectionPrompt(readerSkill,c),'连接配置已复制，不含 Token。','apiProxyFeedback');};
+  $('btnCopyVpnTest').onclick=()=>{const c=readerConnection(readerSkill,'vpn');if(c)return copyAgentText(agentTestCommand(c.base),'测试命令已复制，请在 Agent 所在设备执行。','apiProxyFeedback');};
   $('btnCopyReaderSkill').onclick = () => {
     if (readerSkill) return copyAgentText(readerSkill.markdown, 'SKILL.md 已复制。');
   };
@@ -1524,7 +1618,7 @@ function bindEvents() {
   $('btnSettingsWaShare').onclick = async () => {
     if (waApiAccessPending || latestStatus?.state !== 'ready') return;
     const enabled = latestStatus?.apiAccess?.whatsapp !== true;
-    if (enabled && !confirm('允许持有 ChatsHub API Token 的本机 Agent 和客户端读取当前 WhatsApp 数据源吗？')) return;
+    if (enabled && !confirm('允许能访问 API 且持有有效 Token 的客户端读取当前 WhatsApp 数据源吗？')) return;
     waApiAccessPending = true;
     renderWaApiAccess(latestStatus);
     try {

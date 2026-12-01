@@ -90,8 +90,7 @@ async function main() {
     assert.equal(fullReads, 1);
     assert.deepEqual((await service.messageContext(chat.id, fixture.id)).messages.map((m) => m.id), [fixture.id]);
     webChat.fetchMessages = async () => [image];
-    const threadResponse = await fetch(`http://127.0.0.1:${process.env.WORKSPACE_TEST_PORT || 6159}/api/v1/chat_messages?chatId=${encodeURIComponent(chat.id)}`, { headers: { Authorization: 'Bearer fixture-token' } });
-    const thread = await threadResponse.json();
+    const thread = await service.readMessages(chat.id,200);
     assert.ok(thread.ok);
     assert.equal(thread.messages[0].mediaDataUrl, null);
     assert.equal(mediaCalls, 0);

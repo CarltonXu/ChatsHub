@@ -5,10 +5,10 @@ let wechatSidebarAccount, ensureWechatConversations, concealWechatDbKey, conceal
 function bindWechat() {
   if (!window.bridge.wxStatus) return;
   const wx = $('wxWorkspace'), list = $('wxChats'), stream = $('wxMessages'), stack = $('wxMessageStack');
-  const edge = bindLatestMessageEdge(stream, stack, updateLatestJump, () => !$('wxMessageSearch').value.trim() && !loadingThread);
+  const edge = bindLatestMessageEdge(stream, stack, updateLatestJump, () => !$('wxMessageSearch').value.trim() && !loadingThread && !historyWindow);
   let status, loadedConnection, chatLoad, retryOffset, sourceRun = 0, messageRun = 0, selected, nextMessage, seen = new Map(), changing = false;
   const threadCache = new Map();
-  let viewedUnread = null;
+  let viewedUnread = null, historyWindow=false;
   let profile, profileRequest, loadingThread = false, liveTimer, liveRunning = false, liveQueued = false;
   let liveDelay=350, liveCanRetry=false, liveListTimer, liveRevision=0;
   const mediaCache=createWechatPreviewCache(), avatarLoads=new Map(), avatarNodes=new Map();
@@ -289,8 +289,8 @@ function bindWechat() {
     const below = stream.scrollHeight - stream.clientHeight - Math.max(0, stream.scrollTop);
     const away = below > 32;
     const filtered = $('wxMessageSearch').value.trim();
-    const label = filtered ? '跳到最后一条匹配记录' : '跳到最新消息';
-    button.hidden = !selected || !stream.clientHeight || !away;
+    const label = historyWindow?'回到最新消息':filtered?'跳到最后一条匹配记录':'跳到最新消息';
+    button.hidden = !selected || !stream.clientHeight || !historyWindow&&!away;
     button.title = label;
     button.setAttribute('aria-label', label);
     if (viewedUnread && viewedUnread.id === selected?.id && !loadingThread && atUnreadEdge({
@@ -302,7 +302,8 @@ function bindWechat() {
     const count = filterRows(stack, $('wxMessageSearch'));
     syncMessageDays(stack);
     updateLatestJump();
-    if (selected) $('wxMessageNote').textContent = $('wxMessageSearch').value.trim() ? `匹配 ${count} / ${seen.size} 条 · 仅搜索已加载消息` : `微信本机 · 已加载 ${seen.size} 条消息，不代表完整历史`;
+    if (selected) $('wxMessageNote').textContent = $('wxMessageSearch').value.trim() ? `匹配 ${count} / ${seen.size} 条 · 仅搜索已加载消息`
+      : historyWindow?'当前浏览搜索结果附近的记录 · 可回到最新消息':`微信本机 · 已加载 ${seen.size} 条消息，不代表完整历史`;
   };
   $('wxChatSearch').oninput = applyChatsFilter;
   $('wxMessageSearch').oninput = () => { edge.pause(); applyMessageFilter(); };
@@ -330,9 +331,9 @@ function bindWechat() {
     finally { sharing = false; renderApiAccess(); }
   };
   const searchDialog = $('wxSearchDialog'), proofDialog = $('wxProofDialog');
-  let searchRun = 0, proofRun = 0, searchRequest, searchScope;
+  let searchRun = 0, proofRun = 0, searchRequest, searchScope, searchData;
   const cancelSearch = () => {
-    if (searchRequest) void window.bridge.wxCancelSearch(searchRequest).catch(() => {});
+    if (searchRequest && window.bridge.wxCancelSearch) void window.bridge.wxCancelSearch(searchRequest).catch(() => {});
     searchRequest = null;
   };
   const scopeOfSelection = () => {
@@ -382,83 +383,135 @@ function bindWechat() {
     if (scope) openWechatSummary?.(wechatSummaryScope(scope.chat,scope.connectionId));
   };
   function openSearch(account) {
-    const connectionId = status?.connectionId;
-    const scope = account ? { connectionId, valid: () => !!status?.connected && status.connectionId === connectionId }
-      : scopeOfSelection();
-    if (!scope || !scope.valid()) return;
-    searchScope = scope;
-    searchRun++;
-    $('wxSearchTitle').textContent = account ? '微信跨会话搜索' : '搜索微信历史';
-    $('wxSearchScope').textContent = account ? '当前微信账号 · 从本机数据库读取正文和发言人。'
-      : `${scope.chat.name} · 不限于屏幕已加载的消息。`;
-    $('wxQuery').value = account ? '' : $('wxMessageSearch').value;
-    $('wxSearchChatRow').hidden = !account;
-    $('wxSearchChat').replaceChildren(new Option('快速搜索：最近会话', ''), ...[...wxRows.values()].map((row) => new Option(row.name || row.id,row.id)));
-    $('wxSearchChat').value = '';
-    $('wxSearchDates').hidden = account;
-    $('wxSearchFrom').value = $('wxSearchUntil').value = '';
-    $('wxSearchNote').textContent = account ? '从最近的会话开始，最多检查 30 个会话、4,500 条记录。' : '每次检查最近可读的最多 1,500 条记录。';
+    const connectionId=status?.connectionId;
+    const scope=account?{connectionId,valid:()=>!!status?.connected&&status.connectionId===connectionId}:scopeOfSelection();
+    if(!scope?.valid())return;
+    cancelSearch();searchRun++;
+    searchScope=scope;searchData={pages:[],index:0,more:false,busy:false,query:''};
+    $('wxSearchTitle').textContent=account?'微信跨会话搜索':'搜索会话历史';
+    $('wxSearchScope').textContent=account?'当前账号的所有本机会话与聊天记录':`${scope.chat.name} · 全部本机历史`;
+    $('wxSearchQueryLabel').textContent=account?'会话名称、发言人或消息内容':'发言人或消息内容';
+    $('wxQuery').value=account?'':$('wxMessageSearch').value;
+    $('wxSearchNote').textContent='输入关键词开始搜索。点击结果可在原会话中定位。';
     $('wxSearchResults').replaceChildren();
-    $('wxSearchSubmit').disabled = false;
-    $('wxSearchSubmit').textContent = account ? '搜索多个会话' : '搜索当前会话';
+    $('wxSearchSubmit').textContent='搜索';
+    updateSearchPager();
     searchDialog.showModal();
+    $('wxQuery').focus();
   }
-  $('wxSearchChat').onchange = () => {
-    cancelSearch(); searchRun++;
-    const targeted = !!$('wxSearchChat').value;
-    $('wxSearchDates').hidden = !targeted;
-    $('wxSearchResults').replaceChildren();
-    $('wxSearchSubmit').disabled = false;
-    $('wxSearchSubmit').textContent = targeted ? '搜索指定会话' : '搜索多个会话';
-    $('wxSearchNote').textContent = targeted ? '可限定日期，直接从本机数据库查找更早记录。' : '快速搜索最多检查 30 个会话、4,500 条记录。';
-  };
-  $('wxSearchAccount').onclick = () => openSearch(true);
-  $('wxSearchHistory').onclick = () => openSearch(false);
-  window.bridge.onWxSearchProgress?.(({ requestId, checked, scanned }) => {
-    if (searchDialog.open && searchRequest === requestId && searchScope?.valid()) $('wxSearchNote').textContent = `正在读取本机历史 · 已检查 ${checked} 个会话、${scanned} 条。`;
-  });
-  searchDialog.addEventListener('close', () => { if (!searchDialog.open) { cancelSearch(); searchRun++; searchScope = null; $('wxSearchResults').replaceChildren(); } });
-  $('wxSearchForm').onsubmit = async (event) => {
-    event.preventDefault();
-    const scope = searchScope, button = event.submitter;
-    if (!scope?.valid() || !button || button.disabled) return;
-    const chat = scope.chat || wxRows.get($('wxSearchChat').value);
-    const account = !chat;
-    const seconds = (value, followingDay = false) => {
-      if (!value || account) return 0;
-      const d = new Date(`${value}T00:00:00`);
-      if (followingDay) d.setDate(d.getDate() + 1);
-      return d.valueOf() / 1000;
-    };
-    const from = seconds($('wxSearchFrom').value), until = seconds($('wxSearchUntil').value,true);
-    if (!Number.isSafeInteger(from) || !Number.isSafeInteger(until) || (from && until && from >= until)) {
-      $('wxSearchNote').textContent = '结束日期不能早于开始日期。'; return;
-    }
-    const run = ++searchRun, requestId = searchRequest = globalThis.crypto.randomUUID(), note = $('wxSearchNote'), list = $('wxSearchResults');
-    button.disabled = true;
-    note.textContent = '正在检查微信本机历史…'; list.replaceChildren();
-    try {
-      const r = await window.bridge.wxSearch({ scope: account ? 'account' : 'conversation', id: chat?.id, connectionId: scope.connectionId, q: $('wxQuery').value, requestId, from, until });
-      if (run !== searchRun || !scope.valid() || !searchDialog.open) return;
-      if (!r.ok) { note.textContent = r.error; return; }
-      const c = r.coverage;
-      const hits = account ? r.hits : r.messages.map((message) => ({ conversation: chat, message, context:r.contexts?.[message.id] }));
-      const date = (s) => new Date(s * 1000).toLocaleDateString('zh-CN');
-      const chats = account ? `${c.checkedConversations} / ${c.totalConversations} 个会话、` : '';
-      note.textContent = `已检查 ${chats}${c.scanned} 条记录${c.first ? `（${date(c.first)} 至 ${date(c.last)}）` : ''}，匹配 ${c.matches} 条。${c.reason ? `仅覆盖上述范围。${c.reason}` : '已检查当前条件下本机可读取的记录。'}${c.matches > hits.length ? ` 返回 ${hits.length} 条。` : ''}`;
-      for (const { conversation, message: m, context } of hits) {
-        const li = document.createElement('li'), view = document.createElement('button');
-        view.type = 'button'; view.className = 'quiet';
-        const title = document.createElement('strong'), preview = document.createElement('span');
-        title.textContent = `${account ? `${conversation.name} · ` : ''}${m.fromMe ? '我' : m.senderName || '未知成员'} · ${m.timestamp ? new Date(m.timestamp * 1000).toLocaleString('zh-CN') : '日期未知'}`;
-        preview.textContent = (m.body || '此记录没有文字。').slice(0, 200);
-        view.append(title, preview);
-        view.onclick = () => { searchDialog.close(); showProof({ ...scope, chat: conversation }, context?.length ? context : [m], m.id); };
-        li.append(view); list.append(li);
+  function updateSearchPager(){
+    const {pages,index,more,busy,query}=searchData;
+    const prev=$('wxSearchPrev'), next=$('wxSearchNext'), stop=$('wxSearchCancel');
+    prev.hidden=index===0;prev.disabled=busy;
+    next.hidden=index+1>=pages.length&&!more;
+    next.disabled=busy||(index+1>=pages.length&&$('wxQuery').value.trim()!==query);
+    next.textContent=index+1<pages.length?'下一页':'继续搜索';
+    stop.hidden=!busy;
+    $('wxSearchSubmit').disabled=busy;
+    $('wxSearchPage').textContent=pages.length?`第 ${index+1} 页`:' ';
+  }
+  const listSearchCount=n=>(n||0).toLocaleString('zh-CN');
+  function describeCoverage(c){
+    const chats=searchScope?.chat?'':`会话 ${listSearchCount(c.checkedConversations)} / ${listSearchCount(c.totalConversations)} · `;
+    return `${chats}已检查 ${listSearchCount(c.scanned)} 条消息 · 命中 ${listSearchCount(c.matches)} 项`;
+  }
+  function renderSearchHits(hits, hydrateAvatars=true){
+    const list=$('wxSearchResults'),scope=searchScope, data=searchData, avatars=new Map();
+    list.replaceChildren();list.scrollTop=0;
+    for(const {conversation,message:m} of hits){
+      const chat=wxRows.get(conversation.id)||conversation;
+      const make=(tag,text,cls)=>{const el=document.createElement(tag);if(text)el.textContent=text;if(cls)el.className=cls;return el;};
+      const li=make('li'),view=make('button',null,'quiet wx-history-hit'), avatar=make('span',null,'wx-search-avatar');
+      view.type='button';avatar.setAttribute('aria-hidden','true');
+      const name=m?(m.fromMe?'我':m.senderName||'未知成员'):chat.name||chat.id;
+      setAvatar(avatar,name,m?.avatarUrl||(!m?(chat.avatarUrls||chat.avatarUrl):!chat.isGroup&&!m.fromMe?chat.avatarUrl:null),!m&&chat.isGroup,m?.senderId||chat.id);
+      const content=make('span',null,'wx-search-hit-content'),header=make('span',null,'wx-search-hit-heading');
+      header.append(make('strong',name));
+      if(m?.timestamp){const time=make('time',new Date(m.timestamp*1000).toLocaleString('zh-CN',{hour12:false}));time.dateTime=new Date(m.timestamp*1000).toISOString();header.append(time);}
+      content.append(header,make('span',m?wechatEmojiText(m.body||m.label||'非文本消息'):(chat.isGroup?'群聊':'微信会话'),'wx-search-hit-preview'));
+      if(m&&!scope.chat)content.append(make('small',chat.name||chat.id,'wx-search-hit-origin'));
+      const go=make('span',m?'定位':'打开','wx-search-hit-action');view.append(avatar,content,go);
+      view.onclick=async()=>{
+        if(!scope.valid()||!searchDialog.open)return;
+        if(!m){searchDialog.close();void thread(chat);return;}
+        view.disabled=true;const note=$('wxSearchNote');note.textContent='正在定位原会话消息…';
+        try{
+          const r=await window.bridge.wxMessageWindow({chatId:chat.id,connectionId:scope.connectionId,id:m.id,timestamp:m.timestamp});
+          if(searchScope!==scope||searchData!==data||!scope.valid()||!searchDialog.open)return;
+          if(!r?.ok){note.textContent=r?.error||'本机暂时无法定位该消息。';return;}
+          searchDialog.close();showMessageWindow(chat,r);
+        }catch{if(searchScope===scope&&scope.valid())note.textContent='定位消息失败，请重试。';}
+        finally{view.disabled=false;}
+      };
+      li.append(view);list.append(li);
+      if(m?.senderId&&!m.avatarUrl){
+        if(!avatars.has(chat.id))avatars.set(chat.id,[]);
+        avatars.get(chat.id).push({avatar,id:m.senderId,name});
       }
-    } catch { if (run === searchRun) note.textContent = '未能读取微信历史。'; }
-    finally { if (searchRequest === requestId) searchRequest = null; if (run === searchRun) button.disabled = false; }
+    }
+    if(hydrateAvatars&&window.bridge.wxMessageAvatars&&avatars.size)void(async()=>{
+      for(const [chatId,entries] of avatars){
+        if(searchScope!==scope||!scope.valid()||!searchDialog.open||!entries[0]?.avatar.isConnected)return;
+        const r=await window.bridge.wxMessageAvatars(chatId,[...new Set(entries.map(e=>e.id))],scope.connectionId).catch(()=>null);
+        if(searchScope!==scope||!scope.valid())return;
+        for(const {avatar,id,name} of entries)if(avatar.isConnected&&Object.hasOwn(r?.avatars||{},id))setAvatar(avatar,name,r.avatars[id],false,id);
+      }
+    })();
+  }
+  async function readSearchPage(continuing){
+    const scope=searchScope, data=searchData;
+    if(!scope?.valid()||data.busy)return;
+    data.busy=true;data.preview=[];updateSearchPager();
+    const requestId=searchRequest, run=++searchRun, note=$('wxSearchNote');
+    note.textContent=continuing?'正在继续搜索后续本机记录…':'正在读取微信本机历史…';
+    const current=()=>run===searchRun&&searchScope===scope&&scope.valid()&&searchDialog.open;
+    try{
+      const r=await window.bridge.wxSearch({scope:scope.chat?'conversation':'account',id:scope.chat?.id,connectionId:scope.connectionId,q:data.query,requestId,continue:continuing});
+      if(!current())return;
+      if(!r?.ok){data.more=false;searchRequest=null;note.textContent=r?.error||'未能搜索微信历史。';return;}
+      data.more=r.hasMore;
+      if(!data.more)searchRequest=null;
+      if(r.hits.length){data.pages.push(r.hits);data.index=data.pages.length-1;renderSearchHits(r.hits);}
+      const c=r.coverage;
+      const failed=c.failedConversations?` · ${listSearchCount(c.failedConversations)} 个会话未能完整读取`:'';
+      note.textContent=`${describeCoverage(c)}${failed}。${data.more?'可继续搜索后续记录。':c.failedConversations?'本次搜索结束，结果仅覆盖已读记录。':'已搜索完本机可读历史。'}`;
+    }catch{if(current()){data.more=false;cancelSearch();note.textContent='未能读取微信历史。';}}
+    finally{if(current()){data.busy=false;updateSearchPager();}}
+  }
+  $('wxSearchAccount').onclick=()=>openSearch(true);
+  $('wxSearchHistory').onclick=()=>openSearch(false);
+  window.bridge.onWxSearchProgress?.(c=>{
+    if(!searchDialog.open||searchRequest!==c.requestId||!searchScope?.valid()||!searchData?.busy)return;
+    $('wxSearchNote').textContent=`正在搜索本机历史 · ${describeCoverage(c)}`;
+    if(c.preview?.length>searchData.preview.length){
+      searchData.preview=c.preview;renderSearchHits(c.preview,false);
+    }
+  });
+  searchDialog.addEventListener('close',()=>{if(!searchDialog.open){cancelSearch();searchRun++;searchScope=searchData=null;$('wxSearchResults').replaceChildren();}});
+  $('wxSearchForm').onsubmit=event=>{
+    event.preventDefault();
+    if(!searchScope?.valid()||searchData.busy)return;
+    const query=$('wxQuery').value.trim();
+    if(!query){$('wxSearchNote').textContent='请输入关键词。';return;}
+    cancelSearch();searchData={pages:[],index:0,more:false,busy:false,query};
+    searchRequest=globalThis.crypto.randomUUID();$('wxSearchResults').replaceChildren();
+    void readSearchPage(false);
   };
+  $('wxSearchPrev').onclick=()=>{if(searchData?.index>0&&!searchData.busy){renderSearchHits(searchData.pages[--searchData.index]);updateSearchPager();}};
+  $('wxSearchNext').onclick=()=>{
+    if(!searchData||searchData.busy)return;
+    if(searchData.index+1<searchData.pages.length){renderSearchHits(searchData.pages[++searchData.index]);updateSearchPager();}
+    else if(searchData.more&&searchRequest)void readSearchPage(true);
+  };
+  $('wxSearchCancel').onclick=()=>{
+    if(!searchData?.busy)return;
+    cancelSearch();searchRun++;searchData.busy=searchData.more=false;
+    if(searchData.preview?.length){
+      searchData.pages.push(searchData.preview);searchData.index=searchData.pages.length-1;renderSearchHits(searchData.preview);
+    }
+    $('wxSearchNote').textContent='已停止搜索，当前结果仍可查看。';updateSearchPager();
+  };
+  $('wxQuery').oninput=()=>{if(searchData)updateSearchPager();};
   $('wxDisconnect').onclick = async () => {
     const r = await change(() => window.bridge.wxDisconnect(), '正在断开…');
     if (r && !r.connected && r.saved) $('wxNote').textContent = '已断开本次连接。下次启动仍会尝试恢复；如不需要，可点击「忘记连接」。';
@@ -466,7 +519,7 @@ function bindWechat() {
   function clear() {
     mediaRevision++;mediaCache.clear();avatarRevision++;chatAvatarObserver.disconnect();pendingAvatars.clear();avatarLoads.clear();avatarNodes.clear();avatarRequest=null;
     clearTimeout(liveTimer); clearTimeout(liveListTimer); liveTimer=liveListTimer=null; liveQueued=false; liveCanRetry=false; loadingThread=false;
-    loadedConnection = null; chatLoad = null; sourceRun++; messageRun++; selected = null; nextMessage = null; retryOffset = null; viewedUnread = null;
+    loadedConnection = null; chatLoad = null; sourceRun++; messageRun++; selected = null; nextMessage = null; retryOffset = null; viewedUnread = null; historyWindow=false;
     edge.pause(); list.replaceChildren(); stack.replaceChildren(); seen.clear(); threadCache.clear(); chatTotal = 0; wxRows.clear(); categoryCounts = null; wxExpansion.clear();
     wx.classList.remove('is-reading');
     setAvatar($('wxThreadAvatar'), '聊'); $('wxThreadSubtitle').textContent = '只读浏览';
@@ -612,7 +665,91 @@ function bindWechat() {
       block.append(author, content); element.append(block);
     }
   }
+  function renderWechatRich(body,chat,message) {
+    const rich=message.rich, connectionId=status?.connectionId;
+    const make=(tag,text,cls)=>{
+      const el=document.createElement(tag);
+      if(text)el.textContent=text;
+      if(cls)el.className=cls;
+      return el;
+    };
+    const isCurrent=()=>body.isConnected&&connectionId===status?.connectionId&&selected?.id===chat.id;
+    const webTarget=value=>{
+      try{const url=new URL(value);return /^https?:$/.test(url.protocol)&&!url.username&&!url.password?url:null;}catch{return null;}
+    };
+    const cover=(url)=>{
+      if(!/^https:\/\//i.test(url||''))return null;
+      const img=make('img',null,'wx-rich-cover');img.alt='';img.loading='lazy';img.referrerPolicy='no-referrer';
+      img.onerror=()=>img.remove();img.src=url;
+      return img;
+    };
+    const entry=(item,{host=false,glyph,extra}={})=>{
+      const target=webTarget(item.url), clickable=!!target&&!!window.bridge.wxOpenLink;
+      const row=make(clickable?'button':'div',null,'wx-rich-entry');
+      if(clickable){
+        row.type='button';row.title=target.hostname;
+        row.onclick=async()=>{
+          if(!isCurrent())return;
+          try{
+            const r=await window.bridge.wxOpenLink({connectionId,url:target.href});
+            if(!r?.ok&&isCurrent())notifyApp(r?.error||'无法打开链接。','error');
+          }catch{if(isCurrent())notifyApp('无法打开链接。','error');}
+        };
+      }
+      if(glyph)row.append(make('span',glyph,'wx-rich-glyph'));
+      const copy=make('span',null,'wx-rich-copy');
+      copy.append(make('strong',wechatEmojiText(item.title||'链接'),'wx-rich-title'));
+      if(item.description)copy.append(make('small',wechatEmojiText(item.description),'wx-rich-description'));
+      if(host&&target)copy.append(make('small',target.hostname,'wx-rich-host'));
+      if(extra)copy.append(extra);
+      row.append(copy);
+      const thumbnail=cover(item.cover);if(thumbnail)row.append(thumbnail);
+      return row;
+    };
+    const box=make('div',null,'wx-rich-message');box.dataset.kind=rich.kind;
+    if(rich.kind==='share'&&rich.articles?.length){
+      box.append(make('div',rich.publisher||rich.label,'wx-rich-kicker'));
+      const list=make('div',null,'wx-rich-list');
+      for(const article of rich.articles)list.append(entry(article,{host:rich.articles.length===1}));
+      box.append(list);
+    }else if(rich.kind==='contact'){
+      const name=rich.title||'微信名片';
+      let copyId;
+      if(rich.username){
+        copyId=make(window.bridge.copyText?'button':'span',rich.username,'wx-rich-contact-id');
+        if(window.bridge.copyText){
+          copyId.type='button';copyId.title='复制微信账号';
+          copyId.setAttribute('aria-label',`复制微信账号：${rich.username}`);
+          copyId.onclick=async()=>{
+            if(!isCurrent())return;
+            try{await window.bridge.copyText(rich.username);if(isCurrent())notifyApp('已复制微信账号。');}
+            catch{if(isCurrent())notifyApp('无法复制微信账号。','error');}
+          };
+        }
+      }
+      box.append(make('div','微信名片','wx-rich-kicker'),entry({title:name},{glyph:Array.from(name)[0],extra:copyId}));
+    }else if(rich.kind==='forwardBundle'){
+      box.append(make('div','合并转发','wx-rich-kicker'),entry(rich));
+      const preview=make('div',null,'wx-rich-forward');
+      const items=rich.items||[], line=item=>make('p',wechatEmojiText(item.sender?`${item.sender}：${item.text}`:item.text));
+      for(const item of items.slice(0,3))preview.append(line(item));
+      if(items.length>3){
+        const more=make('details');more.append(make('summary',`其余 ${items.length-3} 条记录`));
+        for(const item of items.slice(3))more.append(line(item));
+        preview.append(more);
+      }
+      if(items.length)box.append(preview);
+    }else if(['location','miniProgram','notice','call'].includes(rich.kind)){
+      box.append(make('div',rich.publisher||rich.label,'wx-rich-kicker'));
+      const item=rich.kind==='call'&&rich.seconds?{...rich,description:`${Math.floor(rich.seconds/60)}:${String(rich.seconds%60).padStart(2,'0')}`}:rich;
+      const glyph=rich.kind==='location'?'位置':rich.label==='微信红包'?'红包':rich.label==='微信转账'?'转账':undefined;
+      box.append(entry(item,{glyph}));
+    }else return false;
+    body.replaceChildren(box);
+    return true;
+  }
   function rememberThread(connection, chatId) {
+    if(historyWindow)return;
     const key = `${connection}:${chatId}`;
     threadCache.delete(key);
     if (!seen.size) return;
@@ -643,6 +780,33 @@ function bindWechat() {
       if (cursor) stack.insertBefore(node, cursor); else stack.append(node);
     }
   }
+  function showMessageWindow(chat,result){
+    if(typeof closeSummaryPane==='function')closeSummaryPane();
+    const connection=status?.connectionId, previous=selected?.id;
+    if(previous&&previous!==chat.id)rememberThread(connection,previous);
+    const run=++messageRun;
+    historyWindow=true;loadingThread=false;liveQueued=liveCanRetry=false;
+    clearTimeout(liveTimer);liveTimer=null;retryOffset=null;viewedUnread=null;
+    edge.pause();clearMedia();selected=chat;seen=new Map();
+    nextMessage=result.nextAnchor||null;
+    stack.replaceChildren(...reconcileRecalls(result.messages).map(m=>messageBubble(chat,m)));
+    wx.classList.add('is-reading');reconcileActiveChat(previous,chat.id);
+    $('wxMessageSearch').value='';
+    $('wxThreadTitle').textContent=chat.name||chat.id;
+    $('wxThreadSubtitle').textContent=chat.isGroup?'微信 · 群聊':'微信 · 本机记录';
+    $('wxThreadTools').hidden=false;
+    $('wxMoreMessages').hidden=nextMessage==null;$('wxMoreMessages').disabled=false;
+    $('wxRetryThread').hidden=true;$('wxExport').disabled=!seen.size;
+    setAvatar($('wxThreadAvatar'),chat.name||chat.id,wxRows.get(chat.id)?.avatarUrls||chat.avatarUrl,chat.isGroup,chat.id);
+    applyMessageFilter();
+    const target=[...stack.children].find(node=>node.dataset.messageId===result.targetId);
+    if(target){
+      target.classList.add('wx-search-jump-target');target.tabIndex=-1;
+      target.scrollIntoView?.({block:'center',behavior:'instant'});target.focus({preventScroll:true});
+    }else $('wxMessageNote').textContent='已打开原会话位置；该消息可能已撤回。';
+    updateLatestJump();
+    void hydrateThreadAvatars(chat,[...seen.values()].filter(m=>!m.avatarUrl),connection,run);
+  }
   async function thread(c, offset = 0, reveal = true) {
     const connection = status?.connectionId;
     if (!status?.connected || !connection) return;
@@ -664,9 +828,11 @@ function bindWechat() {
     try {
       const previousChatId=selected?.id;
       if (!offset && selected && selected.id !== c.id) rememberThread(connection, selected.id);
+      const reopenLatest=!offset&&historyWindow;
+      if(!offset)historyWindow=false;
       const cacheKey = `${connection}:${c.id}`;
-      const sameThread = !offset && selected?.id === c.id && seen.size > 0;
-      let cached = !offset ? (sameThread ? { nextMessage } : threadCache.get(cacheKey)) : null;
+      const sameThread = !offset && !reopenLatest && selected?.id === c.id && seen.size > 0;
+      let cached = !offset&&!reopenLatest ? (sameThread ? { nextMessage } : threadCache.get(cacheKey)) : null;
       if(cached?.messages?.length>60){
         const messages=cached.messages.slice(-60), oldest=messages[0]?.timestamp;
         if(oldest)cached={messages,nextMessage:{before:oldest,skip:messages.filter(row=>row.timestamp===oldest).length}};
@@ -779,7 +945,7 @@ function bindWechat() {
     sender.textContent = m.senderName || (m.fromMe ? '我' : c.isGroup ? '未知成员' : c.name);
     if (m.type==='audio' && window.bridge.wxVoice) renderWechatVoice(body,c,m);
     else if (m.type==='document' && window.bridge.wxDocument) renderWechatDocument(body,c,m);
-    else fillWechatBody(body, m);
+    else if (!m.rich || !renderWechatRich(body,c,m)) fillWechatBody(body, m);
     header.append(sender);
     if (timeIso) {
       const time = document.createElement('time');
@@ -923,12 +1089,12 @@ function bindWechat() {
     return chats({refresh:true,quiet:true,light:true});
   }
   function armLive() {
-    if(!visible()||!status?.connected||!liveQueued||liveTimer||liveRunning||loadingThread)return;
+    if(!visible()||!status?.connected||historyWindow||!liveQueued||liveTimer||liveRunning||loadingThread)return;
     liveTimer=setTimeout(()=>{liveTimer=null;void refreshLive();},liveDelay);
   }
   function scheduleLive(event) {
     if (!visible() || !status?.connected) return;
-    if(event?.transport==='native'&&event.chatId&&selected?.id!==event.chatId){
+    if(historyWindow||(event?.transport==='native'&&event.chatId&&selected?.id!==event.chatId)){
       if(!liveListTimer)liveListTimer=setTimeout(()=>{liveListTimer=null;void refreshLiveList();},350);
       return;
     }
@@ -938,7 +1104,7 @@ function bindWechat() {
     armLive();
   }
   async function refreshLive() {
-    if (!visible() || !status?.connected || loadingThread || liveRunning) return;
+    if (!visible() || !status?.connected || historyWindow || loadingThread || liveRunning) return;
     liveRunning=true;liveQueued=false;
     const retry=liveCanRetry, revision=++liveRevision;liveCanRetry=false;
     const c=selected, connection=status.connectionId, run=messageRun;
@@ -1063,7 +1229,9 @@ function bindWechat() {
     if(error){const note=document.createElement('span');note.className='wx-video-note';note.textContent=error;panel.append(note);}
     if(state==='pending'||retry){
       const button=document.createElement('button');button.type='button';button.className='quiet';
-      button.textContent=retry?'重试':'加载视频';button.onclick=()=>enqueue(item,true);panel.append(button);
+      button.textContent=retry?'重新查找':'加载视频';
+      button.onclick=()=>{item.refreshVideo=retry;enqueue(item,true);};
+      panel.append(button);
     }
     frame.replaceChildren(panel);
     return panel;
@@ -1098,32 +1266,64 @@ function bindWechat() {
         }else paintVideoFrame(item,'loading');
         try {
           const input = { id:item.message.id, chatId:item.chat.id, connectionId:item.connectionId };
-          const result = item.message.type === 'sticker' ? await window.bridge.wxSticker(input, true) : image ? await window.bridge.wxImage(input, true) : await window.bridge.wxVideo(input, true);
+          const refreshVideo=item.refreshVideo===true;
+          item.refreshVideo=false;
+          const result = item.message.type === 'sticker' ? await window.bridge.wxSticker(input, true) : image ? await window.bridge.wxImage(input, true)
+            : await window.bridge.wxVideo({...input, timestamp:item.message.timestamp, refresh:refreshVideo}, true);
           const photo=image&&result?.ok&&/^data:image\/(jpeg|png|gif|webp);base64,/.test(result.url);
           if(photo&&item.connectionId===status?.connectionId&&item.revision===mediaRevision)mediaCache.set(item.cacheKey,{url:result.url,quality:result.quality});
           if (!validMedia(item)||(image&&item.revision!==mediaRevision)) continue;
           if (!result?.ok) {
             item.state = 'failed';
             const keyIssue = item.message.type === 'image' && ['image_key_required','image_key_invalid'].includes(result?.code);
-            const action = keyIssue ? 'settings' : ['image_missing','video_missing','sticker_missing','image_format','image_wxgf','image_reference_missing','video_reference_missing'].includes(result?.code) ? 'none' : 'retry';
+            const action = keyIssue ? 'settings' : ['image_missing','sticker_missing','image_format','image_wxgf','image_reference_missing','video_reference_missing'].includes(result?.code) ? 'none' : 'retry';
             showMediaFallback(item,result?.error || '媒体不可用。', action);
             continue;
           }
           if (photo) {
             renderThumbnail(item,result.url,result.quality);
-          } else if (!image && /^chatshub-media:\/\/local\/[a-f0-9]{48}$/.test(result.url)) {
-            const frame=item.videoFrame,panel=frame.firstElementChild;
-            const video = document.createElement('video'); video.controls = true; video.preload = 'metadata'; video.playsInline = true;
-            video.onloadedmetadata=()=>{
-              if(!validMedia(item)||video.parentElement!==frame)return;
-              panel.remove();frame.dataset.state='ready';frame.setAttribute('aria-busy','false');item.state='ready';
-            };
-            video.onerror = () => { if (validMedia(item)) { item.state = 'failed'; showMediaFallback(item,'视频文件无法播放或编码不受支持。', 'none'); } };
-            frame.append(video);video.src = result.url;
+          } else if (!image && playVideoCandidates(item,result)) {
+            // The player can try another copy without changing the message layout.
           } else { item.state = 'failed'; showMediaFallback(item,'媒体格式不可用。'); }
         } catch { if (validMedia(item)) { item.state = 'failed'; showMediaFallback(item,'媒体读取失败，请重试。'); } }
       }
     } finally { pumping = false; }
+  }
+  function playVideoCandidates(item,result) {
+    const local=/^chatshub-media:\/\/local\/[a-f0-9]{48}$/;
+    const candidates=[result,...(Array.isArray(result.alternates)?result.alternates.slice(0,2):[])].filter(
+      (candidate,index,all)=>local.test(candidate?.url||'')&&all.findIndex(row=>row?.url===candidate.url)===index);
+    if(!candidates.length)return false;
+    const frame=item.videoFrame;
+    let decodeFailed=false, networkFailed=false;
+    function play(index){
+      if(!validMedia(item))return;
+      const {url,poster}=candidates[index];
+      const panel=paintVideoFrame(item,'loading');
+      item.state='loading';
+      const video=document.createElement('video');
+      video.controls=true;video.preload='metadata';video.playsInline=true;
+      if(local.test(poster||''))video.poster=poster;
+      video.onloadedmetadata=()=>{
+        if(!validMedia(item)||video.parentElement!==frame)return;
+        panel.remove();frame.dataset.state='ready';frame.setAttribute('aria-busy','false');item.state='ready';
+      };
+      video.onerror=()=>{
+        if(!validMedia(item)||video.parentElement!==frame)return;
+        decodeFailed||=video.error?.code===3;
+        networkFailed||=video.error?.code===2;
+        video.onerror=video.onloadedmetadata=null;
+        video.remove();video.removeAttribute('src');video.load?.();
+        if(index+1<candidates.length){play(index+1);return;}
+        item.state='failed';
+        showMediaFallback(item,decodeFailed?'已找到视频，但应用内播放器解码失败。可在微信里播放原视频。'
+          :networkFailed?'本地视频读取中断。请重新查找后再试。'
+          :'已找到视频，但应用内播放器无法打开。缓存可能不完整，或播放器不支持其格式。','retry');
+      };
+      frame.append(video);video.src=url;
+    }
+    play(0);
+    return true;
   }
   function renderThumbnail(item,url,quality) {
     item.state = 'ready'; item.url = url; item.imageQuality = quality;
@@ -1447,6 +1647,7 @@ function bindWechat() {
   $('wxMoreMessages').onclick = () => loadEarlier();
   $('wxLatestMessages').onclick = () => { if (selected && status?.connectionId) {
       stream.focus({ preventScroll: true });
+      if(historyWindow){void thread(selected);return;}
       if ($('wxMessageSearch').value.trim()) stream.scrollTop = stream.scrollHeight;
       else edge.follow();
       updateLatestJump();

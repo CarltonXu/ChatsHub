@@ -44,6 +44,15 @@ async function main() {
     await fs.writeFile(image,encrypted);
     assert.equal(await loadWechatImage(root,loc,()=>null,keys),want);
     await fs.unlink(image);
+    const opaque=Buffer.concat([Buffer.from('wxgf'),Buffer.alloc(24,5)]);
+    const raw=path.join(dir,digest+'_h.dat');
+    await fs.writeFile(raw,opaque);
+    const archive=await loadWechatImage(root,loc,()=>null,keys,{original:true,preserveWxgf:true});
+    assert.deepEqual(archive,{bytes:opaque,ext:'wxgf',downloadOnly:true});
+    await assert.rejects(loadWechatImage(root,loc,()=>null,keys,{original:true}),{code:'image_format'});
+    await fs.writeFile(image,png);
+    assert.equal(await loadWechatImage(root,loc,()=>null,keys,{original:true,preserveWxgf:true}),want);
+    await fs.unlink(raw);await fs.unlink(image);
     const bubble = path.join(root,'cache','2024-10','Message',createHash('md5').update(chatId).digest('hex'),'Bubble');
     await fs.mkdir(bubble, { recursive: true });
     const localId = 'b'.repeat(32);

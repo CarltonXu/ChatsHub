@@ -3,13 +3,7 @@
  *
  * 保留 Web 模式 HTTP 接口，同时支持 Desktop 只读来源：
  *   GET  /health                    公开，不用 Token
- *   GET  /api/v1/current_time      服务器时间
- *   GET  /api/v1/status            客户端状态（ready / qr / disconnected …）
- *   GET  /api/v1/qr                兼容保留，提示在官方浏览器扫码，不返回图片
- *   GET  /api/v1/chats?limit=50    最近聊天列表
- *   GET  /api/v1/chat_messages?chatId=<id>&limit=50
- *   GET  /api/v1/contacts?limit=100&q=<关键词>
- *   GET  /api/v1/search?q=<关键词>&limit=20
+ *   /api/v2/*                  统一只读 API（须验证 Token 和数据源共享）
  *
  * API 默认监听 127.0.0.1:6132；配置具体网卡时保留本机回环入口。
  *
@@ -33,7 +27,7 @@ const { Client, LocalAuth } = require('whatsapp-web.js');
 const { createDesktopSource } = require('./desktop-source');
 const { openWebCache } = require('./web-cache');
 const { embeddedSender, resolveWhatsAppSender } = require('./sender-identity');
-const { loadReaderSkill, renderReaderSkill, apiConnectionInfo, DEFAULT_API_PORT } = require('../api/reader-skill');
+const { loadReaderSkill, renderReaderSkill, apiConnectionInfo, isLoopbackListener, DEFAULT_API_PORT } = require('../api/reader-skill');
 
 const VERSION = require('../../package.json').version;
 const APP_ROOT = path.join(__dirname, '../..');
@@ -41,7 +35,7 @@ const { classifyWebRoute,installWebLoginGate } = require('./web-login-gate');
 const { probeWebPage,safePageProbe,webPhase,phaseLabel,diagnosticsLine } = require('./web-connection-diagnostics');
 const { modes, findBrowsers, browserCandidates, startupFailure, browserReadError } = require('./browser-options');
 
-const { createAuditMiddleware, auditAuthorized, auditResult } = require('../api/api-audit');
+const { createAuditMiddleware } = require('../api/api-audit');
 const { createSourceRegistry, mountSourceRoutes } = require('../api/source-registry');
 
 async function startService(opts) {
@@ -62,8 +56,9 @@ async function startService(opts) {
   const { baseUrl, listenAddress } = apiConnectionInfo(listenHost, port);
   const app = express();
   const registry = opts.sourceRegistry || createSourceRegistry();
-  if (opts.audit) app.use(createAuditMiddleware(opts.audit, registry, sourceMode));
-  mountSourceRoutes(app, { token, registry, reader, version: VERSION, baseUrl, jsonParser: express.json({limit:'16kb'}) });
+  if (opts.audit) app.use(createAuditMiddleware(opts.audit, registry, { capture:opts.auditCapture, secret:()=>token }));
+  mountSourceRoutes(app, { token, registry, reader, version: VERSION, baseUrl,
+    loopbackOnly: isLoopbackListener(listenHost), jsonParser: express.json({limit:'16kb'}) });
 
   // ---- WhatsApp client state -----------------------------------------------
   let client = null;
@@ -543,18 +538,6 @@ async function startService(opts) {
     return c;
   }
 
-  // ---- Auth middleware for /api/v1/* ----------------------------------------
-  function requireToken(req, res, next) {
-    if (!token) {
-      if (desktop) return res.status(401).json({ ok: false, error: 'unauthorized' });
-      log('[api] API Token 未设置；/api/v1 处于无鉴权状态！');
-      return next();
-    }
-    const auth = req.headers.authorization || '';
-    if (auth === `Bearer ${token}`) { auditAuthorized(res); return next(); }
-    return res.status(401).json({ ok: false, error: 'unauthorized' });
-  }
-
   // ---- Helpers ----------------------------------------------------------------
   async function chatSummary(chat, contactCache = new Map(), source = client, enrichAvatar = true) {
     const lm = chat.lastMessage || null;
@@ -622,14 +605,6 @@ async function startService(opts) {
     };
   }
 
-  function needReady(res) {
-    if (stopping || clientState !== 'ready' || (!client && !desktop)) {
-      res.status(503).json(auditResult(res,{ ok: false, error: 'whatsapp_not_ready', state: clientState }));
-      return false;
-    }
-    return true;
-  }
-
   // ---- Public endpoints -------------------------------------------------------
   app.get('/health', (_req, res) => {
     res.set('Cache-Control', 'no-store').json({
@@ -648,35 +623,7 @@ async function startService(opts) {
       progress: { startedAt: progressStartedAt, message: progressMessage },
     });
   });
-
-  // ---- API v1 (token required) -------------------------------------------------
-  app.use('/api/v1', requireToken);
-
-  if (reader) app.get(`/api/v1/skill/${reader.manifest.name}`, (_req, res) => {
-    if (!token) return res.status(401).json({ ok: false, error: 'unauthorized' });
-    res.set('Cache-Control', 'no-store').json({ ...reader.manifest, baseUrl, markdown: reader.markdown });
-  });
-
-  app.get('/api/v1/current_time', (req, res) => {
-    const now = new Date();
-    res.json({
-      current_time: now.toISOString(),
-      local: now.toString(),
-      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-      unix: Math.floor(now.getTime() / 1000),
-    });
-  });
-
-  app.get('/api/v1/status', (req, res) => {
-    res.json({ ok: true, ...getInfo(), browser: { mode: browserInfo.mode }, ready: !stopping && clientState === 'ready' });
-  });
-
-  app.get('/api/v1/qr', (_req, res) => {
-    if (desktop) return res.status(409).json({ok:false,error:'qr_not_applicable',source:sourceMode});
-    if (clientState === 'ready') return res.status(409).json({ok:false,error:'already_authenticated',state:clientState});
-    res.set('Cache-Control','no-store');
-    return res.status(410).json({ok:false,error:'login_in_browser',state:clientState});
-  });
+  app.use((_req,res)=>res.status(404).json({ok:false,error:'not_found'}));
 
   // 同一个读取管线供桌面和 HTTP 使用。只给本次请求报告阶段。
   async function readChats(limit, report = () => {}, options = {}) {
@@ -761,12 +708,6 @@ async function startService(opts) {
     }
   }
 
-  app.get('/api/v1/chats', async (req, res) => {
-    const limit = Math.min(Math.max(parseInt(req.query.limit || '50', 10) || 50, 1), 200);
-    const result = await readChats(limit);
-    res.status(result.ok ? 200 : result.error === 'whatsapp_not_ready' ? 503 : 500).json(auditResult(res,result));
-  });
-
   async function readMessages(chatId, requestedLimit, { apiPage = false, historyOffset = null, exportRead = false, recentOnly = false } = {}) {
     if (stopping || clientState !== 'ready') return { ok: false, error: 'whatsapp_not_ready' };
     const rawLimit = String(requestedLimit || '200').toLowerCase();
@@ -801,89 +742,6 @@ async function startService(opts) {
     return { ok: true, chat: (apiPage || recentOnly) ? {id:chatId,name:chat.name,isGroup:!!chat.isGroup} : await chatSummary(chat, contactCache, source), count: items.length,
       requestedLimit: rawLimit === 'all' ? 'all' : limit, historyLimited, complete: historyComplete ?? (rawLimit === 'all' || items.length < limit), messages: items };
   }
-
-  app.get('/api/v1/chat_messages', async (req, res) => {
-    if (!needReady(res)) return;
-    try {
-      const chatId = req.query.chatId;
-      if (typeof chatId !== 'string' || !chatId) return res.status(400).json({ ok: false, error: 'missing chatId' });
-      const data = await readMessages(chatId, req.query.limit);
-      return res.status(data.ok ? 200 : data.error === 'whatsapp_not_ready' ? 503 : 404).json(auditResult(res,data));
-    } catch (e) {
-      res.status(500).json({ ok: false, error: browserReadError(e) });
-    }
-  });
-
-  app.get('/api/v1/contacts', async (req, res) => {
-    if (!needReady(res)) return;
-    try {
-      const limit = Math.min(Math.max(parseInt(req.query.limit || '100', 10) || 100, 1), 500);
-      const q = (req.query.q || '').toLowerCase();
-      if (desktop) {
-        const data = await desktop.getContacts(q, limit);
-        publish();
-        return res.json(auditResult(res,data));
-      }
-      let contacts = await client.getContacts();
-      if (q) {
-        contacts = contacts.filter(
-          (c) => (c.name || '').toLowerCase().includes(q) || (c.number || '').includes(q)
-        );
-      }
-      const out = contacts.slice(0, limit).map((c) => ({
-        id: c.id ? c.id._serialized : null,
-        name: c.name || null,
-        number: c.number || null,
-        isGroup: !!c.isGroup,
-        isMyContact: !!c.isMyContact,
-      }));
-      res.json(auditResult(res,{ ok: true, count: out.length, total: contacts.length, contacts: out }));
-    } catch (e) {
-      res.status(500).json({ ok: false, error: e.message });
-    }
-  });
-
-  app.get('/api/v1/search', async (req, res) => {
-    if (!needReady(res)) return;
-    try {
-      const q = (req.query.q || '').trim();
-      if (!q) return res.status(400).json({ ok: false, error: 'missing q' });
-      const limit = Math.min(Math.max(parseInt(req.query.limit || '20', 10) || 20, 1), 100);
-      const chatsLimit = Math.min(Math.max(parseInt(req.query.chats || '20', 10) || 20, 1), 50);
-      if (desktop) {
-        const data = await desktop.search(q, limit, chatsLimit);
-        publish();
-        return res.json(auditResult(res,data));
-      }
-      const needle = q.toLowerCase();
-      const chats = await client.getChats();
-      chats.sort((a, b) => {
-        const ta = a.lastMessage ? a.lastMessage.timestamp : 0;
-        const tb = b.lastMessage ? b.lastMessage.timestamp : 0;
-        return tb - ta;
-      });
-      const hits = [];
-      const contactCache = new Map();
-      for (const chat of chats.slice(0, chatsLimit)) {
-        if (hits.length >= limit) break;
-        let messages = [];
-        try {
-          messages = await chat.fetchMessages({ limit: 50 });
-        } catch (e) {
-          continue;
-        }
-        for (const m of messages) {
-          if ((m.body || '').toLowerCase().includes(needle)) {
-            hits.push({ chat: await chatSummary(chat, contactCache), message: await messageSummary(m, contactCache) });
-            if (hits.length >= limit) break;
-          }
-        }
-      }
-      res.json(auditResult(res,{ ok: true, query: q, count: hits.length, hits }));
-    } catch (e) {
-      res.status(500).json({ ok: false, error: e.message });
-    }
-  });
 
   // ---- Start / stop -----------------------------------------------------------
   const listeners = [];
@@ -938,7 +796,7 @@ async function startService(opts) {
     progressStartedAt = new Date().toISOString();
     progressMessage = '正在启动本地 API 服务…';
     publish();
-    const specific = !['127.0.0.1', '0.0.0.0', '::1', '::'].includes(listenHost);
+    const specific = !isLoopbackListener(listenHost) && !['0.0.0.0', '::'].includes(listenHost);
     try {
       for (const host of specific ? [listenHost, '127.0.0.1'] : [listenHost]) {
         await new Promise((resolve, reject) => {

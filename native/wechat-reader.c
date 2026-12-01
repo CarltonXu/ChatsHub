@@ -86,11 +86,11 @@ static int append_cursor_rows(const char *json, int32_t skip, int32_t take, int3
   return 1;
 }
 
-static int read_messages_with_cursor(int64_t handle, const char *session, int32_t limit, int32_t offset, int32_t begin, int32_t end,
+static int read_messages_with_cursor(int64_t handle, const char *session, int32_t limit, int32_t offset, int32_t begin, int32_t end, int32_t ascending,
                                      open_message_cursor open_cursor, fetch_message_batch fetch_batch,
                                      close_message_cursor close_cursor, release_string release, char **out) {
   int64_t cursor = 0;
-  if (open_cursor(handle, session, limit > 0 ? limit : 100, 0, begin, end, &cursor) != 0 || cursor <= 0) return 0;
+  if (open_cursor(handle, session, limit > 0 ? limit : 100, ascending, begin, end, &cursor) != 0 || cursor <= 0) return 0;
   char *result = NULL;
   size_t result_length = 0, result_capacity = 0;
   int32_t seen = 0, has_more = 0, ok = append_text(&result, &result_length, &result_capacity, "[", 1);
@@ -151,11 +151,11 @@ static int dispatch(void *lib, int64_t handle, sessions list, messages read,
       if (name) release(name);
       if (rc != 0) stop_monitor(lib);
     }
-  } else if (!strcmp(action, "archive-open")) {
+  } else if (!strcmp(action, "archive-open") || !strcmp(action, "search-open")) {
     int32_t begin = 0, end = 0;
     if (archive_cursor && !*archive_cursor && open_cursor && fetch_batch && close_cursor && limit >= 1 && limit <= 500 &&
         extra && sscanf(extra, "%d:%d", &begin, &end) == 2 && begin >= 0 && end >= 0 &&
-        open_cursor(handle, id, limit, 1, begin, end, archive_cursor) == 0 && *archive_cursor > 0) {
+        open_cursor(handle, id, limit, !strcmp(action,"archive-open"), begin, end, archive_cursor) == 0 && *archive_cursor > 0) {
       rc = 0; json = strdup("[]"); json_owned = 1;
     } else rc = -1;
   } else if (!strcmp(action, "archive-next")) {
@@ -210,11 +210,12 @@ static int dispatch(void *lib, int64_t handle, sessions list, messages read,
       rc = query(handle,"message",extra,sql,&json);
     }
   } else if (!strcmp(action, "sessions")) rc = list(handle, &json);
-  else if (!strcmp(action, "messages") || !strcmp(action, "messages-range")) {
-    int ranged = !strcmp(action, "messages-range");
+  else if (!strcmp(action, "messages") || !strcmp(action, "messages-range") || !strcmp(action,"messages-forward")) {
+    int forward = !strcmp(action,"messages-forward");
+    int ranged = strcmp(action, "messages") != 0;
     int32_t begin = 0, end = 0;
     if (ranged && (!extra || sscanf(extra, "%d:%d", &begin, &end) != 2 || begin < 0 || end < 0)) return 0;
-    if (open_cursor && fetch_batch && close_cursor && read_messages_with_cursor(handle, id, limit, offset, begin, end, open_cursor, fetch_batch, close_cursor, release, &json)) { rc = 0; json_owned = 1; }
+    if (open_cursor && fetch_batch && close_cursor && read_messages_with_cursor(handle, id, limit, offset, begin, end, forward, open_cursor, fetch_batch, close_cursor, release, &json)) { rc = 0; json_owned = 1; }
     else rc = !ranged && read ? read(handle, id, limit, offset, &json) : -1;
   }
   else if ((!strcmp(action,"voice") || !strcmp(action,"voice-shard")) && extra && *extra) {

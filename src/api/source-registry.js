@@ -68,12 +68,12 @@ function createSourceRegistry() {
 
 const publicMessage = (row) => ({ id: row.id, body: row.body, timestamp: row.timestamp, senderName: row.senderName, fromMe: !!row.fromMe, type: row.type, hasMedia: !!row.hasMedia, ...(row.label ? { label: row.label } : {}), ...(row.quote ? { quote: { sender: row.quote.sender, text: row.quote.text } } : {}), ...(row.mentions?.length ? { mentions: row.mentions.map(({name})=>({name})) } : {}) });
 
-function mountSourceRoutes(app, { token, registry, reader, version, baseUrl = reader?.baseUrl, jsonParser }) {
+function mountSourceRoutes(app, { token, registry, reader, version, baseUrl = reader?.baseUrl, jsonParser, loopbackOnly=true, access=loopbackOnly?'loopback_read_only':'network_read_only' }) {
   app.use('/api/v2', (req, res, next) => {
     res.set('Cache-Control', 'no-store');
-    // Legacy Web API may listen on all interfaces; never expose the aggregate API there.
-    if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress)) return res.status(403).json({ ok: false, error: 'loopback_required' });
-    if (!token || req.headers.authorization !== `Bearer ${token}`) return res.status(401).json({ ok: false, error: 'unauthorized' });
+    if (loopbackOnly && !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress)) return res.status(403).json({ ok: false, error: 'loopback_required' });
+    const expected=typeof token==='function'?token():token;
+    if (!expected || req.headers.authorization !== `Bearer ${expected}`) return res.status(401).json({ ok: false, error: 'unauthorized' });
     auditAuthorized(res);
     next();
   });
@@ -96,7 +96,7 @@ function mountSourceRoutes(app, { token, registry, reader, version, baseUrl = re
     return { ...reader.manifest, baseUrl: reader.baseUrl, markdown: reader.markdown };
   });
   get('/sources', () => ({ sources: registry.list() }));
-  get('/capabilities', () => ({ apiVersion:2, access:'loopback_read_only', endpoints:catalog, features:{ binaryAttachments:false, sending:false, automation:false } }));
+  get('/capabilities', () => ({ apiVersion:2, access, endpoints:catalog, features:{ binaryAttachments:false, sending:false, automation:false } }));
   if (typeof app.post === 'function') mountQueryRoutes(app,{registry,publicMessage});
   for (const [path,groups] of [['groups',true],['resolve',false]]) get(`/sources/:sourceId/${path}`,async(req)=>{
     const {sourceId}=req.params;

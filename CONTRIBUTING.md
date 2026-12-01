@@ -37,3 +37,7 @@ See the runtime notice before distributing a package.
 ChatsHub reads local chat data. Changes that handle message content, media,
 credentials, or local API access need a short note describing the data boundary
 and the relevant failure behavior.
+
+### Rebuilding the macOS app icon
+
+On macOS, run `python3 scripts/rebuild-app-icon.py` with Pillow installed to regenerate `build/ChatsHub.icns`. The script uses the full-size artwork from `build/icon.png`, custom small representations, and the macOS `iconutil` compiler. Pillow is only needed to regenerate the icon, not to build the app.

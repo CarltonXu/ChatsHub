@@ -10,6 +10,9 @@ const documentTypes=new Map(Object.entries({
   txt:'text/plain',md:'text/plain',csv:'text/csv',tsv:'text/tab-separated-values',rtf:'application/rtf',
   zip:'application/zip',rar:'application/vnd.rar','7z':'application/x-7z-compressed',gz:'application/gzip',tar:'application/x-tar',
   odt:'application/vnd.oasis.opendocument.text',ods:'application/vnd.oasis.opendocument.spreadsheet',odp:'application/vnd.oasis.opendocument.presentation',
+  epub:'application/epub+zip',json:'application/json',xml:'application/xml',log:'text/plain',
+  heic:'application/octet-stream',heif:'application/octet-stream',tif:'application/octet-stream',tiff:'application/octet-stream',
+  mov:'application/octet-stream',opus:'application/octet-stream',wxgf:'application/octet-stream',
   pages:'application/octet-stream',numbers:'application/octet-stream',key:'application/octet-stream',bin:'application/octet-stream',
 }));
 const archivedExtensions=[...new Set(['png','jpg','gif','webp','avif','mp4','ogg','mp3','wav','m4a',...documentTypes.keys()])].join('|');

@@ -12,3 +12,17 @@ software and assets retain their own terms:
 - The WeChat native runtime is sourced from TraceMemo; see
   [binary provenance](vendor/wechat-runtime/README.md). These binaries are not
   covered by the ChatsHub MIT license. Full macOS packages include them.
+
+- Reader diagram: Codex, Claude, Gemini, DeepSeek, Grok and OpenClaw SVGs
+  from [Lobe Icons](https://github.com/lobehub/lobe-icons/tree/5034719d101444e1e5931831bdc1a858c9111f8a)
+  ([MIT notice](renderer/reader-brands/LICENSE.lobe-icons)). Muse, WeChat and WhatsApp
+  raster icons are resized from the corresponding macOS app icons. All product
+  marks identify third-party clients or data sources and retain their owners’ rights.
+
+- WeChat video lookup behavior was reviewed against TraceMemo `8f47dca`
+  (`src/main/video-asset-service.ts` and `VideoBubble.tsx`). ChatsHub implements
+  the lookup in its own source and retains its account-scoped media handling.
+
+- WeChat rich-message presentation follows the data-to-view approach in TraceMemo
+  `8f47dca` (`message-parser.ts` and `RichMessageBubble.tsx`), implemented in
+  ChatsHub’s own message parser and renderer.

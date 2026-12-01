@@ -64,7 +64,10 @@ function planExport(input, provider) {
 const mediaReasons = new Set(['image_key_required','image_key_invalid','image_format','image_wxgf','image_not_loaded','image_missing','image_reference_missing','image_too_large','video_missing','video_reference_missing','media_too_large','media_format','media_unsupported','media_budget','document_missing','document_reference_missing','document_ambiguous','sticker_missing','sticker_http','sticker_reference_missing','sticker_url','voice_unsupported']);
 const reasonText = { voice_unsupported:'微信本机语音文件暂不支持导出', sticker_reference_missing:'缺少可用于查找表情的引用', sticker_url:'表情地址不可用', video_reference_missing:'缺少可用于查找视频的引用', image_reference_missing:'缺少可用于查找图片的引用', sticker_missing:'本机没有缓存该表情', sticker_http:'表情资源无法下载', image_key_required:'需要图片密钥', image_key_invalid:'图片密钥校验失败', image_missing:'本机未找到图片', document_missing:'本机未找到匹配文件', document_reference_missing:'缺少可核对的文件信息', document_ambiguous:'存在同名文件，无法确认应导出哪个', video_missing:'本机未找到视频', image_not_loaded:'图片引用已失效', media_unsupported:'该来源或类型暂不支持文件导出', media_budget:'达到本次附件处理上限', media_too_large:'附件超过大小限制', image_format:'图片格式未支持', media_format:'文件格式未支持', image_wxgf:'本机未能转换该图片格式' };
 const describeMediaReason = (reason) => reasonText[reason] || '附件当前不可读取';
-for(const [code,message] of Object.entries({document_mismatch:'本机同名文件与消息记录不一致',document_changed:'本机文件在归档时发生变化',document_verify_limit:'同名文件超过本次校验上限'})){
+mediaReasons.add('video_incomplete');
+reasonText.video_incomplete='本机视频缓存不完整或无法读取';
+for(const [code,message] of Object.entries({document_mismatch:'本机同名文件与消息记录不一致',document_changed:'本机文件在归档时发生变化',document_verify_limit:'同名文件超过本次校验上限',
+  media_reference_missing:'消息没有记录本机原件路径，现有缩略图不能代替原件',media_file_missing:'本机未找到可读取的附件原件'})){
   mediaReasons.add(code);reasonText[code]=message;
 }
 const md = (text) => String(text || '').replace(/[&<>]/g,(c)=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])).replace(/[\\`*_~#\[\]()!|+\-]/g,'\\$&');
@@ -132,21 +135,27 @@ async function writeAsset(root, id, asset, allowed, signal, folder = 'media') {
   try {
     let ext = asset.ext, mime = asset.mime;
     if (asset.file) {
-      const download=asset.downloadOnly===true&&documentTypes.has(ext);
+      let download=asset.downloadOnly===true&&documentTypes.has(ext);
+      const verifiedLocal=download||asset.preserveOriginal===true;
       if(asset.downloadOnly&&!download)throw fail('media_format');
-      if(download&&await fs.realpath(asset.file).catch(()=>null)!==asset.file)throw fail('document_changed');
+      if(verifiedLocal&&await fs.realpath(asset.file).catch(()=>null)!==asset.file)throw fail('document_changed');
       handle = await fs.open(asset.file,constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
       const stat = await handle.stat();
       const sourceStamp=async()=>sourceIdentity(await handle.stat({bigint:true}));
-      if(download){
+      if(verifiedLocal){
         if(!stat.isFile()||!asset.identity||await sourceStamp()!==asset.identity)throw fail('document_changed');
         if(asset.expectedSize&&stat.size!==asset.expectedSize)throw fail('document_mismatch');
-        mime=documentTypes.get(ext);
-      }else{
+      }
+      if(!download){
         const first = Buffer.alloc(12); await handle.read(first,0,12,0);
         if (!ext) { ext = ['png','jpg','gif','webp','avif'].find((e)=>signatures[e](first)); mime = ext ? `image/${ext === 'jpg' ? 'jpeg' : ext}` : null; }
-        if (!stat.isFile() || (asset.expectedSize && stat.size !== asset.expectedSize) || !Object.hasOwn(signatures, ext || '') || !signatures[ext](first)) throw fail('media_format');
+        if (!stat.isFile() || (asset.expectedSize && stat.size !== asset.expectedSize)) throw fail('media_format');
+        if (!Object.hasOwn(signatures,ext || '') || !signatures[ext](first)) {
+          if(!asset.preserveOriginal)throw fail('media_format');
+          download=true;ext='bin';
+        }
       }
+      if(download)mime=documentTypes.get(ext);
       if (stat.size > allowed || stat.size > ASSET_LIMIT) throw fail('media_too_large');
       file = path.join(media,`${id}.${ext}`);
       const output = await fs.open(file,'wx',0o600);
@@ -154,17 +163,21 @@ async function writeAsset(root, id, asset, allowed, signal, folder = 'media') {
       let bytes = 0;
       if(stat.size)await pipeline(handle.createReadStream({ start:0, end:stat.size-1,autoClose:false }), new Transform({ transform(chunk,_encoding,callback){ bytes += chunk.length; digest.update(chunk); sourceDigest?.update(chunk); callback(null,chunk); } }), output.createWriteStream(), { signal });
       else await output.close();
-      if(download&&(bytes!==stat.size||await sourceStamp()!==asset.identity))throw fail('document_changed');
+      if(verifiedLocal&&(bytes!==stat.size||await sourceStamp()!==asset.identity))throw fail('document_changed');
       if (bytes !== stat.size || (sourceDigest && sourceDigest.digest('hex') !== asset.expectedMd5)) throw fail(download?'document_mismatch':'media_format');
       return { status:'included', path:`${folder}/${id}.${ext}`, mime, bytes, sha256:digest.digest('hex') };
     }
     const data = asset.bytes;
-    if (!Buffer.isBuffer(data) || !Object.hasOwn(signatures,ext || '') || !signatures[ext](data)) throw fail('media_format');
+    if (!Buffer.isBuffer(data)) throw fail('media_format');
+    if (asset.downloadOnly) {
+      if (!documentTypes.has(ext)) throw fail('media_format');
+      mime=documentTypes.get(ext);
+    } else if (!Object.hasOwn(signatures,ext || '') || !signatures[ext](data)) throw fail('media_format');
     if (data.length > allowed || data.length > ASSET_LIMIT) throw fail('media_too_large');
     file = path.join(media,`${id}.${ext}`);
     await fs.writeFile(file,data,{ mode:0o600, flag:'wx' });
     return { status:'included', path:`${folder}/${id}.${ext}`, mime, bytes:data.length, sha256:createHash('sha256').update(data).digest('hex') };
-  } catch (e) { if (file) await fs.unlink(file).catch(()=>{}); if(asset.downloadOnly&&!file&&['ENOENT','ELOOP','ENOTDIR'].includes(e.code))throw fail('document_changed');throw e; }
+  } catch (e) { if (file) await fs.unlink(file).catch(()=>{}); if((asset.downloadOnly||asset.preserveOriginal)&&!file&&['ENOENT','ELOOP','ENOTDIR'].includes(e.code))throw fail('document_changed');throw e; }
   finally { await handle?.close().catch(()=>{}); }
 }
 function serializeDocument(format, info, records) {

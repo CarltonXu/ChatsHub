@@ -11,6 +11,14 @@ const taskIsActive = (type, row) => type==='backup'?['running','waiting'].includ
 const taskTime = row => new Date(row.updatedAt || row.finishedAt || row.startedAt || row.createdAt || 0).getTime() || 0;
 const taskTitle = row => row.title || row.chat?.name || '会话';
 const taskGroup = (type, row) => taskIsActive(type,row) ? 'active' : row.status === 'done' ? 'done' : ['failed','interrupted','partial'].includes(row.status) ? 'problem' : 'other';
+function taskListTime(time,now) {
+  if(!time)return '—';
+  const date=new Date(time), pad=value=>String(value).padStart(2,'0');
+  const year=date.getFullYear(), sameYear=year===now.getFullYear();
+  if(sameYear&&date.getMonth()===now.getMonth()&&date.getDate()===now.getDate())return `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  const monthDay=`${pad(date.getMonth()+1)}/${pad(date.getDate())}`;
+  return sameYear?monthDay:`${year}/${monthDay}`;
+}
 function archiveProgress(done,total){
   if(!Number.isFinite(total)||total<=0||!Number.isFinite(done)||done<0||done>total)return null;
   return {done,total,percent:Math.floor(done/total*100)};
@@ -262,6 +270,7 @@ function bindTaskCenter() {
     $('taskPage').textContent=`${result.index+1} / ${result.pages} 页 · ${count(result.total)} 条`;
     $('taskListNotice').textContent=view.error?'读取失败，可刷新重试。':type==='summary'?'只显示当前连接账号的摘要任务。':'';
     const y=list.scrollTop, focus=list.contains(document.activeElement)?document.activeElement.dataset.taskId:null;
+    const now=new Date();
     const elements=result.rows.map(r=>{
       const b=button(null,()=>{
         if(view.selected!==r.id)dropPreview();view.selected=r.id;center.classList.add('is-showing-detail');render();
@@ -269,9 +278,14 @@ function bindTaskCenter() {
       },'task-row');b.dataset.taskId=r.id;b.setAttribute('aria-pressed',String(r.id===view.selected));
       const top=node('span',null,'task-row-line'), sub=node('span',null,'task-row-line task-row-meta');
       const title=node('strong',taskTitle(r));title.title=taskTitle(r);top.append(title,chip(type,r));
-      const desc=taskIsActive(type,r)?`${stage(type,r)}${type==='export'&&pct(r)!=null&&!r.indeterminate?` ${pct(r)}%`:''}`:r.status==='done'&&type==='export'?`${r.format?.toUpperCase()||'档案'}${r.zip?' + ZIP':''}`:state(type,r);
-      const stamp=node('time',taskTime(r)?new Date(taskTime(r)).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',hour12:false}):'—');if(taskTime(r))stamp.title=fmtTime(taskTime(r));
-      sub.append(node('span',`${source(r)} · ${desc}`),stamp);b.append(top,sub);return b;
+      let desc='';
+      if(taskIsActive(type,r)){
+        const phase=stage(type,r), percent=type==='export'&&!r.indeterminate?pct(r):null;
+        desc=[phase===state(type,r)?'':phase,percent!=null?`${percent}%`:''].filter(Boolean).join(' ');
+      }else if(r.status==='done'&&type==='export')desc=[r.format?.toUpperCase(),r.zip?'ZIP':''].filter(Boolean).join(' + ');
+      const updated=taskTime(r), stamp=node('time',taskListTime(updated,now));
+      if(updated){stamp.dateTime=new Date(updated).toISOString();stamp.title=fmtTime(updated);}
+      sub.append(node('span',[source(r),desc].filter(Boolean).join(' · ')),stamp);b.append(top,sub);return b;
     });
     list.replaceChildren(...(elements.length?elements:[node('p',!view.loaded&&!view.error?'正在读取任务…':view.error&&!view.loaded?'暂时无法读取任务。':view.filter!=='all'||view.query?'没有符合条件的任务。':'还没有任务记录。','empty-note hint')]));
     list.scrollTop=y;if(focus)elements.find(b=>b.dataset.taskId===focus)?.focus({preventScroll:true});

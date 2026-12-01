@@ -68,6 +68,18 @@ test('WCDB worker reuses an account, frames pages and metadata, and reopens afte
       assert.equal(usage.cursorBatches,3);
       assert.ok(usage.readerPeakRssBytes > 0);
     } finally { await scan.close(); await source.stop(); }
+    const searchSource=await createWechatSource({directory,resources:await fs.realpath(resources),direct:true,key:'a'.repeat(64)});
+    const controller=new AbortController();
+    const results=searchSource.workspaceSearch('fixture row',{signal:controller.signal});
+    try{
+      const firstPage=(await results.next()).value;
+      assert.equal(firstPage.hits.length,40);
+      assert.equal(firstPage.hasMore,true);
+      assert.ok((await searchSource.messages('fixture@chatroom',2,0,{interactive:true})).ok,'a paused search cursor does not occupy the thread reader');
+      let total=firstPage.hits.length, last=firstPage;
+      while(last.hasMore){last=(await results.next()).value;total+=last.hits.length;}
+      assert.equal(total,130);assert.equal(last.coverage.finishedConversations,1);
+    }finally{controller.abort();await results.return();await searchSource.stop();}
   } finally {
     await reader.stop();
     await fs.rm(resources,{recursive:true,force:true});
