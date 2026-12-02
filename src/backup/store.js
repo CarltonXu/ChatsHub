@@ -78,6 +78,15 @@ async function openStore(root,id,{create=false,signal}={}) {
   if(version?.user_version!==1||identity?.value!==id)throw new Error('归档版本或档案身份不匹配。');
   return {root,id,file,q,write};
 }
+async function openReadOnlyArchive(root,id){
+  await marker(root,id);await safeDirectory(path.join(root,'data'));
+  const file=path.join(root,'data','archive.sqlite');const info=await regular(file);
+  for(const suffix of ['-journal','-wal','-shm'])await regular(file+suffix,true);
+  const q=command=>sqlRun(file,command,{read:true});
+  const [row]=await q("SELECT value FROM meta WHERE key='archive';");
+  if(row?.value!==id)throw new Error('归档身份不匹配。');
+  return {q,root,file,generation:`${info.dev}:${info.ino}`};
+}
 async function snapshots(root) {
   const directory=path.join(root,'snapshots');await safeDirectory(directory);
   return (await fs.readdir(directory)).filter(s=>/^\d{13}\.sqlite$/.test(s)).sort().reverse();
@@ -135,4 +144,4 @@ async function openRecoverableStore(root,id,{signal,mayRebuild=()=>false}={}) {
   }
   return {store:await openStore(root,id,{create:true,signal}),recovery:{kind:'rebuild'}};
 }
-module.exports={atomic,assetPattern,fileHash,hash,marker,openStore,openRecoverableStore,regular,restore,safeDirectory,snapshot,sql,verifySnapshot};
+module.exports={atomic,assetPattern,fileHash,hash,marker,openStore,openReadOnlyArchive,openRecoverableStore,regular,restore,safeDirectory,snapshot,sql,verifySnapshot};

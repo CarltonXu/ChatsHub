@@ -31,6 +31,7 @@
     </nav>
     <div class="sidebar-spacer"></div>
     <button class="nav-item update-nav" type="button" id="appUpdateNav" title="有新版本可用" aria-label="有新版本可用" aria-haspopup="dialog" hidden><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3m-4 4 4-4 4 4M5 15v5h14v-5"/></svg><span aria-hidden="true"></span></button>
+    <button class="nav-item" id="btnUnifiedSearch" type="button" title="统一搜索" aria-label="统一搜索"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="10.8" cy="10.8" r="6.4"/><path d="m16 16 4 4"/></svg></button>
     <div class="account-card" id="accountCard">
       <div class="account-avatar" aria-hidden="true">
         <div class="avatar" id="acctAvatar">未</div>
@@ -1195,6 +1196,24 @@
   <footer class="update-dialog-footer"><button class="quiet" id="appUpdateGithub" type="button">在 GitHub 查看</button><div><button class="quiet" id="appUpdateLater" type="button">稍后</button><button class="primary" id="appUpdateDownload" type="button">下载更新</button></div></footer>
 </dialog>
 <script src="release-updates.js"></script>
+<dialog id="unifiedSearchDialog" class="workspace-dialog unified-search" aria-labelledby="unifiedSearchTitle">
+  <header class="dialog-header"><div><h2 id="unifiedSearchTitle">统一搜索</h2><p>在微信、WhatsApp 和自动归档中查找本机记录。</p></div><button type="button" class="dialog-close" id="unifiedSearchClose" aria-label="关闭">×</button></header>
+  <div class="unified-search-setup" id="unifiedSearchSetup" hidden>
+    <h3>启用本机搜索索引</h3><p>索引包含消息正文、发言人和附件名，只保存在这台 Mac、不会上传，也不复制附件。首次建立需要时间，可继续浏览会话。</p>
+    <button type="button" class="primary" id="unifiedSearchEnable">启用并建立索引</button>
+  </div>
+  <form class="unified-search-form" id="unifiedSearchForm" hidden>
+    <label class="unified-keyword">关键词<input type="search" id="unifiedQuery" maxlength="200" placeholder="搜索消息、会话或附件名"></label>
+    <label>来源<select id="unifiedSource"><option value="all">全部来源</option><option value="wechat">微信</option><option value="whatsapp">WhatsApp</option><option value="archive">归档</option></select></label>
+    <label>类型<select id="unifiedKind"><option value="all">全部类型</option><option value="messages">消息</option><option value="conversation">会话</option><option value="attachment">附件</option></select></label>
+    <button class="primary" type="submit">搜索</button>
+  </form>
+  <ul class="unified-coverage" id="unifiedCoverage" aria-label="索引覆盖范围"></ul>
+  <p class="unified-note hint" id="unifiedNote" role="status"></p>
+  <ol class="unified-results" id="unifiedResults" aria-label="搜索结果"></ol>
+  <footer class="dialog-actions"><div class="unified-footer-tools"><button type="button" class="quiet" id="unifiedSearchClear" hidden>关闭并清除索引</button><button type="button" class="quiet" id="unifiedSearchDirect" hidden>不使用索引，直接搜索当前来源</button></div><div><button type="button" id="unifiedPrev" hidden>上一页</button><button type="button" id="unifiedNext" hidden>下一页</button></div></footer>
+</dialog>
+<script src="unified-search.js"></script>
 <script src="renderer.js"></script>
 
 </body>

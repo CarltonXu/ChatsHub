@@ -2,7 +2,7 @@
 name: chatshub-reader
 description: 通过本机 ChatsHub 的只读 V2 API 查询已授权的聊天来源（例如 WhatsApp、微信），查找会话、检索消息、导出会话记录或依据已有记录做总结。用于聊天查找和核对；不发送消息、不下载文件附件、不管理账号。
 metadata:
-  version: "2.5.0"
+  version: "2.6.0"
 ---
 
 # ChatsHub Reader
@@ -29,6 +29,7 @@ metadata:
 2. **确定范围与会话**：解释「今天」「昨天」「本周」时，先用 `GET /api/v2/time` 取时区。看最近活跃用 `GET /api/v2/conversations/recent`（默认 50 个，不传关键词；跨来源合并后排序）。按名称、备注或标识查会话用 `GET /api/v2/contacts?q=…`，只查群用 `GET /api/v2/groups?q=…`；各接口可选 `sourceId`，列表使用 `nextOffset`。要确认唯一会话用 `GET /api/v2/conversations/resolve?q=…`：`409 conversation_ambiguous` 时给出候选让用户确认；`503 conversation_lookup_incomplete` 时检查来源或限定已确认的 `sourceId`，不要猜。后续读取使用返回的 `sourceId` 和 `conversationId`（列表记录字段为 `id`）。会话目录只覆盖本机可见会话，不是完整通讯录，也不查消息正文。
 3. **按能力读取**：`POST /api/v2/query/messages` 可按时间、关键词、方向和消息类型读取。`timeRange.from` 含、`until` 不含，均为 Unix 秒。`nativeTimeRange=true` 说明范围在底层库生效；继续读取原响应的 `nextOffset`。空页且有下一页不能判断无结果。`identity=account` 时，来源 ID 在同一安装、账号和模式下可跨重连复用，但仍要确认 `ready`；`identity=connection` 则要重新发现。换账号不能混用。会话 ID 要与来源 ID 成对保存。微信 `identity.nativeId` 是原始会话 ID，`identity.md5` 是它的 UTF-8 MD5，与 TraceMemo 一致。二者都可传为微信请求的 `conversationId`，优先保存原始 `id`。MD5 不是账号指纹、加密或鉴权。WhatsApp 只提供原始 ID。
 4. **搜索**：优先用 `POST /api/v2/query/search`（需 `pagedSearch`），例如 `{"sourceId":"…","q":"部署","timeRange":{},"limit":40}`，可加 `conversationId`。把原样的 `nextCursor` 放进下一次请求的 `{"cursor":"…"}`，直到为空。**空结果但 `coverage.state` 不是 `complete`，只能说暂时无法确认。** 即使 complete，也只代表所选本地来源范围，不代表手机完整历史。
+   - 搜索默认 `mode:"auto"`，优先使用用户已开启的本机索引；看 `coverage.engine` 区分 `index` 与 `source`。索引结果是快照、可能不完整或滞后。若未找到、需要查更早记录或核对原文，使用原查询参数加 `"mode":"deep"` 新开搜索；不要把该参数附在游标请求中。Reader 不通过索引公开归档或未共享来源。
 5. **报告证据与缺口**：区分原文、整理结论和推断，写明来源、会话、时间范围和缺失项。不要描述未实际取得的图片或语音。原样使用接口返回的引用，不猜路径，不跨账号复用引用。
 
 ## 图片、语音与群成员

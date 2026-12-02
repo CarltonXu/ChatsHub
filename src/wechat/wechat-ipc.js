@@ -76,7 +76,7 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
   }
   function shareAdapter(s){
     const current=connectionId;
-    return registry.register({provider:'wechat',mode:'local',account:s.mediaAccount?.()||activeDirectory,shared:true,adapter:{...s,
+    return registry.register({provider:'wechat',mode:'local',account:s.mediaAccount?.()||activeDirectory,indexConnection:current,shared:true,adapter:{...s,
       readerImage:typeof s.image==='function'?(id,chat,timestamp)=>s.image(id,chat,true,timestamp):undefined,
       readerVoice:typeof s.voice==='function'?(id,chatId,timestamp)=>readVoiceAsset(s,{id,chatId,timestamp,connectionId:current},true):undefined,
     }});

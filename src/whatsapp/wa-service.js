@@ -603,6 +603,7 @@ async function startService(opts) {
       body: m.body || '',
       type: m.type || null,
       hasMedia: !!m.hasMedia,
+      ...(m.type==='document'&&typeof m.rawData?.filename==='string'?{filename:path.basename(m.rawData.filename).slice(0,300)}:{}),
       timestamp: m.timestamp || null,
       time: m.timestamp ? new Date(m.timestamp * 1000).toISOString() : null,
       mentions,
@@ -780,7 +781,7 @@ async function startService(opts) {
     revokeSource?.();
     sourceAccount = account;
     sourceReady = ready;
-    revokeSource = registry.register({ provider: 'whatsapp', mode: sourceMode, account, shared: sourceShared(), adapter: {
+    revokeSource = registry.register({ provider: 'whatsapp', mode: sourceMode, account, indexConnection:readyAt, shared: sourceShared(), adapter: {
       ready: () => !stopping && clientState === 'ready' && (myInfo?.wid||null)===account,
       async readerConversations(){
         const live=await readChats('all',undefined,{metadataOnly:true,readerDirectory:true});
@@ -1039,6 +1040,19 @@ async function startService(opts) {
     getInfo,
     readChats,
     readMessages,
+    searchIndexSource(){
+      if(stopping||clientState!=='ready'||!readyAt||(!desktop&&(!cache||!myInfo?.wid)))return null;
+      const wid=myInfo?.wid||null,connection=readyAt,captured=cache;
+      const volatile=!wid,account=wid||connection;
+      const current=()=>!stopping&&clientState==='ready'&&(myInfo?.wid||null)===wid&&readyAt===connection&&(desktop||cache===captured);
+      return {provider:'whatsapp',kind:sourceMode,account,connection,volatile,label:desktop?(volatile?'WhatsApp Desktop · 仅本次连接':'WhatsApp Desktop'):'WhatsApp Web 缓存',partial:!desktop,current,
+        list:async()=>desktop?(await desktop.listChats('all',{metadataOnly:true})).chats:captured.listChats(),
+        read:async(id,{cursor,from,until})=>{
+          if(!desktop)return captured.indexPage(id,{cursor,from,until});
+          const result=await desktop.archivePage(id,{from,until},cursor);
+          return {cursor:result.cursor,rows:result.messages.map(m=>({...m,id:m.localMessageId,filename:m.category==='document'||m.type==='document'?path.basename(m.archiveFile||''):''}))};
+        }};
+    },
     async cachedThread(id) {
       const store = cache;
       if (!store || stopping || clientState !== 'ready') return [];

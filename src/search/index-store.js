@@ -1,0 +1,99 @@
+'use strict';
+const fs=require('node:fs/promises');
+const {spawn}=require('node:child_process');
+const {sql,regular}=require('../backup/store');
+const schema=`
+CREATE TABLE IF NOT EXISTS prefs(key TEXT PRIMARY KEY,value TEXT);
+CREATE TABLE IF NOT EXISTS chats(scope TEXT NOT NULL,id TEXT NOT NULL,name TEXT NOT NULL,isGroup INTEGER NOT NULL,stamp INTEGER NOT NULL,PRIMARY KEY(scope,id));
+CREATE TABLE IF NOT EXISTS checkpoints(scope TEXT NOT NULL,chat TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(scope,chat));
+CREATE TABLE IF NOT EXISTS items(key INTEGER PRIMARY KEY,scope TEXT NOT NULL,chat TEXT NOT NULL,id TEXT NOT NULL,kind TEXT NOT NULL,ts INTEGER NOT NULL,body TEXT NOT NULL,sender TEXT NOT NULL,file TEXT NOT NULL,details TEXT,UNIQUE(scope,chat,id,kind));
+CREATE INDEX IF NOT EXISTS item_time ON items(scope,kind,ts DESC,key DESC);
+CREATE VIRTUAL TABLE IF NOT EXISTS words USING fts5(body,sender,file,content='items',content_rowid='key',tokenize='trigram');
+CREATE TRIGGER IF NOT EXISTS ix_insert AFTER INSERT ON items BEGIN INSERT INTO words(rowid,body,sender,file) VALUES(new.key,new.body,new.sender,new.file); END;
+CREATE TRIGGER IF NOT EXISTS ix_delete AFTER DELETE ON items BEGIN INSERT INTO words(words,rowid,body,sender,file) VALUES('delete',old.key,old.body,old.sender,old.file); END;
+CREATE TRIGGER IF NOT EXISTS ix_update AFTER UPDATE OF body,sender,file ON items WHEN new.body<>old.body OR new.sender<>old.sender OR new.file<>old.file BEGIN
+ INSERT INTO words(words,rowid,body,sender,file) VALUES('delete',old.key,old.body,old.sender,old.file);
+ INSERT INTO words(rowid,body,sender,file) VALUES(new.key,new.body,new.sender,new.file); END;`;
+function run(file,statement,read=false){
+  return new Promise((resolve,reject)=>{
+    const p=spawn('/usr/bin/sqlite3',['-batch','-bail','-json','-init','/dev/null',...(read?['-readonly']:[]),file],{stdio:['pipe','pipe','ignore']});
+    const output=[];let bytes=0,error;
+    const limit=setTimeout(()=>{error=new Error('索引操作超时');p.kill();},15000);limit.unref?.();
+    p.stdout.on('data',b=>{bytes+=b.length;if(bytes>12*1024*1024){error=new Error('索引响应过大');p.kill();}else output.push(b);});
+    p.stdin.on('error',()=>{});p.on('error',e=>{error=e;});
+    p.on('close',code=>{clearTimeout(limit);if(error||code!==0)return reject(error||new Error('本机索引不可读或当前 SQLite 不支持全文索引。'));try{const text=Buffer.concat(output).toString().trim();resolve(text?JSON.parse(text):[]);}catch(e){reject(e);}});
+    p.stdin.end(`.timeout 4000\nPRAGMA temp_store=MEMORY;\n${statement}`);
+  });
+}
+const text=(v,n)=>typeof v==='string'?v.replaceAll('\0','').slice(0,n):'';
+const stamp=v=>Number.isSafeInteger(v)&&v>0?v:0;
+const cleanId=v=>typeof v==='string'&&v.length>0&&v.length<=512&&!v.includes('\0');
+const upsert=(scope,chat,id,kind,ts,body,sender,file,details)=>`INSERT INTO items(scope,chat,id,kind,ts,body,sender,file,details) VALUES(${[scope,chat,id,kind,stamp(ts),text(body,8192),text(sender,200),text(file,300),details].map(sql).join(',')}) ON CONFLICT(scope,chat,id,kind) DO UPDATE SET ts=excluded.ts,body=excluded.body,sender=excluded.sender,file=excluded.file,details=excluded.details WHERE items.ts<>excluded.ts OR items.body<>excluded.body OR items.sender<>excluded.sender OR items.file<>excluded.file OR items.details IS NOT excluded.details;`;
+async function openSearchIndex(file){
+  if(!await regular(file,true))await (await fs.open(file,'wx',0o600)).close();
+  await fs.chmod(file,0o600);
+  await run(file,`.output /dev/null\nPRAGMA journal_mode=WAL;\n.output stdout\n${schema}`);
+  if(!(await run(file,'PRAGMA table_info(items);',true)).some(col=>col.name==='details'))await run(file,'ALTER TABLE items ADD COLUMN details TEXT;');
+  let tail=Promise.resolve();
+  const write=command=>{const pending=tail.then(()=>run(file,`BEGIN IMMEDIATE;\n${command}\nCOMMIT;`));tail=pending.catch(()=>{});return pending;};
+  const read=statement=>run(file,statement,true);
+  const checkpoint=(scope,chat,data)=>`INSERT OR REPLACE INTO checkpoints VALUES(${[scope,chat,JSON.stringify(data)].map(sql).join(',')});`;
+  return {
+    async enabled(){return (await read("SELECT value FROM prefs WHERE key='enabled';"))[0]?.value==='true';},
+    enable:value=>write(`INSERT OR REPLACE INTO prefs VALUES('enabled',${sql(value?'true':'false')});`),
+    async catalog(scope,chats,{removeAbsent=false}={}){
+      const ids=new Set(), statements=[];
+      for(const chat of chats){
+        if(!cleanId(chat.id)||ids.has(chat.id))continue;ids.add(chat.id);
+        const name=text(chat.name,300)||chat.id;
+        statements.push(`INSERT INTO chats VALUES(${[scope,chat.id,name,Number(!!chat.isGroup),stamp(chat.lastMessageTime)].map(sql).join(',')}) ON CONFLICT(scope,id) DO UPDATE SET name=CASE WHEN excluded.name=excluded.id THEN chats.name ELSE excluded.name END,isGroup=excluded.isGroup,stamp=excluded.stamp WHERE chats.name<>excluded.name OR chats.isGroup<>excluded.isGroup OR chats.stamp<>excluded.stamp;`);
+        statements.push(`INSERT INTO items(scope,chat,id,kind,ts,body,sender,file) SELECT scope,id,'','conversation',stamp,name,'','' FROM chats WHERE scope=${sql(scope)} AND id=${sql(chat.id)} ON CONFLICT(scope,chat,id,kind) DO UPDATE SET ts=excluded.ts,body=excluded.body WHERE items.ts<>excluded.ts OR items.body<>excluded.body;`);
+      }
+      if(removeAbsent){
+        const missing=await read(`SELECT id FROM chats WHERE scope=${sql(scope)};`);
+        const removed=missing.filter(row=>!ids.has(row.id)).map(row=>sql(row.id));
+        if(removed.length){
+          const filter=`scope=${sql(scope)} AND chat IN (${removed.join(',')})`;
+          statements.push(`DELETE FROM items WHERE ${filter}; DELETE FROM checkpoints WHERE ${filter}; DELETE FROM chats WHERE scope=${sql(scope)} AND id IN (${removed.join(',')});`);
+        }
+      }
+      if(statements.length)await write(statements.join('\n'));
+    },
+    async checkpointRows(scope){const rows=await read(`SELECT chat,data FROM checkpoints WHERE scope=${sql(scope)};`);return new Map(rows.map(x=>[x.chat,JSON.parse(x.data)]));},
+    commit(scope,chat,rows,state,key=chat){
+      const statements=[];
+      for(const row of rows){
+        if(!cleanId(row.id))continue;
+        const file=text(row.filename,300);
+        statements.push(upsert(scope,chat,row.id,file?'attachment':'message',row.timestamp,row.body,row.senderName,file,JSON.stringify({type:text(row.type,40)||null,fromMe:row.fromMe===true,hasMedia:row.hasMedia===true})));
+        // A repaired attachment can gain or lose a filename without duplicating the message.
+        statements.push(`DELETE FROM items WHERE scope=${sql(scope)} AND chat=${sql(chat)} AND id=${sql(row.id)} AND kind=${sql(file?'message':'attachment')};`);
+      }
+      statements.push(checkpoint(scope,key,state));return write(statements.join('\n'));
+    },
+    checkpoint:(scope,chat,state)=>write(checkpoint(scope,chat,state)),
+    reset:scope=>write(['items','chats','checkpoints'].map(table=>`DELETE FROM ${table}${scope?` WHERE scope=${sql(scope)}`:''};`).join('\n')+(scope?'':"\nINSERT INTO words(words) VALUES('rebuild');")),
+    clearNamespace:namespace=>{
+      if(!['web','volatile'].includes(namespace))throw new Error('Invalid index namespace');
+      const filter=`scope GLOB ${sql(namespace+':*')}`;
+      return write(['items','chats','checkpoints'].map(table=>`DELETE FROM ${table} WHERE ${filter};`).join('\n'));
+    },
+    compact:()=>{const pending=tail.then(()=>run(file,'VACUUM; PRAGMA wal_checkpoint(TRUNCATE);'));tail=pending.catch(()=>{});return pending;},
+    async search({q,scopes,kind='all',offset=0,limit=40,chatId,range={},before=null,reader=false}){
+      if(!scopes.length)return {hits:[],nextOffset:null};
+      const query=q.trim(), fts=[...query].length>=3;
+      const phrase=`"${query.replaceAll('"','""')}"`;
+      const kinds=kind==='all'?'':kind==='messages'?"AND i.kind IN ('message','attachment')":`AND i.kind=${sql(kind)}`;
+      const conditions=fts?`${reader?'{body sender} : ':''}${phrase}`:null;
+      const match=fts?`words MATCH ${sql(conditions)}`:(reader?['i.body','i.sender']:['i.body','i.sender','i.file']).map(field=>`instr(lower(${field}),lower(${sql(query)}))>0`).join(' OR ');
+      const filters=[chatId?`i.chat=${sql(chatId)}`:null,range.from?`i.ts>=${sql(range.from)}`:null,range.until?`i.ts>0 AND i.ts<${sql(range.until)}`:null,before?`(i.ts,i.key)<(${sql(before.ts)},${sql(before.key)})`:null].filter(Boolean);
+      const pageSize=Math.max(1,Math.min(100,Number.isInteger(limit)?limit:40));
+      const rows=await read(`SELECT i.key,i.scope,i.chat,i.id,i.kind,i.ts,${reader?'substr(i.body,1,4096)':'substr(i.body,1,440)'} body,i.sender,i.file,c.name,c.isGroup${reader?',i.details':''} FROM ${fts?'words JOIN items i ON i.key=words.rowid':'items i'} JOIN chats c ON c.scope=i.scope AND c.id=i.chat
+        WHERE i.scope IN (${scopes.map(sql).join(',')}) AND (${match}) ${kinds} ${filters.map(f=>`AND ${f}`).join(' ')} ORDER BY i.ts DESC,i.key DESC LIMIT ${pageSize+1} OFFSET ${sql(offset)};`);
+      const hits=rows.slice(0,pageSize),more=rows.length>pageSize,last=hits.at(-1);
+      return {hits,nextOffset:more?offset+pageSize:null,...(reader?{nextKey:more?{ts:last.ts,key:last.key}:null}:{})};
+    },
+    close:()=>tail,
+  };
+}
+module.exports={openSearchIndex};

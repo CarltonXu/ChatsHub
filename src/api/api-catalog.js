@@ -15,7 +15,7 @@ const catalog = [
   ['groups','会话目录','GET','/api/v2/groups','查找群聊','只查群聊；支持关键词和指定来源。',{q:'',limit:50,offset:0}],
   ['resolve','会话目录','GET','/api/v2/conversations/resolve','解析会话标识','将名称、原始 ID 或微信 MD5 解析为可读取会话；重名返回候选。',{q:'项目讨论'}],
   ['query','常用','POST','/api/v2/query/messages','读取消息','已知会话时，按时间、关键词、方向或消息类型分页读取。',query],
-  ['evidence-search','常用','POST','/api/v2/query/search','搜索历史','按来源搜索历史消息，可限定一个会话；使用 nextCursor 继续。',{sourceId:'SOURCE_ID',q:'部署',limit:40,timeRange:{}}],
+  ['evidence-search','常用','POST','/api/v2/query/search','搜索历史','默认优先查本机索引；用 mode=deep 核对原来源，可限定一个会话。使用 nextCursor 继续。',{sourceId:'SOURCE_ID',q:'部署',limit:40,timeRange:{},mode:'auto'}],
   ['group-members','进阶','GET',`${thread}/members`,'群成员快照','读取来源当前可用的群成员快照；需 groupMembers 能力。',{limit:100,offset:0}],
   ['image-evidence','进阶','GET','/api/v2/media/:mediaRef','消息图片','复制消息返回的 media.url 中的引用；返回图片二进制；实际可用性取决于来源。'],
   ['voice-transcribe','进阶','POST','/api/v2/query/voice-transcribe','语音转写','传入最多 20 个消息返回的 messageRef；微信和 WhatsApp 均在本机离线识别；部分格式需本机解码器。',{messageRefs:['MESSAGE_REF'],force:false}],

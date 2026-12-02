@@ -67,6 +67,7 @@ function requestSummary(req) {
     const n = safeUInt(req.method === 'POST' ? body.timeRange?.[key] : body[key],253402300799);
     if (n !== undefined) out[key] = n;
   }
+  if(['auto','deep'].includes(body.mode))out.mode=body.mode;
   if (typeof body.q === 'string' && body.q.trim()) out.hasKeyword = true;
   if (formats.has(body.format)) out.format = body.format;
   if (['all','incoming','outgoing'].includes(body.direction)) out.direction = body.direction;
@@ -83,6 +84,7 @@ function auditResult(res, data) {
   const result = {
     returned: safeUInt(coverage.returned ?? (counts ? data[counts].length : data.count)),
     scanned: safeUInt(coverage.scanned), pages: safeUInt(coverage.pages),
+    ...(['index','source'].includes(coverage.engine)?{engine:coverage.engine}:{}),
     ...(Object.hasOwn(data,'nextOffset') ? { hasMore:data.nextOffset != null } : Object.hasOwn(data,'nextCursor') ? { hasMore:data.nextCursor != null } : typeof coverage.more === 'boolean' ? { hasMore:coverage.more } : {}),
     ...(errors.has(data.error) && { errorCode:data.error }),
     ...(formats.has(data.format) && { format:data.format }),

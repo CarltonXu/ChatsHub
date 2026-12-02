@@ -172,6 +172,18 @@ function bindBackupUI(){
     try{const r=await fn();if(!r?.ok)throw new Error(r?.error||'操作未完成。');}
     catch(e){notifyApp(e.message,'error');}finally{planBusy=false;void refresh();}
   }
+  const verifications=new Map();
+  async function verifyArchive(plan,control){
+    if(control.disabled)return;
+    control.disabled=true;control.textContent='正在验证…';
+    try{
+      const result=await bridge.backupVerify(plan.id);
+      const newest=result?.newest?fmtTime(result.newest*1000):'—';
+      const status=result?.ok?`已验证 ${result.messages.toLocaleString('zh-CN')} 条消息，最新 ${newest}；${result.assets} 个附件文件中缺少 ${result.missing} 个、校验失败 ${result.invalid} 个；另有 ${result.unresolved} 条记录的附件未归档。${result.viewerReady?'':' 离线首页缺失。'}${result.chunksMissing?` 缺少 ${result.chunksMissing} 个离线查看分页。`:''}`:result?.error||'未能验证归档。';
+      verifications.set(plan.id,status);await refresh();
+    }catch{verifications.set(plan.id,'未能验证归档。');await refresh();}
+    finally{control.disabled=false;control.textContent='验证归档';}
+  }
   async function refresh(){
     const seq=++plansSeq,r=await bridge.backupPlans().catch(()=>null);if(seq!==plansSeq)return;
     $('backupPlanNote').textContent=r?.ok?'':r?.error||'暂时无法读取计划。';if(!r?.ok)return;
@@ -185,8 +197,12 @@ function bindBackupUI(){
       if(p.waiting&&p.enabled)row.append(hint(p.waiting));
       row.append(hint(`${p.lastAt?`上次：${fmtTime(p.lastAt)} · ${status[p.lastStatus]||p.lastStatus}`:'尚未运行'}${p.enabled&&!p.waiting?` · 下次：${fmtTime(p.nextAt)}`:''}`));
       const a=node('div',null,'actions');
-      if(p.publishedAt)a.append(action('打开离线档案',()=>bridge.backupOpen({id:p.id})));
-      a.append(action('立即运行',async()=>{const r=await bridge.backupRun(p.id);if(r.ok){switchPage('tasks');window.selectBackupTasks?.();}return r;}),action(p.enabled?'暂停':'恢复',()=>bridge.backupEnable({id:p.id,enabled:!p.enabled})),button('编辑',()=>open(p),'quiet'),action('校验并修复',async()=>{const r=await bridge.backupRepair(p.id);if(r.ok){switchPage('tasks');window.selectBackupTasks?.();}return r;}));row.append(a);
+      if(p.publishedAt){
+        a.append(action('打开离线档案',()=>bridge.backupOpen({id:p.id})));
+        const verify=button('验证归档',()=>void verifyArchive(p,verify),'quiet');a.append(verify);
+      }
+      if(verifications.has(p.id))row.append(hint(verifications.get(p.id)));
+      a.append(action('立即运行',async()=>{const r=await bridge.backupRun(p.id);if(r.ok){switchPage('tasks');window.selectBackupTasks?.();}return r;}),action(p.enabled?'暂停':'恢复',()=>bridge.backupEnable({id:p.id,enabled:!p.enabled})),button('编辑',()=>open(p),'quiet'),action('修复归档',async()=>{const r=await bridge.backupRepair(p.id);if(r.ok){switchPage('tasks');window.selectBackupTasks?.();}return r;}));row.append(a);
       const more=node('details'), summary=node('summary','目录与恢复');
       more.dataset.planId=p.id;more.open=expanded.has(p.id);more.append(summary);
       const extra=node('div',null,'actions');extra.append(action('在 Finder 中打开',()=>bridge.backupOpen({id:p.id,folder:true})),action('从快照恢复',()=>bridge.backupRecover({id:p.id,mode:'restore'})),action('重建缺失目录',()=>bridge.backupRecover({id:p.id,mode:'rebuild'})),action('移除计划',()=>confirm('移除计划并停止后续归档？现有档案会保留。')?bridge.backupRemove(p.id):Promise.resolve({ok:true})));more.append(extra);row.append(more);return row;

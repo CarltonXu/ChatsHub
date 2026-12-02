@@ -80,7 +80,7 @@ API 响应包含 `X-ChatsHub-Request-Id`。可在应用「日志 → API 审计�
 
 | 接口 | 参数、能力与限制 |
 | --- | --- |
-| `POST /api/v2/query/search` | `sourceId`、`q`，可选 `conversationId`、`timeRange`、`limit`（1–100）。用 `{ "cursor": nextCursor }` 续读。支持微信本机直读和 WhatsApp Desktop；WhatsApp Web 有缓存时搜索缓存，无缓存时使用当前浏览器的关键词搜索；两者都不承诺全历史覆盖。当前是字面检索，不是语义模型检索。 |
+| `POST /api/v2/query/search` | `sourceId`、`q`，可选 `conversationId`、`timeRange`、`limit`（1–100）和 `mode`（`auto` 默认、`deep` 跳过索引）。用 `{ "cursor": nextCursor }` 续读。支持微信本机直读和 WhatsApp Desktop；WhatsApp Web 有缓存时搜索缓存，无缓存时使用当前浏览器的关键词搜索；两者都不承诺全历史覆盖。当前是字面检索，不是语义模型检索。 |
 | `GET /api/v2/media/:mediaRef` | 原样请求消息的 `media.url`，支持微信、WhatsApp Desktop 的本机图片，以及 WhatsApp Web 已授权连接可取得的图片，至多 8 MiB，仅有 PNG/JPEG/GIF/WebP/AVIF。短期引用不含本机路径，不支持任意文件下载；请求仍需 Token。 |
 | `POST /api/v2/query/voice-transcribe` | `messageRefs`（1–20）及可选 `force`；微信和 WhatsApp 语音复用 macOS 离线识别；WhatsApp Ogg/Opus 需要本机 FFmpeg。返回 `transcribed` / `pending` / `failed`。每次最多启动两项，等待约 8 秒，仍在运行的单项会在本机继续，其余 `pending` 项由调用方续传；不批量后台排队、不把音频送给模型厂商。成功记录是当前连接的本机内存缓存。 |
 | `GET /api/v2/sources/:sourceId/conversations/:conversationId/members` | 群成员快照，含 `observedAt`、`nextOffset`、`scope`。支持微信直读、具有明确群关系的 WhatsApp Desktop 成员表、以及已连接 WhatsApp Web 的群元数据。非历史名单；只返回成员 ID 与名称。 |
@@ -89,6 +89,10 @@ API 响应包含 `X-ChatsHub-Request-Id`。可在应用「日志 → API 审计�
 WhatsApp 和微信共用会话目录、标识解析、消息查询与群成员入口。WhatsApp Desktop 群成员来自明确关联到该群的记录，有活跃标记时排除非活跃成员；缺少支持的表结构不宣告 `groupMembers`，名单暂不可用时返回 `503 group_snapshot_unavailable`，不拿历史发言人冒充成员。WhatsApp Web 群成员来自已连接浏览器的群元数据，和聊天缓存是两回事。Web 查会话优先读当前连接，回退到本机缓存时标为 `partial`；历史正文可使用缓存或 Web 搜索；上下文先查本机缓存，未找到时检查最近 500 条浏览器可读消息。Web 的图片和语音按消息引用获取，请求媒体时可能从 WhatsApp 下载；识别仍仅在本机执行，不将语音交给云模型。
 
 `GET /sources` 给出 `imageRead`、`voiceTranscription`、`groupMembers`、`nativeTimeRange`、`pagedSearch` 和 `messageContext`，不能只按提供方名称猜能力。没有截图、语音或全量覆盖时应如实说明。搜索有 `nextCursor` 时，用 `{"cursor":"返回的值"}` 继续；调试器可点击「继续搜索」。单批次可能没有命中，但不会因累计扫描超过 1,500 条而停止；未知覆盖与 Web 缓存用 `partial`，不应断言“没有记录”。并发 `429` 提供 `Retry-After`；`404 reference_expired` 要重读消息或查询；`503 voice_model_not_ready` 要检查本机离线识别可用性；`503 voice_decoder_unavailable` 表示该语音格式缺少本机解码器（例如 WhatsApp Ogg/Opus 未安装 FFmpeg）。API 不下载视频或通用文件附件，不发送、不调度。
+
+### 索引查询与原来源核对
+
+`POST /api/v2/query/search` 默认优先使用用户已启用、且覆盖所选已授权来源的本机索引；没有可用索引时仍走原来源搜索。`coverage.engine=index` 表示结果来自索引快照；`coverage.engine=source` 表示直接查询来源。索引不包含外部 Agent 可读权限标记以外的会话来源，**离线归档不通过 Reader 开放**。索引中的结果可能滞后于源端删除或新增，原文可用性以重新定位为准。`coverage.indexedCatalogComplete` 仅描述已知的索引进度，不等于实时全库完整性；索引耗尽仍返回 `partial`。查无结果或需要核对原来源时，可用相同查询参数加 `"mode":"deep"` 新开搜索。不要在游标请求中附加其他参数，也不要认为深查一定能覆盖 WhatsApp 手机完整历史。
 
 ## API 审计
 

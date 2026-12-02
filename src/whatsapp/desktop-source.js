@@ -383,7 +383,7 @@ function createDesktopSource(filename = defaultDesktopPath()) {
           (Object.hasOwn(archiveMediaKinds,ext)?archiveMediaKinds[ext]:null) ||
           (documentTypes.has(ext)?'document':null) || ({1:'image',2:'video',3:'audio'})[row.messageType] ||
           (row.originalPath?'document':m.hasMedia?'media':'chat');
-        return {...m,id:typeof row.stableId==='string'&&row.stableId.trim()?`source:${row.stableId}`:`local:${m.id}`,type,hasMedia:type!=='chat',archiveFile:row.originalPath||null,archiveAvatarPath:m.fromMe?lookupPerson(account?.wid)?.avatarPath||null:m.avatarPath};
+        return {...m,localMessageId:m.id,id:typeof row.stableId==='string'&&row.stableId.trim()?`source:${row.stableId}`:`local:${m.id}`,type,hasMedia:type!=='chat',archiveFile:row.originalPath||null,archiveAvatarPath:m.fromMe?lookupPerson(account?.wid)?.avatarPath||null:m.avatarPath};
       })};
     },
     async archiveMedia(value,{document=false}={}) {

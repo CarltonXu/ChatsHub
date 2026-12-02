@@ -39,8 +39,8 @@ const chatRecord = (chat) => ({ id: chat.id, name: chat.name || null, isGroup: !
     senderName: chat.lastMessage.senderName || null, author: chat.lastMessage.author || null } : null });
 
 function messageRecord(m) {
-  const { id, body, type, timestamp, time, senderName, from, author, fromMe, hasMedia, mentions } = m;
-  return { id, body, type, timestamp, time, senderName, from, author, fromMe, hasMedia, mentions };
+  const { id, body, type, timestamp, time, senderName, from, author, fromMe, hasMedia, mentions, filename } = m;
+  return { id, body, type, timestamp, time, senderName, from, author, fromMe, hasMedia, mentions, ...(typeof filename==='string'?{filename:filename.slice(0,300)}:{}) };
 }
 
 async function openWebCache(root, account) {
@@ -75,6 +75,14 @@ async function openWebCache(root, account) {
     removeChat: (id) => run(transaction(`DELETE FROM chats WHERE id=${literal(id)}; DELETE FROM messages WHERE chat=${literal(id)};`)),
     async activeThreads() {
       return (await run('SELECT m.chat FROM messages m JOIN chats c ON c.id=m.chat GROUP BY m.chat ORDER BY max(m.ts) DESC LIMIT 8;')).map((r) => r.chat);
+    },
+    async indexPage(chatId,{from=0,until=0,cursor}={}){
+      const where=[`chat=${literal(chatId)}`];
+      if(from)where.push(`ts>=${stamp(from)}`);
+      if(until)where.push(`ts<${stamp(until)}`);
+      if(cursor)where.push(`(ts,id)<(${stamp(cursor.ts)},${literal(cursor.id)})`);
+      const rows=await run(`SELECT ts,id,data FROM messages WHERE ${where.join(' AND ')} ORDER BY ts DESC,id DESC LIMIT 65;`);
+      const last=rows[63];return {rows:rows.slice(0,64).map(r=>JSON.parse(r.data)),cursor:rows.length>64?{ts:last.ts,id:last.id}:null};
     },
     async thread(id) {
       return (await run(`SELECT data FROM messages WHERE chat=${literal(id)} ORDER BY ts DESC,id DESC LIMIT 200;`)).map((r) => JSON.parse(r.data)).reverse();

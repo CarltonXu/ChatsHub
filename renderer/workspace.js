@@ -678,11 +678,12 @@ function bindWorkspace() {
   $('chkWebCache').onchange = (e) => void changeCache(e.target.checked ? 'enable' : 'disable');
   $('btnClearWebCache').onclick = () => { if (confirm('清除这台 Mac 上所有 Web 账号的 ChatsHub 缓存并关闭缓存？不会清除 WhatsApp 原记录或已导出的文件。')) void changeCache('clear'); };
   $('workspaceSearchDialog').onclose = () => { workspaceRevision++; $('workspaceResults').replaceChildren(); };
-  $('btnWorkspaceSearch').onclick = () => {
+  const openDirectWorkspaceSearch=()=>{
     $('workspaceSearchNote').textContent = '输入关键词，或设置筛选条件';
     $('workspaceSearchScope').textContent = latestStatus?.source === 'desktop' ? '仅搜索当前 Desktop 本机数据库可读的消息。' : '仅搜索当前 Web 账号已缓存的消息；未缓存的历史不在范围内。';
     $('workspaceSearchDialog').showModal();
   };
+  $('btnWorkspaceSearch').onclick=()=>typeof window.openUnifiedSearch==='function'?window.openUnifiedSearch('whatsapp',openDirectWorkspaceSearch):openDirectWorkspaceSearch();
   $('workspaceSearchForm').onsubmit = async (e) => {
     e.preventDefault();
     const revision = ++workspaceRevision;

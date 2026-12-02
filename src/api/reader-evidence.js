@@ -168,15 +168,17 @@ function createEvidenceRoutes(app,{registry,publicMessage}){
       if(!job?.lease.current()){closeSearch(body.cursor);throw fail('reference_expired',404);}
       return advance(body.cursor,job,res);
     }
-    const {sourceId,conversationId,q,limit=40}=body;
-    if(Object.keys(body).some(k=>!['sourceId','conversationId','q','limit','timeRange'].includes(k))||!id(sourceId)||conversationId!==undefined&&!id(conversationId)||typeof q!=='string'||!q.trim()||q.length>200||!Number.isInteger(limit)||limit<1||limit>100)throw fail('invalid_query',400);
+    const {sourceId,conversationId,q,limit=40,mode='auto'}=body;
+    if(Object.keys(body).some(k=>!['sourceId','conversationId','q','limit','timeRange','mode'].includes(k))||!id(sourceId)||conversationId!==undefined&&!id(conversationId)||!['auto','deep'].includes(mode)||typeof q!=='string'||!q.trim()||q.length>200||q.includes('\0')||!Number.isInteger(limit)||limit<1||limit>100)throw fail('invalid_query',400);
     const range=timeRange(body.timeRange);
     const lease=registry.lease(sourceId,'readerSearch');
     for(const [key,job] of searches)if(!job.lease.current())closeSearch(key);
     if(searches.size>=2)throw fail('query_busy',429);
     const chatId=conversationId===undefined?undefined:await canonicalConversation(registry,sourceId,conversationId);
     const controller=new AbortController(), key=randomUUID();
-    const iterator=await lease.run(q.trim(),{chatId,signal:controller.signal,range,pageSize:limit,checkpointMs:4000});
+    const options={q:q.trim(),chatId,signal:controller.signal,range,pageSize:limit,checkpointMs:4000};
+    const indexed=mode==='auto'?await registry.indexedSearch?.(lease,options):null;
+    const iterator=indexed||await lease.run(q.trim(),options);
     if(searches.size>=2){controller.abort();await iterator.return();throw fail('query_busy',429);}
     const job={lease,controller,iterator,sourceId};searches.set(key,job);
     return advance(key,job,res);
@@ -195,7 +197,7 @@ function createEvidenceRoutes(app,{registry,publicMessage}){
       if(!nextCursor)closeSearch(key);
       else{clearTimeout(job.timer);job.timer=setTimeout(()=>closeSearch(key),300000);job.timer.unref?.();}
       const hits=(value?.hits||[]).map(({kind,conversation,message:row})=>({kind,conversation:{id:conversation.id,name:conversation.name,isGroup:!!conversation.isGroup,identity:conversationIdentity(job.lease.entry.provider,conversation.id)},...(row?{message:message(row,job.sourceId,conversation.id)}:{})}));
-      json(res,{sourceId:job.sourceId,hits,nextCursor,coverage:{...coverage,mode:'literal',state:coverage.failedConversations||(!nextCursor&&coverage.sourcePartial)?'partial':nextCursor?'in_progress':'complete'}});
+      json(res,{sourceId:job.sourceId,hits,nextCursor,coverage:{engine:'source',...coverage,mode:'literal',state:coverage.failedConversations||(!nextCursor&&coverage.sourcePartial)?'partial':nextCursor?'in_progress':'complete'}});
     }catch(error){const timedOut=job.controller.signal.aborted;closeSearch(key);if(error?.message==='source_changed'||!job.lease.current())throw fail('source_changed',409);if(timedOut&&!error.status)throw fail('search_timeout',503);throw error;}
     finally{job.busy=false;}
   }

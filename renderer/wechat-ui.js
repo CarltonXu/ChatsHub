@@ -486,7 +486,7 @@ function bindWechat() {
     }catch{if(current()){data.more=false;cancelSearch();note.textContent='未能读取微信历史。';}}
     finally{if(current()){data.busy=false;updateSearchPager();}}
   }
-  $('wxSearchAccount').onclick=()=>openSearch(true);
+  $('wxSearchAccount').onclick=()=>typeof window.openUnifiedSearch==='function'?window.openUnifiedSearch('wechat',()=>openSearch(true)):openSearch(true);
   $('wxSearchHistory').onclick=()=>openSearch(false);
   window.bridge.onWxSearchProgress?.(c=>{
     if(!searchDialog.open||searchRequest!==c.requestId||!searchScope?.valid()||!searchData?.busy)return;
@@ -788,6 +788,15 @@ function bindWechat() {
       if (cursor) stack.insertBefore(node, cursor); else stack.append(node);
     }
   }
+  window.openIndexedWechat=async hit=>{
+    const connection=status?.connectionId;
+    if(!status?.connected||connection!==hit.connection)return false;
+    const chat={id:hit.chat,name:hit.name,isGroup:!!hit.isGroup};
+    if(hit.kind==='conversation'){openWechat();void thread(chat);return true;}
+    const result=await window.bridge.wxMessageWindow({chatId:hit.chat,id:hit.id,timestamp:hit.ts,connectionId:connection}).catch(()=>null);
+    if(!result?.ok||status?.connectionId!==connection)return false;
+    openWechat();showMessageWindow(chat,result);return true;
+  };
   function showMessageWindow(chat,result){
     if(typeof closeSummaryPane==='function')closeSummaryPane();
     const connection=status?.connectionId, previous=selected?.id;

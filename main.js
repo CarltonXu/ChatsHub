@@ -30,6 +30,7 @@ const { openWechatCredentials } = require('./src/wechat/wechat-credentials');
 const { filters, archiveFileStem } = require('./src/shared/workspace-tools');
 const { describeMediaReason, exportOptions, planExport, saveConversationExport, saveBatchConversationExport, imageFromData, webMediaAsset } = require('./src/archive/conversation-archive');
 const { saveStreamConversationArchive } = require('./src/archive/stream-conversation-archive');
+const {registerSearchIndex}=require('./src/search/index-service');
 const { registerBackup } = require('./src/backup/service');
 const { MAX_EXPORT_TASKS, readExportTasks, writeExportTasks, exportRetryOptions } = require('./src/archive/export-task-history');
 const { openModelStore, connectionRoute } = require('./src/summary/summary-models');
@@ -81,9 +82,9 @@ let chatsJob = null;
 let lifecycleBusy = false;
 const exportTasks = new Map();
 let exportJob;
-let backup;
+let backup, searchIndex;
 let exportHistoryPath;
-const sourceRegistry = createSourceRegistry({identityKey:()=>config.readerIdentityKey});
+const sourceRegistry = createSourceRegistry({identityKey:()=>config.readerIdentityKey,indexedSearch:(scope,opts)=>searchIndex?.readerSearch(scope,opts)});
 const videoTokens = createVideoTokens();
 protocol?.registerSchemesAsPrivileged([{ scheme: MEDIA_SCHEME, privileges: { standard: true, stream: true, secure: true, supportFetchAPI: true } }]);
 let wechat;
@@ -454,6 +455,8 @@ async function startBridgeService({ strictHost = false } = {}) {
     },
     onChatsChanged: (event) => {
       if (serviceState === 'ready') push('bridge:chats-invalidated', event);
+      for(const id of event.chatIds||[])searchIndex?.invalidate('whatsapp',id);
+      searchIndex?.wake();
     },
   });
   starting = false;
@@ -548,6 +551,7 @@ async function quitApp() {
   isQuitting = true;
   logLine('[app] 正在退出…');
   await readerGateway?.close();
+  await searchIndex?.stop().catch(()=>{});
   await backup?.stop().catch(() => {});
   const job = exportJob;
   if (job && job.task.status !== 'choosing') {
@@ -740,7 +744,7 @@ function registerIpc() {
     mediaCredentials: openWechatMediaCredentials(path.join(app.getPath('userData'), 'wechat-media-keys'), safeStorage),
     onSearchProgress: (event) => push('bridge:wx-search-progress', event),
     onStatus: (event) => { wechatStorage?.revoke(); push('bridge:wx-status-changed', event); backup?.wake(); },
-    onChange: (event) => push('bridge:wx-data-changed', event),
+    onChange:event=>{push('bridge:wx-data-changed',event);searchIndex?.invalidate('wechat',event.chatId);searchIndex?.wake();},
     credentials: openWechatCredentials(path.join(app.getPath('userData'), 'wechat-connection.json'), safeStorage),
     resources: app.isPackaged ? path.join(process.resourcesPath, 'wechat-runtime') : path.join(__dirname, 'build', 'wechat-runtime') });
   const archiveSource = (provider) => {
@@ -781,6 +785,24 @@ function registerIpc() {
       const roots=[wechat.current().service?.mediaAccount?.(),service?.backupDesktop?.()?.mediaRoot?.(),path.join(app.getPath('home'),'Library','Containers'),path.join(app.getPath('home'),'Library','Group Containers')].filter(Boolean);
       return roots.some(root=>{const rel=path.relative(root,dir);return !rel||(!path.isAbsolute(rel)&&rel!=='..'&&!rel.startsWith('..'+path.sep));});
     }});
+  const knownWechatIndexes=new WeakSet();
+  searchIndex=registerSearchIndex({ipcMain,window:()=>mainWindow,home:app.getPath('userData'),busy:()=>!!exportJob||backup?.isRunning(),
+    notify:()=>push('bridge:search-index-state',{}),discover:async()=>{
+      const rows=[];
+      const {service:wx,account,readyAt}=wechat.current();
+      if(wx?.supportsArchive&&account&&readyAt)rows.push({provider:'wechat',kind:'local',account,connection:readyAt,label:'微信',
+        current:()=>wechat.current().service===wx&&wechat.current().readyAt===readyAt,
+        list:async()=>{const result=await wx.readerConversations({names:!knownWechatIndexes.has(wx),through:200});if(!result.ok)throw new Error('微信会话不可读');knownWechatIndexes.add(wx);return result.chats;},
+        read:async(id,{cursor,from,until})=>{
+          const page=await wx.messages(id,64,cursor?.offset||0,{range:{from,until},anchor:cursor?.anchor||null});
+          if(!page.ok)throw new Error('微信消息不可读');
+          return {rows:page.messages.map(m=>({...m,filename:m.attachment?.name})),cursor:page.nextOffset==null?null:{offset:page.nextOffset,anchor:page.nextAnchor||null}};
+        }});
+      const wa=service?.searchIndexSource?.();if(wa)rows.push(wa);
+      rows.push(...await backup.searchIndexSources());
+      return rows;
+    }});
+  powerMonitor.on('resume',searchIndex.wake);
   powerMonitor.on('resume',backup.wake);
   wechatStorage = registerStorage({ipcMain,dialog,shell,videos:videoTokens,window:()=>mainWindow,connection:()=>wechat.current(),
     page:path.join(__dirname,'renderer','index.html'),home:app.getPath('userData'),
@@ -973,6 +995,7 @@ function registerIpc() {
       } else await service?.setWebCache(action === 'enable', action === 'clear');
       config.webCache = action === 'enable';
       saveConfig();
+      if(action==='clear')await searchIndex?.clearWeb();
       publishStatus();
       return { ok: true };
     });

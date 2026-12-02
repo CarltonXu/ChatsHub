@@ -47,7 +47,7 @@ async function publish(store,title,{verify=false,signal,timezone}={}){
   const catalog={version:1,title,timezone,chats:[]};
   for(const chat of await store.q('SELECT id,name,first,last,covered,note FROM chats ORDER BY name,id;')){
     const days=(await store.q(`SELECT day,parts FROM pieces WHERE chat=${sql(chat.id)} ORDER BY day;`)).map(r=>[r.day,JSON.parse(r.parts).filter(k=>chunkPattern.test(k))]).filter(([,parts])=>parts.length);
-    catalog.chats.push({name:chat.name,first:chat.first,last:chat.last,covered:chat.covered,note:chat.note,days});
+    catalog.chats.push({id:chat.id,name:chat.name,first:chat.first,last:chat.last,covered:chat.covered,note:chat.note,days});
   }
   signal?.throwIfAborted();await marker(store.root,store.id);
   const html=entry(catalog), index=path.join(store.root,'index.html'), state=path.join(dir,'publication.json');

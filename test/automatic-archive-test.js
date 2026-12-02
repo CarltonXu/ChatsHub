@@ -45,15 +45,15 @@ test('an old format rejection is retried immediately and the original ZIP stays 
  await fs.mkdir(folder,{recursive:true});
  const bytes=Buffer.from('PK fixture bytes'), title='附件.zip';
  await fs.writeFile(path.join(folder,title),bytes);
- const row=message('file',timestamp,title,'document');
+ const row={...message('file',timestamp,title,'document'),attachment:{name:title}};
  const initial=await run(source(()=>[row],async()=>{throw new Error('media_format');}));
  assert.equal(initial.children[0].attachmentFailed,1);
  await store.write("DELETE FROM meta WHERE key='original-downloads-v3'; INSERT OR REPLACE INTO meta VALUES('document-downloads-v2','1'); UPDATE messages SET retry=2147483600 WHERE reason='文件格式未支持';");
  const fixed=source(()=>[row],()=>locateWechatDocument(wx,{title,timestamp,size:bytes.length,digest:createHash('md5').update(bytes).digest('hex')}));
  const upgraded=await run(fixed);
  assert.equal(upgraded.children[0].attachmentFailed,0);
- const [stored]=await store.q('SELECT asset,reason FROM messages;');
- assert.equal(stored.reason,null);assert.match(stored.asset,assetPattern);assert.match(stored.asset,/\.zip$/);
+ const [stored]=await store.q("SELECT asset,reason,json_extract(payload,'$.attachment.name') name FROM messages;");
+ assert.equal(stored.name,title);assert.equal(stored.reason,null);assert.match(stored.asset,assetPattern);assert.match(stored.asset,/\.zip$/);
  assert.deepEqual(await fs.readFile(path.join(root,'media',stored.asset)),bytes);
  const checked=await run(fixed,{mode:'repair'});
  assert.equal(checked.status,'done');assert.equal((await store.q('SELECT asset FROM messages;'))[0].asset,stored.asset);
@@ -153,7 +153,7 @@ test('rolling archive uses the export layout and searches all shards of the sele
    setImmediate(()=>{window.chatshubArchiveChunk(key,[{sender:'联系人',category:'text',text:key===other?'其他群的内容':i===0?'最早分片里的关键词':'普通消息'},
     ...(i===26?[{sender:'联系人',category:'document',text:'归档附件.zip',asset:`${'d'.repeat(64)}.zip`},{sender:'联系人',category:'image',asset:`${'e'.repeat(64)}.wxgf`}]:[])]);el.onload();});
  }}};
- vm.runInNewContext(script,{document,window,AbortController,Option:function(text,value){return {text,value};},setTimeout,clearTimeout});
+ vm.runInNewContext(script,{document,window,AbortController,URLSearchParams,location:{hash:''},Option:function(text,value){return {text,value};},setTimeout,clearTimeout});
  async function waitFor(check){for(let i=0;i<200;i++){if(check())return;await new Promise(r=>setTimeout(r,5));}throw Error('viewer timeout');}
  const text=node=>[node.textContent,...node.children.map(text)].join(' ');
  const links=node=>[...(node.tag==='a'?[node]:[]),...node.children.flatMap(links)];
@@ -244,4 +244,27 @@ for(const provider of ['wechat','whatsapp'])test(`${provider}: deletion at the s
  await run(s);await run(s);
  const archived=await store.q("SELECT json_extract(payload,'$.text') text FROM messages ORDER BY ts;");
  assert.deepEqual(archived.map(row=>row.text),['旧消息','新消息']);
+});
+
+test('read-only archive validation reports damaged assets and absent viewer chunks without repairing them',async t=>{
+ const {root,plan,store,ts,run}=await fixture(t);
+ await run(source(()=>[message('proof',ts-10,'附证图片','image')]));
+ const [row]=await store.q('SELECT asset FROM messages;');
+ const [piece]=await store.q('SELECT parts FROM pieces;');
+ const asset=path.join(root,'media',row.asset),chunk=path.join(root,'viewer',JSON.parse(piece.parts)[0]);
+ await fs.writeFile(asset,'damaged content');await fs.unlink(chunk);
+ const handlers=new Map(),sender={mainFrame:{}},event={sender,senderFrame:sender.mainFrame};
+ const home=path.join(root,'test-settings');await fs.mkdir(home);
+ await fs.writeFile(path.join(home,'automatic-archives.json'),JSON.stringify({version:1,tasks:[],plans:[{...plan,provider:'wechat',account:'fixture',publishedAt:Date.now(),enabled:false}]}));
+ const {registerBackup}=require('../src/backup/service');
+ let uri;
+ const service=registerBackup({ipcMain:{handle:(name,fn)=>handlers.set(name,fn)},window:()=>({webContents:sender}),home,sourceFor:()=>null,foregroundBusy:()=>false,
+   shell:{openExternal:async value=>{uri=value;}}});t.after(()=>service.stop());
+ const call=(name,input)=>handlers.get(`bridge:backup-${name}`)(event,input);
+ const result=await call('verify',plan.id);assert.equal(result.ok,true);assert.equal(result.invalid,1);assert.equal(result.chunksMissing,1);assert.equal(result.newest,ts-10);
+ assert.equal(await fs.readFile(asset,'utf8'),'damaged content');await assert.rejects(fs.stat(chunk),{code:'ENOENT'});
+ const sources=await service.searchIndexSources();assert.equal(sources.length,1);assert.equal((await sources[0].list())[0].id,'test');
+ assert.equal((await sources[0].read('test',{})).rows[0].id,'proof');
+ assert.equal((await call('open',{id:plan.id,chat:'test',messageId:'proof'})).ok,true);
+ assert.equal(new URLSearchParams(new URL(uri).hash.slice(1)).get('message'),'proof');
 });

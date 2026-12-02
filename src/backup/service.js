@@ -1,8 +1,9 @@
 'use strict';
 const fs=require('node:fs/promises');
 const path=require('node:path');
+const {pathToFileURL}=require('node:url');
 const {randomUUID}=require('node:crypto');
-const {atomic,marker,openStore,regular,restore,safeDirectory,sql}=require('./store');
+const {atomic,marker,openStore,openReadOnlyArchive,fileHash,assetPattern,regular,restore,safeDirectory,sql}=require('./store');
 const {allTypes,errorText,runArchive}=require('./engine');
 const frequencies=[10,30,60,180,480,720,1440];
 const now=()=>Date.now();
@@ -152,6 +153,39 @@ function registerBackup({ipcMain,window,dialog,shell,home,sourceFor,foregroundBu
   handle('enable',async ({id,enabled}={})=>{const p=known(id);p.enabled=enabled===true;if(p.enabled)p.nextAt=now();await save();emit();void tick();});
   handle('remove',async id=>{if(active?.task.planId===id)throw new Error('请先停止当前任务。');const p=known(id);plans.delete(id);try{await save();}catch(e){plans.set(id,p);throw e;}emit();});
   handle('run',async id=>({taskId:await run(known(id))}));
+  handle('verify',async id=>{
+    const p=known(id);
+    if(active?.task.planId===id||maintenance)throw new Error('此归档正在变更，请稍后验证。');
+    maintenance=true;
+    try{
+      const {q}=await openReadOnlyArchive(p.root,p.id);
+      const dbCheck=await q('PRAGMA quick_check;');
+      if(dbCheck.length!==1||dbCheck[0].quick_check!=='ok')throw new Error('主库完整性检查失败，请检查快照。');
+      const [totals]=await q(`SELECT COUNT(*) messages,MAX(ts) newest,SUM(CASE WHEN reason IS NOT NULL THEN 1 ELSE 0 END) unresolved FROM messages;`);
+      const assets=await q("SELECT asset,COUNT(*) refs FROM messages WHERE asset IS NOT NULL GROUP BY asset;");
+      const issues=[];let missing=0,invalid=0;
+      if(assets.length)await safeDirectory(path.join(p.root,'media'));
+      for(const {asset,refs} of assets){
+        let code;
+        if(!assetPattern.test(asset))code='invalid';
+        else{
+          const target=path.join(p.root,'media',asset);
+          try{const got=await fileHash(target);if(got.sha256!==asset.slice(0,64))code='invalid';}
+          catch(e){code=e.code==='ENOENT'?'missing':'invalid';}
+        }
+        if(code){if(code==='missing')missing++;else invalid++;if(issues.length<20)issues.push({code,refs});}
+      }
+      const viewerReady=!!(await regular(path.join(p.root,'index.html'),true).catch(()=>null));
+      const viewer=path.join(p.root,'viewer');
+      const chunks=await q('SELECT DISTINCT j.value file FROM pieces, json_each(pieces.parts) j;');
+      let chunksMissing=0;
+      const viewerSafe=!chunks.length||await safeDirectory(viewer).then(()=>true,()=>false);
+      for(const {file} of chunks){
+        if(typeof file!=='string'||!(/^[a-f0-9]{64}\.js$/.test(file))||!viewerSafe||!await regular(path.join(viewer,file),true).catch(()=>null))chunksMissing++;
+      }
+      return {chunksMissing,messages:totals.messages,newest:totals.newest,unresolved:totals.unresolved||0,assets:assets.length,missing,invalid,viewerReady,issues};
+    }finally{maintenance=false;}
+  });
   handle('repair',async id=>({taskId:await run(known(id),'repair')}));
   handle('retry',async id=>{
     const old=tasks.find(t=>t.id===id);if(!old||!['partial','failed','interrupted','canceled'].includes(old.status))throw new Error('此任务不可重试。');
@@ -159,9 +193,21 @@ function registerBackup({ipcMain,window,dialog,shell,home,sourceFor,foregroundBu
     return {taskId:await run(known(old.planId),old.mode,ids?.length?ids:undefined)};
   });
   handle('stop',id=>{if(active?.task.id!==id)throw new Error('任务已结束。');active.controller.abort();});
-  handle('open',async ({id,folder}={})=>{
+  handle('open',async ({id,folder,chat,messageId}={})=>{
     const root=known(id).root;await marker(root,id);
     const target=folder?root:path.join(root,'index.html');if(!folder)await regular(target);
+    if(!folder&&validId(chat)){
+      const url=pathToFileURL(target),fragment=new URLSearchParams({chat});
+      if(validId(messageId)){
+        const {q}=await openReadOnlyArchive(root,id);
+        const [row]=await q(`SELECT id,day,coalesce(ts,0) ts FROM messages WHERE chat=${sql(chat)} AND id=${sql(messageId)} LIMIT 1;`);
+        if(!row)throw new Error('归档中的这条消息已不可定位。');
+        const [piece]=await q(`SELECT parts,(SELECT COUNT(*) FROM messages WHERE chat=${sql(chat)} AND day=${sql(row.day)} AND (coalesce(ts,0),id)<(${sql(row.ts)},${sql(row.id)})) before FROM pieces WHERE chat=${sql(chat)} AND day=${sql(row.day)};`);
+        const chunk=piece?JSON.parse(piece.parts)[Math.floor(piece.before/64)]:null;
+        if(typeof chunk==='string'&&/^[a-f0-9]{64}\.js$/.test(chunk)){fragment.set('chunk',chunk);fragment.set('message',row.id);}
+      }
+      url.hash=fragment.toString();await shell.openExternal(url.href);return;
+    }
     const error=await shell.openPath(target);if(error)throw new Error('无法打开档案，请在 Finder 中检查目录。');
   });
   handle('recover',async ({id,mode}={})=>{
@@ -190,6 +236,29 @@ function registerBackup({ipcMain,window,dialog,shell,home,sourceFor,foregroundBu
       p.nextAt=now();p.waiting='';await save();emit();
     }finally{maintenance=false;}
   });
-  return {wake:()=>void tick(),isRunning:()=>!!active,stop:async()=>{closed=true;clearInterval(interval);active?.controller.abort();await active?.done;await saveTail;}};
+  async function searchIndexSources(){
+    await ready;
+    return [...plans.values()].filter(p=>p.publishedAt).map(p=>{
+      let store;
+      return {provider:p.provider,account:p.id,kind:'archive',connection:p.id,label:`归档 · ${p.name}`,planId:p.id,current:()=>!closed&&plans.get(p.id)?.root===p.root,
+        list:async()=>{
+          store=await openReadOnlyArchive(p.root,p.id);
+          const chats=await store.q('SELECT c.id,c.name,c.last,COALESCE(MAX(m.rowid),0) revision FROM chats c LEFT JOIN messages m ON m.chat=c.id GROUP BY c.id;');
+          const result=chats.map(c=>({id:c.id,name:c.name,lastMessageTime:c.last||0,revision:c.revision,isGroup:/@(chatroom|g\.us)$/.test(c.id)}));
+          result.generation=store.generation;return result;
+        },read:async(chat,{cursor,old,incremental})=>{
+          store ||= await openReadOnlyArchive(p.root,p.id);
+          const replaced=old?.archiveGeneration&&old.archiveGeneration!==store.generation;
+          const from=replaced?0:(cursor?.row|| (incremental?old?.archiveRow:0)||0);
+          const raw=await store.q(`SELECT rowid row,ts, id, json_extract(payload,'$.sourceMessageId') messageId,json_extract(payload,'$.text') body,
+            json_extract(payload,'$.sender') senderName,json_extract(payload,'$.attachment.name') filename,json_extract(payload,'$.category') category
+            FROM messages WHERE chat=${sql(chat)} AND rowid>${sql(from)} ORDER BY rowid LIMIT 65;`);
+          const rows=raw.slice(0,64), end=rows.at(-1)?.row||from;
+          return {rows:rows.map(r=>({id:r.id,timestamp:r.ts,body:r.body,senderName:r.senderName,filename:r.filename||(r.category==='document'?r.body:'')})),
+            cursor:raw.length>64?{row:end}:null,highWater:end,archiveGeneration:store.generation};
+        }};
+    });
+  }
+  return {searchIndexSources,wake:()=>void tick(),isRunning:()=>!!active,stop:async()=>{closed=true;clearInterval(interval);active?.controller.abort();await active?.done;await saveTail;}};
 }
 module.exports={registerBackup,frequencies};

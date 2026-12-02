@@ -1806,6 +1806,7 @@ async function init() {
   bindTaskCenter();
   bindBackupUI();
   bindAppUpdates();
+  bindUnifiedSearch();
   renderAgentGuide();
   updateLogScrollUI();
   setTimeout(() => { if (startupMode === 'pending') updateSourceStartup(false); },1800);

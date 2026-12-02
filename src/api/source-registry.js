@@ -9,14 +9,21 @@ const { randomUUID, randomBytes, createHmac } = require('node:crypto');
 function sourceError(code, status) { return Object.assign(new Error(code), { status }); }
 const capability=(entry,method)=>typeof entry.adapter[method]==='function'&&entry.adapter.supports?.(method)!==false;
 
-function createSourceRegistry({identityKey=randomBytes(32)}={}) {
+function createSourceRegistry({identityKey=randomBytes(32),indexedSearch}={}) {
   const entries = new Map();
   return {
-    register({ provider, mode, adapter, account, shared = true }) {
+    async indexedSearch(lease,opts){
+      if(!lease?.current()||!lease.entry.indexConnection)return null;
+      const {provider,mode,indexConnection}=lease.entry;
+      const iterator=await indexedSearch?.({provider,kind:mode,connection:indexConnection},opts);
+      if(!lease.current()){await iterator?.return();throw sourceError('source_changed',409);}
+      return iterator;
+    },
+    register({ provider, mode, adapter, account, indexConnection, shared = true }) {
       const key=typeof identityKey==='function'?identityKey():identityKey;
       const stable=!!(key&&typeof account==='string'&&account.trim());
       const id=stable?createHmac('sha256',key).update(JSON.stringify([provider,mode,account])).digest('base64url'):randomUUID();
-      const entry = { id, provider, mode, adapter, shared: shared === true, revision: 0, stable };
+      const entry = { id, provider, mode, adapter, indexConnection, shared: shared === true, revision: 0, stable };
       entries.set(id, entry);
       const revoke = () => entries.get(id)===entry && entries.delete(id);
       revoke.setShared = (enabled) => {

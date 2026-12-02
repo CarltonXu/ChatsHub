@@ -241,7 +241,9 @@ function bootArchive(info, options = {}) {
   $('searchForm').onsubmit=(event)=>{event.preventDefault();void search(0);};
   $('query').oninput=()=>{generation++; clearTimeout(searchTimer); searchTimer=setTimeout(()=>void search(0),270);};
   $('kind').onchange=()=>void search(0);
-  void openTimeline(info.chunks.length-1);
+  const targetIndex=options.initial?.chunk?info.chunks.findIndex(c=>c.key===options.initial.chunk):-1;
+  if(targetIndex<0)void openTimeline(info.chunks.length-1);
+  else void getChunk(targetIndex).then(rows=>openTimeline(targetIndex,rows.find(row=>row.sourceMessageId===options.initial.message)?.id),()=>openTimeline(targetIndex));
   return ()=>{generation++;clearTimeout(searchTimer);listeners.abort();};
 }
 
@@ -270,14 +272,18 @@ function mountArchive(boot,bindPreview,catalog,extensions) {
     document.head.append(script);
     return promise;
   }
-  let dispose;
+  const fragment=new URLSearchParams(location.hash.slice(1));
+  const selected=catalog.chats.findIndex(c=>c.id===fragment.get('chat'));
+  let dispose, initial=selected<0?null:{chunk:fragment.get('chunk'),message:fragment.get('message')};
   function open(){
     dispose?.();
     const chat=catalog.chats[Number(picker.value)||0];
     dispose=boot({title:catalog.title,timezone:catalog.timezone,coverage:{reason:[chat?.note,'离线归档 · 刷新查看最近已发布批次'].filter(Boolean).join(' · ')},
-      chunks:(chat?.days||[]).flatMap(([day,keys])=>keys.map(key=>({key,day})))},{loadChunk,extensions});
+      chunks:(chat?.days||[]).flatMap(([day,keys])=>keys.map(key=>({key,day})))},{loadChunk,extensions,initial});
+    initial=null;
   }
   for(const [index,chat] of catalog.chats.entries())picker.add(new Option(chat.name,String(index)));
+  if(selected>=0)picker.value=String(selected);
   picker.onchange=open;
   open();
 }

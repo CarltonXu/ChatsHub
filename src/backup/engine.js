@@ -150,6 +150,10 @@ async function runArchive(plan,task,{source,valid,signal,notify=()=>{},waitForFo
           for(const m of batch){
             const r=exportRecord(m,{...bounds,types:repairOnly?allTypes:plan.types});
             if(!r){if((m.timestamp==null||m.timestamp<=0)&&!bounds.from&&!repairOnly)noteSkipped(m,'缺少可用的消息时间');continue;}
+            if(r.category==='document'){
+              const filename=m.attachment?.name||m.filename||(typeof m.archiveFile==='string'?path.basename(m.archiveFile):'');
+              if(typeof filename==='string'&&filename.trim())r.attachment={name:filename.trim().slice(0,300)};
+            }
             if(!r.sourceMessageId||String(m.id).length>512){noteSkipped(m,'缺少可靠的消息标识');continue;}
             if(ids.has(r.sourceMessageId))continue;
             ids.add(r.sourceMessageId);
