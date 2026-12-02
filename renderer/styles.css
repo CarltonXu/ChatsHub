@@ -2059,3 +2059,16 @@ input.toggle-switch:checked { background: var(--primary-fill); border-color: var
 
 .api-console-context { display:flex; flex-wrap:wrap; gap:6px; max-height:104px; overflow:auto; }
 .api-console-context button { max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; text-align:start; }
+
+/* Keep permission recovery inside the conversation page, not over the whole app. */
+#page-chats:has(.chat-permission-panel:not([hidden])) > .chat-workspace { display:none; }
+.chat-permission-panel { flex:1; min-height:0; overflow:auto; display:grid; place-items:center; padding:28px 20px; }
+.chat-permission-card { width:min(100%,460px); text-align:center; }
+.chat-permission-icon { display:grid; place-items:center; width:50px; height:50px; border-radius:12px; margin:0 auto 14px; background:var(--ui-accent-wash); color:var(--ui-accent-ink); }
+.chat-permission-icon svg { width:25px; height:25px; }
+.chat-permission-card h2 { margin:0 0 8px; font-size:19px; }
+.chat-permission-card p { margin:0; color:var(--ink-soft); font-size:13px; line-height:1.65; }
+.chat-permission-actions { margin-top:17px; display:flex; flex-wrap:wrap; justify-content:center; gap:8px; }
+.chat-permission-card .chat-permission-status { margin-top:10px; }
+.chat-permission-status:empty { display:none; }
+#btnChatPermissionSwitch { margin-top:12px; }

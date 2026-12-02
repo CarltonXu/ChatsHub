@@ -139,7 +139,7 @@ function bindWechat() {
   }
   $('wxPermission').onclick = async () => {
     try {
-      await window.bridge.openFullDiskAccess();
+      const result=await window.bridge.openFullDiskAccess();if(!result?.ok)throw Error();
       $('wxPermissionNote').textContent = '只有读取被拒绝时才需要授权。若修改了权限，请完全退出并重开 ChatsHub，再检查。';
     } catch { $('wxPermissionNote').textContent = '请手动打开「系统设置 → 隐私与安全性 → 完全磁盘访问权限」。'; }
   };
@@ -155,7 +155,7 @@ function bindWechat() {
   $('wxModeAuto').onclick = () => showMode(false);
   $('wxModeManual').onclick = $('wxAutoToManual').onclick = () => showMode(true);
   $('wxAutoPermission').onclick = async () => {
-    try { await window.bridge.openFullDiskAccess(); $('wxEnvironmentNote').textContent = '如果已更改授权，请完全退出并重开 ChatsHub，再检查一次。'; }
+    try { const result=await window.bridge.openFullDiskAccess();if(!result?.ok)throw Error(); $('wxEnvironmentNote').textContent = '如果已更改授权，请完全退出并重开 ChatsHub，再检查一次。'; }
     catch { $('wxEnvironmentNote').textContent = '请手动打开「系统设置 → 隐私与安全性 → 完全磁盘访问权限」。'; }
   };
   function autoStage(requirements) {

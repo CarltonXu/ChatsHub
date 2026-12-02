@@ -61,12 +61,17 @@ async function main() {
     await ready.app.restore();
     assert.equal((await ready.invoke('status')).connected,false,'do not reconnect again in the same launch');
     assert.equal(credentials.saved(),true);
-    const denied=attach(async()=>{ throw Object.assign(new Error('private path'),{code:'EACCES'}); });
+    let accessAllowed=false;
+    const denied=attach(async()=>{if(accessAllowed)return source;throw Object.assign(new Error('private path'),{code:'EACCES'});});
     await denied.app.restore();
     assert.equal(denied.updates.at(-1).restoreState,'failed');
+    assert.equal(denied.updates.at(-1).permissionDenied,true);
     assert.match(denied.updates.at(-1).restoreError,/隐私设置/);
     assert.doesNotMatch(JSON.stringify(denied.updates),/private path/);
     assert.equal(credentials.saved(),true);
+    accessAllowed=true;
+    const recovered=await denied.invoke('recheck-access');
+    assert.equal(recovered.ok,true);assert.equal(recovered.permissionDenied,false);assert.equal(recovered.connected,true);assert.equal(credentials.saved(),true);
     await denied.invoke('forget');
     assert.equal(credentials.saved(),false);
   } finally { await fs.rm(directory,{recursive:true,force:true}); }

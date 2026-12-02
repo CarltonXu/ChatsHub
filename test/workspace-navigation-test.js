@@ -81,8 +81,8 @@ for (const [, id, content] of closeButtons) {
 assert.match(html, /<input id="apiConsoleConversation" type="text" list="apiConsoleConversations"/);
 const elements = Object.fromEntries(ids.map((id) => [id, { hidden: false, attrs: {}, setAttribute(k,v) { this.attrs[k] = v; } }]));
 const isolated = js.slice(js.indexOf('function updateAddedSources'),js.indexOf('// ---- 状态'));
-const {sourceStartupState}=require('../renderer/source-startup');
-const ctx = vm.createContext({ $: (id) => elements[id], sourceStartupState, wxNavigationStatus:null, latestStatus:null, fallbackFrom:null });
+const {sourceStartupState,sourcePermissionDenied}=require('../renderer/source-startup');
+const ctx = vm.createContext({ $: (id) => elements[id], sourceStartupState, sourcePermissionDenied, wxNavigationStatus:null, latestStatus:null, fallbackFrom:null });
 vm.runInContext(isolated, ctx);
 elements.addedWa.hidden = elements.addedWx.hidden = true;
 const updateOverview = () => vm.runInContext('updateAddedSources()', ctx);

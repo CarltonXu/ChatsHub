@@ -62,6 +62,7 @@ test('an automatic update appears in the sidebar; a ready update restarts only o
   let notify, publish, resolveDownload, restartBusy=true;
   const feed={current:'2.0.42',status:'available',update:{...update,notes:'<img src=x> 改进'},download:{status:'idle'}};
   const bridge={
+    checkAppUpdate:async()=>feed,
     getAppUpdateState:async()=>({current:'2.0.42',status:'idle'}),
     onAppUpdateState:cb=>{publish=cb;},
     restartAppUpdate:async version=>{opened.push(version);return restartBusy?{ok:false,error:'busy'}:{ok:true};},
@@ -75,7 +76,10 @@ test('an automatic update appears in the sidebar; a ready update restarts only o
   assert.equal($('appUpdateNav').hidden,true);
   publish(feed);
   assert.equal($('appUpdateNav').hidden,false);
-  $('appUpdateNav').onclick();
+  assert.equal(resolveDownload,undefined,'background discovery never starts downloading');
+  await $('appUpdateCheck').onclick();
+  assert.equal($('appUpdateDialog').open,true);
+  assert.equal(resolveDownload,undefined,'manual discovery opens consent but must not download');
   assert.equal($('appUpdateNotes').textContent,'<img src=x> 改进');
   const working=$('appUpdateDownload').onclick();
   notify({status:'downloading',version:update.version,received:4,total:8});

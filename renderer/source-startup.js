@@ -2,6 +2,9 @@
 
 const SOURCE_VIEW_KEY = 'chatshub.source-view.v1';
 const sourceProviders = ['whatsapp', 'wechat'];
+function sourcePermissionDenied(provider,status){
+  return status?.permissionDenied===true&&(provider==='wechat'||status.source==='desktop');
+}
 function sourceStartupState(provider, status) {
   if (!status) return 'unknown';
   if (provider === 'wechat') {
@@ -21,6 +24,7 @@ function decideSourceStartup({ whatsapp, wechat, preferences = {}, wait = true }
   const preferred = sourceProviders.includes(preferences.preferred) ? preferences.preferred : null;
   const available = sourceProviders.find(p=>states[p]==='ready');
   const pending = sourceProviders.find(p=>states[p]==='pending');
+  if(preferred&&sourcePermissionDenied(preferred,preferred==='wechat'?wechat:whatsapp))return {page:'chats',provider:preferred};
   if (preferred && (states[preferred]==='ready' || states[preferred]==='pending')) return { page:'chats', provider:preferred };
   const provider = available || pending || preferred || (wechat?.saved ? 'wechat' : 'whatsapp');
   return { page:'chats', provider, fallbackFrom: preferred && available && provider!==preferred ? preferred : null };
@@ -32,4 +36,4 @@ function readSourceView(storage) {
   } catch { return {configured:false,preferred:null}; }
 }
 
-if (typeof module !== 'undefined') module.exports = { sourceStartupState, decideSourceStartup, readSourceView };
+if (typeof module !== 'undefined') module.exports = { sourcePermissionDenied, sourceStartupState, decideSourceStartup, readSourceView };

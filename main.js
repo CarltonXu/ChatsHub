@@ -669,32 +669,30 @@ function registerIpc() {
   const macInstaller=createMacUpdateInstaller({execPath:process.execPath,resultPath,
     swapPath:path.join(process.resourcesPath,'wechat-runtime','update-swap')});
   let offered=null;
-  const autoAttempted=new Set();
   const installer=createUpdateDownloader({temp:app.getPath('temp'),preflight:macInstaller.preflight,prepare:macInstaller.prepare,
     emit:state=>push('bridge:update-download-state',state)});
   discardAppUpdate=async()=>{await installer.stop();await macInstaller.discard();};
   const view=()=>({...updates.state(),update:offered,download:installer.state(),restartWarning});
   const updateRequestAllowed=event=>!!mainWindow&&!mainWindow.isDestroyed()&&event.sender===mainWindow.webContents&&
     !!event.senderFrame&&event.senderFrame===mainWindow.webContents.mainFrame;
-  async function checkUpdate(manual=false){
-    const state=await updates.check({manual});
+  async function checkUpdate(options){
+    if(isQuitting)return view();
+    const state=await updates.check(options);
     if(!['downloading','verifying','preparing','ready'].includes(installer.state().status))offered=state.update;
     const snapshot=view();
     push('bridge:update-available-state',snapshot);
-    if(state.status==='available'&&offered?.checksumUrl&&!isQuitting&&!autoAttempted.has(offered.version)) {
-      autoAttempted.add(offered.version);
-      void installer.start(offered);
-      return view();
-    }
+    // Discovery is read-only; only the explicit user download IPC starts a transfer.
     return snapshot;
   }
   if(supported){
+    const foreground=()=>void checkUpdate({foreground:true});
     setTimeout(()=>void checkUpdate(),2500).unref();
-    setInterval(()=>void checkUpdate(),15*60*1000).unref();
-    powerMonitor.on('resume',()=>void checkUpdate());
+    setInterval(()=>void checkUpdate(),5*60*1000).unref();
+    powerMonitor.on('resume',foreground);
+    app.on('browser-window-focus',(_event,window)=>{if(window===mainWindow)foreground();});
   }
   ipcMain.handle('bridge:update-state',event=>updateRequestAllowed(event)?view():null);
-  ipcMain.handle('bridge:update-check',(event,manual)=>updateRequestAllowed(event)?checkUpdate(manual===true):null);
+  ipcMain.handle('bridge:update-check',(event,manual)=>updateRequestAllowed(event)?checkUpdate({manual:manual===true}):null);
   ipcMain.handle('bridge:update-download',(event,version)=>{
     if(!updateRequestAllowed(event)||!offered||offered.version!==version||isQuitting)return null;
     restartWarning=null;
@@ -832,8 +830,8 @@ function registerIpc() {
   });
   ipcMain.handle('bridge:open-full-disk-access', async () => {
     const url = 'x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles';
-    await shell.openExternal(url);
-    return { ok: true };
+    try{await shell.openExternal(url);return {ok:true};}
+    catch{return {ok:false,error:'请手动打开「系统设置 → 隐私与安全性 → 完全磁盘访问权限」。'};}
   });
   ipcMain.handle('bridge:api-sources', async () => {
     const localAccess = () => {

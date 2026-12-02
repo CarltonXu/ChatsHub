@@ -146,10 +146,15 @@ function createDesktopSource(filename = defaultDesktopPath()) {
       return { ...entry, avatarUrl };
     }).reverse();
   }
+  function permissionError(){return Object.assign(new Error('没有权限读取本地数据库。请授权后重新检测，或选择你有权读取的副本。'),{code:'permission_denied'});}
   async function query(sql) {
     const { stdout } = await run('/usr/bin/sqlite3', ['-batch', '-bail', '-readonly', '-json', '-init', '/dev/null', filename, `PRAGMA query_only=ON; ${sql}`], {
       timeout: 12000, maxBuffer: 16 * 1024 * 1024,
-    }).catch(() => { throw new Error('SQLite 读取失败：请检查数据库访问权限、文件是否可用，或稍后重试。'); });
+    }).catch(async()=>{
+      try{const handle=await fs.open(filename,'r');await handle.close();}
+      catch(e){if(['EACCES','EPERM'].includes(e.code))throw permissionError();}
+      throw new Error('SQLite 读取失败：请检查数据库访问权限、文件是否可用，或稍后重试。');
+    });
     return stdout.trim() ? JSON.parse(stdout) : [];
   }
   const timestamp = (n) => n == null || !Number.isFinite(Number(n)) ? null : Math.floor(Number(n) + epoch);
@@ -219,8 +224,9 @@ function createDesktopSource(filename = defaultDesktopPath()) {
       try {
         const stat = await fs.stat(filename);
         if (!stat.isFile()) throw new Error('not_file');
+        const handle=await fs.open(filename,'r');await handle.close();
       } catch (e) {
-        if (e.code === 'EACCES' || e.code === 'EPERM') throw new Error('没有权限读取本地数据库。请授权后重新检测，或选择你有权读取的副本。');
+        if (e.code === 'EACCES' || e.code === 'EPERM') throw permissionError();
         throw new Error('未找到可用的 ChatStorage.sqlite。请先登录 WhatsApp Desktop，或手动选择数据库副本。');
       }
       columns = new Set((await query('PRAGMA table_info(ZWAMESSAGE);')).map((r) => r.name));

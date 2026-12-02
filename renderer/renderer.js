@@ -300,17 +300,49 @@ function selectConversationSource(provider, { first = false, remember = false } 
 
 function navigationSourceName(provider) { return provider==='wechat' ? '微信' : 'WhatsApp'; }
 
+const chatPermissionFeedback={provider:null,pending:false,message:''};
+function permissionContext(){
+  const provider=$('wxWorkspace').hidden?'whatsapp':'wechat';
+  const status=provider==='wechat'?wxNavigationStatus:latestStatus;
+  return {provider,status,denied:sourcePermissionDenied(provider,status)};
+}
+
+async function recheckChatPermission(){
+  const {provider,denied}=permissionContext();
+  if(!denied||chatPermissionFeedback.pending)return;
+  chatPermissionFeedback.pending=true;
+  chatPermissionFeedback.message='正在重新检查磁盘访问权限…';
+  renderChatConnection();
+  try{
+    const work=provider==='wechat'?window.bridge.wxRecheckAccess():window.bridge.probeDesktop();
+    const result=await work;
+    if(chatPermissionFeedback.provider===provider)chatPermissionFeedback.message=result?.ok?'权限检查通过。':result?.error||'仍未能读取，确认已授权后再试。';
+    if(provider==='whatsapp')await refreshStatus();
+    else if(result?.ok)void ensureWechatConversations?.();
+  }catch{if(chatPermissionFeedback.provider===provider)chatPermissionFeedback.message='检查未完成，请重试。';}
+  finally{chatPermissionFeedback.pending=false;renderChatConnection();}
+}
+
 function renderChatConnection() {
-  const provider = $('wxWorkspace').hidden ? 'whatsapp' : 'wechat';
-  const wx = provider==='wechat';
-  const status = wx ? wxNavigationStatus : latestStatus;
+  const {provider,status,denied}=permissionContext();
+  const wx=provider==='wechat';
   const state = sourceStartupState(provider,status);
   const reconnect = $('btnChatReconnect'), manage = $('btnChatManageSources');
   const name = navigationSourceName(provider);
   const reason = wx ? status?.restoreError : (status?.startFailure || status?.error);
   const disconnectedSource = fallbackFrom === 'wechat' ? wxNavigationStatus : latestStatus;
   const switched = fallbackFrom && fallbackFrom !== provider && state==='ready' && sourceStartupState(fallbackFrom,disconnectedSource)!=='ready';
-  $('chatConnectionBanner').hidden=state==='ready'&&!switched;
+  $('chatPermissionPanel').hidden=!denied;
+  if(chatPermissionFeedback.provider!==provider){chatPermissionFeedback.provider=provider;chatPermissionFeedback.message='';}
+  if(denied){
+    $('chatPermissionTitle').textContent=`无法读取${wx?'微信':' WhatsApp'}本机数据`;
+    $('chatPermissionDescription').textContent='请在 macOS 的「完全磁盘访问权限」中允许 ChatsHub，然后返回这里重新检查。如果系统要求重开应用，请退出后重新打开。';
+    $('chatPermissionStatus').textContent=chatPermissionFeedback.message;
+    $('btnChatCheckPermission').disabled=chatPermissionFeedback.pending;
+    $('btnChatCheckPermission').textContent=chatPermissionFeedback.pending?'正在重新检查…':'我已授权，重新检查';
+    $('btnChatPermissionSwitch').textContent=wx?'切换到 WhatsApp':'切换到微信';
+  }
+  $('chatConnectionBanner').hidden=denied||state==='ready'&&!switched;
   $('chatConnectionMessage').textContent=switched
     ? `${navigationSourceName(fallbackFrom)} 暂不可读，已切换到 ${name}。可到「设置 → 数据源」检查原连接。`
     : state==='ready' ? '' : state==='unknown' ? '正在检查已配置的连接…'
@@ -346,7 +378,8 @@ function updateSourceStartup(wait = true) {
     switchPage('chats',{automatic:true});
   } else if (startupMode==='fallback' && currentPage==='chats') {
     const shown=$('wxWorkspace').hidden?'whatsapp':'wechat';
-    if (states[shown]==='ready') startupMode='done';
+    if(sourcePermissionDenied(shown,shown==='wechat'?wxNavigationStatus:latestStatus))startupMode='done';
+    else if (states[shown]==='ready') startupMode='done';
     else if (states[shown]==='unavailable' && ready) {
       fallbackFrom=shown; startupMode='done'; selectConversationSource(ready);
     } else if (states[shown]==='unavailable' && !sourceProviders.some(p=>states[p]==='pending'||states[p]==='unknown')) startupMode='done';
@@ -1364,6 +1397,15 @@ function bindEvents() {
   $('manageChatSource').onclick = $('manageWxChatSource').onclick = () => {
     openSourceSettings($('wxWorkspace').hidden ? 'whatsapp' : 'wechat');
   };
+  $('btnChatOpenPermission').onclick=async()=>{
+    const {provider}=permissionContext();
+    const result=await window.bridge.openFullDiskAccess().catch(()=>null);
+    if(chatPermissionFeedback.provider!==provider)return;
+    chatPermissionFeedback.message=result?.ok?'完成授权后，点击「我已授权，重新检查」。':result?.error||'请从 macOS 系统设置手动打开「完全磁盘访问权限」。';
+    renderChatConnection();
+  };
+  $('btnChatCheckPermission').onclick=()=>void recheckChatPermission();
+  $('btnChatPermissionSwitch').onclick=()=>selectConversationSource(permissionContext().provider==='wechat'?'whatsapp':'wechat',{first:true,remember:true});
   $('btnChatManageSources').onclick = () => openSourceSettings(fallbackFrom || ($('wxWorkspace').hidden ? 'whatsapp' : 'wechat'));
   $('btnChatReconnect').onclick = () => {
     if (!$('wxWorkspace').hidden) {
@@ -1405,8 +1447,8 @@ function bindEvents() {
     };
   });
   $('btnOpenFullDiskAccess').onclick = async () => {
-    await window.bridge.openFullDiskAccess();
-    $('sourceNotice').textContent = '系统授权页已打开。完成授权后，点击“我已授权，重新检测”。';
+    const result=await window.bridge.openFullDiskAccess().catch(()=>null);
+    $('sourceNotice').textContent=result?.ok?'系统授权页已打开。完成授权后，点击“我已授权，重新检测”。':result?.error||'未能打开系统设置。';
   };
   $('btnChooseDesktopDb').onclick = () => changeSource(() => window.bridge.chooseDesktopDb());
   $('btnDefaultDesktopDb').onclick = () => changeSource(() => window.bridge.useDefaultDesktopDb());

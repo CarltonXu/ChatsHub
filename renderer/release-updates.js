@@ -79,12 +79,12 @@ function bindAppUpdates(){
   check.onclick=async()=>{
     if(pending)return;
     pending=true;check.disabled=true;status.textContent='正在检查 GitHub…';
-    try{showState(await bridge.checkAppUpdate(true));}
+    try{showState(await bridge.checkAppUpdate(true));if(feed?.update)openModal();}
     catch{status.textContent='暂时无法检查更新，请稍后重试。';}
     finally{pending=false;check.disabled=false;}
   };
   bridge.onAppUpdateDownload(result=>{transfer=result;paint();});
   let gotPush=false;
   bridge.onAppUpdateState(result=>{gotPush=true;showState(result,true);});
-  void bridge.getAppUpdateState().then(result=>{if(!gotPush)showState(result);}).catch(()=>{});
+  void bridge.getAppUpdateState().then(result=>{if(!gotPush)showState(result,true);}).catch(()=>{});
 }

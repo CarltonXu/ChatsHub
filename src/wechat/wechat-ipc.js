@@ -29,7 +29,8 @@ function watchWechatChanges(directory, notify, watchDirectory = watch) {
 
 function registerWechat({ ipcMain, dialog, window, shell, registry, resources, credentials, mediaCredentials, videos, stickers, validateMediaSample, onSearchProgress = () => {}, onStatus = () => {}, onChange = () => {}, onShareChange = () => {}, openSource = createWechatSource }) {
   let source, unregister, accounts = [], busy = false, closing = false, connectionId = null, unreadAccount = null;
-  let restoreState = 'idle', restoreError = null, restoreStarted = false;
+  let restoreState='idle',restoreError=null,restoreStarted=false,permissionDenied=false;
+  const denied=e=>['EACCES','EPERM','permission_denied'].includes(e?.code||e?.message);
   let mediaAudit, mediaDraft, mediaProof, keyProof, activeDirectory;
   let historySearch, configuredRoot, selecting = false;
   function stopHistorySearch(job=historySearch) {
@@ -134,7 +135,7 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
     const saved = credentials?.saved() || false;
     return { connected: !!source?.ready(), accounts: accounts.map(({ label }) => label), shared: !!unregister, hasRuntime, connectionId, unreadAccount, saved,
       restoreQueued: !restoreStarted && saved && hasRuntime && credentials?.autoConnect?.() !== false,
-      secureStorage: credentials?.available() || false, restoreState, restoreError };
+      secureStorage: credentials?.available() || false, restoreState, restoreError, permissionDenied };
   };
   const publish = () => { if (!closing) onStatus(status()); };
   const unshare = () => { unregister?.(); unregister = null; };
@@ -200,6 +201,7 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
       await close();
       if (closing) { await next.stop(); return { ok: false }; }
       source = next;
+      permissionDenied=false;
       activeDirectory = directory;
       connectionId = randomUUID();
       unreadAccount = createHash('sha256').update(next.mediaAccount?.() || directory).digest('hex');
@@ -226,7 +228,10 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
       }
       if (credentials?.apiAccess?.(activeDirectory)) unregister = shareAdapter(source);
       return { ok: true, ...status(), warning };
-    } catch (e) { return { ok: false, ...status(), error: failure[e.code] || failure[e.message] || '无法读取微信账号，请检查权限及微信版本。' }; }
+    } catch(e){
+      permissionDenied=denied(e);
+      return {ok:false,...status(),...(permissionDenied?{code:'permission_denied'}:{}),error:failure[e.code]||failure[e.message]||'无法读取微信账号，请检查权限及微信版本。'};
+    }
     finally { busy = false; }
   }
   ipcMain.handle('bridge:wx-open', (_event, index, key, remember) => {
@@ -259,13 +264,25 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
     publish();
   }
   ipcMain.handle('bridge:wx-reconnect', reconnect);
+  ipcMain.handle('bridge:wx-recheck-access', async()=>{
+    if(busy||closing||selecting)return {ok:false,error:'请等当前操作完成。'};
+    if(!source&&credentials?.saved()){
+      const result=await reconnect();
+      if(!result.ok){restoreState='failed';restoreError=result.error;}
+      publish();return {...result,...status()};
+    }
+    if(!activeDirectory||!source)return {ok:false,error:'尚未配置微信账号，请在数据源中选择账号。'};
+    const directory=activeDirectory,current=source;
+    try{await probeWechatAccount(directory);const page=await current.conversations(1,0,{refresh:true});if(!page?.ok)throw new Error('db_read_failed');if(source!==current)return {ok:false,error:'来源已切换。'};permissionDenied=false;publish();return {ok:true,...status()};}
+    catch(e){if(source===current){permissionDenied=denied(e);publish();}return {ok:false,error:failure[e.code]||failure[e.message]||'微信数据库仍不可读。'};}
+  });
   ipcMain.handle('bridge:wx-forget', () => {
     if (busy || sharing) return { ...status(), ok: false, error: '请等当前操作完成。' };
-    try { credentials?.forget(); unshare(); keyProof = null; restoreState = 'idle'; restoreError = null; publish(); return status(); } catch { return { ...status(), ok: false, error: failure.forget_failed }; }
+    try { credentials?.forget(); unshare(); keyProof = null; restoreState = 'idle'; restoreError = null; permissionDenied=false; publish(); return status(); } catch { return { ...status(), ok: false, error: failure.forget_failed }; }
   });
   ipcMain.handle('bridge:wx-disconnect', async () => {
     if (busy) return { ...status(), ok: false, error: '请等当前操作完成。' };
-    await close(); restoreState = 'idle'; restoreError = null; publish(); return status();
+    await close(); restoreState = 'idle'; restoreError = null; permissionDenied=false; publish(); return status();
   });
   let sharing = false;
   ipcMain.handle('bridge:wx-share', async (_event, enabled, expected) => {
@@ -302,7 +319,9 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
     const current = source;
     if (!current?.ready()) return { ok: false, error: '请先连接微信账号。' };
     try { const result = await fn(current); return source === current ? result : { ok: false, error: '来源已切换。' }; }
-    catch (e) { return { ok: false, code: Object.hasOwn(failure, e.message) ? e.message : 'read_failed', error: failure[e.message] || '微信读取未完成，请重试。' }; }
+    catch (e) {
+      if(current===source&&denied(e)){permissionDenied=true;publish();return {ok:false,code:'permission_denied',error:failure[e.code]||failure[e.message]};}
+      return { ok: false, code: Object.hasOwn(failure, e.message) ? e.message : 'read_failed', error: failure[e.message] || '微信读取未完成，请重试。' }; }
   };
   ipcMain.handle('bridge:wx-search', async (_event, input) => {
     if(!input?.connectionId||input.connectionId!==connectionId)return {ok:false,error:'微信来源已切换。'};

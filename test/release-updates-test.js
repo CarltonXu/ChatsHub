@@ -51,3 +51,16 @@ test('deduplicates checks, rate-limits retry and keeps the last known download d
   assert.equal((await createUpdateChecker({version:'2.0.0',supported:false,fetcher}).check()).status,'unsupported');
   assert.equal(calls,2);
 });
+
+
+test('foreground checks can discover a newly published release before the periodic cooldown',async()=>{
+  let time=0,feed=[],calls=0;
+  const update=createUpdateChecker({version:'2.0.0',supported:true,now:()=>time,fetcher:async(_url,options)=>{
+    calls++;assert.equal(options.cache,'no-cache');return {ok:true,json:async()=>feed};
+  }});
+  assert.equal((await update.check()).status,'current');
+  feed=[release('2.1.0')];time=59000;assert.equal((await update.check({foreground:true})).status,'current');
+  time=60000;assert.equal((await update.check()).status,'current');
+  assert.equal((await update.check({foreground:true})).update.version,'2.1.0');
+  time+=15*60*1000;await update.check();assert.equal(calls,3);
+});

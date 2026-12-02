@@ -50,6 +50,19 @@
         <p id="chatConnectionMessage" role="status">正在检查已配置的连接…</p>
         <div class="chat-connection-actions"><button type="button" id="btnChatReconnect" hidden>重新连接</button><button type="button" id="btnChatManageSources" class="quiet" hidden>管理数据源</button></div>
       </div>
+      <section class="chat-permission-panel" id="chatPermissionPanel" aria-labelledby="chatPermissionTitle" hidden>
+        <div class="chat-permission-card">
+          <span class="chat-permission-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"><rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 4v2"/></svg></span>
+          <h2 id="chatPermissionTitle">需要磁盘访问权限</h2>
+          <p id="chatPermissionDescription"></p>
+          <div class="chat-permission-actions">
+            <button type="button" id="btnChatOpenPermission" class="primary">打开系统授权设置</button>
+            <button type="button" id="btnChatCheckPermission">我已授权，重新检查</button>
+          </div>
+          <p class="chat-permission-status" id="chatPermissionStatus" role="status"></p>
+          <button type="button" id="btnChatPermissionSwitch" class="quiet">切换来源</button>
+        </div>
+      </section>
       <div class="chat-workspace" id="waWorkspace">
         <section class="inbox-pane" aria-label="WhatsApp 会话">
           <header class="inbox-header" data-window-drag>
@@ -619,11 +632,11 @@
               </label>
             </section>
             <section class="settings-subsection launch-settings app-updates" aria-labelledby="appUpdatesTitle">
-              <header class="settings-heading"><h3 id="appUpdatesTitle">软件更新</h3><p>启动后自动检查 GitHub 上已公开的正式版本，也可以手动检查。</p></header>
+              <header class="settings-heading"><h3 id="appUpdatesTitle">软件更新</h3><p>启动、返回应用或唤醒后自动检查正式版本。只有你确认后才会下载。</p></header>
               <p class="hint" id="appUpdateStatus" role="status">尚未检查更新。</p>
               <div class="storage-actions">
-                <button class="quiet" id="appUpdateCheck" type="button">检查更新</button>
-                <button class="primary" id="appUpdateDetails" type="button" aria-haspopup="dialog" hidden>查看新版</button>
+                <button class="primary" id="appUpdateCheck" type="button">检查更新</button>
+                <button class="quiet" id="appUpdateDetails" type="button" aria-haspopup="dialog" hidden>查看新版</button>
               </div>
             </section>
           </section>

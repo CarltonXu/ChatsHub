@@ -35,14 +35,15 @@ function findUpdate(releases,current){
 
 function createUpdateChecker({version,supported,fetcher=fetch,now=Date.now}){
   let pending, lastAttempt=-Infinity, state={status:supported?'idle':'unsupported',current:version,update:null};
-  async function check({manual=false}={}){
+  async function check({manual=false,foreground=false}={}){
     if(!supported)return state;
     if(pending)return pending;
-    if(now()-lastAttempt<(manual?15000:state.status==='error'?15*60*1000:6*60*60*1000))return state;
+    const cooldown=manual?15000:foreground?60000:state.status==='error'?5*60*1000:15*60*1000;
+    if(now()-lastAttempt<cooldown)return state;
     lastAttempt=now();
     pending=(async()=>{
       try{
-        const response=await fetcher(api,{headers:{Accept:'application/vnd.github+json','User-Agent':'ChatsHub'},redirect:'error',signal:AbortSignal.timeout(10000)});
+        const response=await fetcher(api,{headers:{Accept:'application/vnd.github+json','User-Agent':'ChatsHub','Cache-Control':'no-cache'},cache:'no-cache',redirect:'error',signal:AbortSignal.timeout(10000)});
         if(!response.ok)throw new Error('release_feed_unavailable');
         const update=findUpdate(await response.json(),version);
         state={status:update?'available':'current',current:version,update};

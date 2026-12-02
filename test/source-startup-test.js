@@ -3,7 +3,7 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const vm=require('node:vm');
-const {decideSourceStartup,sourceStartupState,readSourceView}=require('../renderer/source-startup');
+const {decideSourceStartup,sourceStartupState,sourcePermissionDenied,readSourceView}=require('../renderer/source-startup');
 const waNew={state:'init',browser:{stage:'awaiting-login'}};
 const waRestoring={state:'init',savedSource:true};
 const waReady={state:'ready',savedSource:true};
@@ -28,7 +28,7 @@ function controller(preferences={}){
   const code=main.slice(main.indexOf('function navigationSourceName'),main.indexOf('// ---- 状态'));
   const actions=[], ui=new Map(), panel={hidden:false};
   const $=(id)=>{if(!ui.has(id))ui.set(id,{hidden:id==='wxWorkspace'});return ui.get(id);};
-  const ctx=vm.createContext({$,sourceStartupState,decideSourceStartup,sourceProviders:['whatsapp','wechat'], sourcePreferences:{...preferences},
+  const ctx=vm.createContext({$,sourceStartupState,sourcePermissionDenied,decideSourceStartup,sourceProviders:['whatsapp','wechat'], sourcePreferences:{...preferences},
     startupMode:'pending',fallbackFrom:null,currentPage:'chats',latestStatus:null,wxNavigationStatus:null,document:{querySelector:()=>panel}});
   ctx.openSourceSettings=()=>{ctx.currentPage='settings';actions.push('setup');};
   ctx.switchPage=(p)=>{ctx.currentPage=p;actions.push(p);};
@@ -58,4 +58,20 @@ test('manual navigation prevents source updates from taking over the page',()=>{
   app.ctx.startupMode='done';app.ctx.currentPage='settings';
   app.apply({state:'disconnected',savedSource:true},wxReady);
   assert.equal(app.ctx.currentPage,'settings');assert.deepEqual(app.actions,['whatsapp']);
+});
+
+
+test('a preferred source denied disk access stays visible with a centered recovery state',()=>{
+  const app=controller({configured:true,preferred:'wechat'});
+  const denied={...wxFailed,permissionDenied:true};
+  app.apply(waReady,denied);
+  assert.deepEqual(app.actions,['wechat']);
+  assert.equal(app.$('chatPermissionPanel').hidden,false);
+  assert.equal(app.$('chatConnectionBanner').hidden,true);
+  assert.match(app.$('chatPermissionTitle').textContent,/微信/);
+  assert.match(app.$('btnChatCheckPermission').textContent,/重新检查/);
+  app.apply(waReady,wxReady);
+  assert.equal(app.$('chatPermissionPanel').hidden,true);
+  assert.equal(sourcePermissionDenied('whatsapp',{permissionDenied:true,source:'web'}),false);
+  assert.equal(sourcePermissionDenied('whatsapp',{permissionDenied:true,source:'desktop'}),true);
 });

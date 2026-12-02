@@ -69,7 +69,7 @@ async function startService(opts) {
   let clientState = 'init'; // init | qr | authenticated | ready | disconnected | auth_failure
   let readyAt = null;
   let myInfo = null;
-  let lastError = null;
+  let lastError = null, desktopPermissionDenied=false;
   let progressStartedAt = null;
   let progressMessage = '正在启动本地服务…';
   let stopping = false;
@@ -169,7 +169,7 @@ async function startService(opts) {
 
   const getInfo = () => ({ state: clientState, readyAt, me: myInfo, startedAt, version: VERSION,
     cache: { enabled: cacheEnabled, available: !!cache, error: cacheError, lastSyncAt: lastCacheSync, ...cacheStats },
-    source: sourceMode, listenHost, listenPort: port, desktop: desktop?.getInfo(), browser: browserInfo, error: lastError,
+    source: sourceMode, listenHost, listenPort: port, desktop: desktop?.getInfo(), browser: browserInfo, error: lastError, permissionDenied:desktopPermissionDenied,
     progress: { startedAt: progressStartedAt, message: progressMessage } });
   const publish = () => { updateRegisteredSource(); onUpdate(getInfo()); };
 
@@ -633,6 +633,12 @@ async function startService(opts) {
   app.use((_req,res)=>res.status(404).json({ok:false,error:'not_found'}));
 
   // 同一个读取管线供桌面和 HTTP 使用。只给本次请求报告阶段。
+  function markDesktopPermission(e){
+    if(!desktop||e?.code!=='permission_denied')return;
+    desktopPermissionDenied=true;lastError=e.message;
+    if(!setState('disconnected'))publish();
+  }
+
   async function readChats(limit, report = () => {}, options = {}) {
     if (stopping || clientState !== 'ready' || (!client && !desktop)) {
       return { ok: false, error: 'whatsapp_not_ready', state: clientState };
@@ -707,6 +713,7 @@ async function startService(opts) {
       update('complete', `：已返回 ${out.length} / ${chats.length} 项`, { count: out.length, total: chats.length });
       return { ok: true, count: out.length, total: chats.length, chats: out };
     } catch (e) {
+      markDesktopPermission(e);
       const error = browserReadError(e) || '无法读取会话列表。';
       update('failed', `失败：${error}`, { failedStage: phase });
       return { ok: false, error };
@@ -720,7 +727,7 @@ async function startService(opts) {
     const rawLimit = String(requestedLimit || '200').toLowerCase();
     const limit = rawLimit === 'all' ? Infinity : Math.min(Math.max(parseInt(rawLimit, 10) || 200, 1), exportRead && !desktop ? 20000 : 500);
     if (desktop) {
-      const data = await desktop.getMessages(chatId, rawLimit === 'all' ? 'all' : limit, { offset: historyOffset ?? 0, recentOnly });
+      const data=await desktop.getMessages(chatId,rawLimit==='all'?'all':limit,{offset:historyOffset??0,recentOnly}).catch(e=>{markDesktopPermission(e);throw e;});
       if (data.ok) publish();
       return data;
     }
@@ -869,11 +876,13 @@ async function startService(opts) {
     if (desktop) {
       try {
         await desktop.probe();
+        desktopPermissionDenied=false;
         myInfo = desktop.getAccount();
         readyAt = new Date().toISOString();
         setState('ready');
       } catch (e) {
         lastError = e.message;
+        desktopPermissionDenied=e.code==='permission_denied';
         setState('disconnected');
         progressMessage = '本地数据库未就绪。';
         publish();
@@ -1151,6 +1160,7 @@ async function startService(opts) {
       if (!desktop) return { ok: false, error: '当前不是 Desktop 数据源' };
       try {
         await desktop.probe();
+        desktopPermissionDenied=false;
         myInfo = desktop.getAccount();
         lastError = null;
         readyAt = readyAt || new Date().toISOString();
@@ -1161,10 +1171,11 @@ async function startService(opts) {
       } catch (e) {
         myInfo = null;
         lastError = e.message;
+        desktopPermissionDenied=e.code==='permission_denied';
         if (!stopping) setState('disconnected');
         progressMessage = '本地数据库仍不可读，请完成授权后重新检测。';
         publish();
-        return { ok: false, error: e.message };
+        return {ok:false,error:e.message,...(desktopPermissionDenied?{code:'permission_denied'}:{})};
       }
     },
     getBrowserInfo: () => browserInfo,

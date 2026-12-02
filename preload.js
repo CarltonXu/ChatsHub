@@ -89,6 +89,7 @@ contextBridge.exposeInMainWorld('bridge', {
   chooseDesktopDb: () => invoke('bridge:choose-desktop-db'),
   useDefaultDesktopDb: () => invoke('bridge:use-default-desktop-db'),
   probeDesktop: () => invoke('bridge:probe-desktop'),
+  wxRecheckAccess:()=>invoke('bridge:wx-recheck-access'),
   openFullDiskAccess: () => invoke('bridge:open-full-disk-access'),
   getStatus: () => invoke('bridge:get-status'),
   apiSources: (quiet = false) => request('bridge:api-sources', quiet === true, []),
