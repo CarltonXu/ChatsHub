@@ -1216,7 +1216,7 @@ async function refreshApiSources(quiet = false) {
       renderAccessTag(badge, shared);
       header.append(name, badge);
       state.className = 'hint';
-      const capabilities = [['conversations','会话'],['messages','消息'],['accountSearch','跨会话搜索'],['historySearch','历史搜索']]
+      const capabilities = [['conversations','会话'],['messages','消息'],['pagedSearch','历史搜索'],['groupMembers','群成员'],['messageContext','消息上下文']]
         .filter(([key]) => exposed?.capabilities?.[key]).map(([, feature]) => feature);
       state.textContent = ready ? `可读取${capabilities.length ? `：${capabilities.join('、')}` : ''}`
         : source.connected === false ? '未连接 · API 不可读取' : shared ? '暂不可读取' : '已连接 · API 不可读取';

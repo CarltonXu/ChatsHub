@@ -28,6 +28,8 @@ async function main() {
     await a.writeMessages(chat.id, [fixture, fixture]);
     assert.equal((await a.stats()).messages, 1);
     assert.equal((await a.thread(chat.id))[0].mediaDataUrl, undefined);
+    assert.equal((await a.search({...filters({q:'Project'}),reader:true})).hits.length,0);
+    assert.equal((await a.search({...filters({q:'Alice'}),reader:true})).hits.length,1);
     assert.equal((await a.search(filters({ q: 'example', sender: 'alice', kind: 'group', from: 99, until: 101, type: 'image' }))).hits.length, 1);
     assert.equal((await a.search(filters({ q: 'example', kind: 'personal' }))).hits.length, 0);
     assert.equal((await a.search(filters({ q: "x' ); --" }))).hits.length, 0);
@@ -43,6 +45,7 @@ async function main() {
     assert.equal(context[12].id, 'ex-20');
     assert.equal(context[0].id, 'ex-08');
     assert.equal(context.at(-1).id, 'ex-32');
+    assert.deepEqual((await reopened.messageContext(chat.id,'ex-20',{before:0,after:1})).map(row=>row.id),['ex-20','ex-21']);
     assert.deepEqual(await b.messageContext(chat.id, 'ex-20'), []);
     assert.deepEqual((await reopened.search(filters({ q: 'nomatch' }))).coverage, { count: 41, first: 100, last: 101 });
     const output = formatExport({ title: 'Test', format: 'csv', from: 99, until: 101, messages: [fixture, { ...fixture, timestamp: 101 }] });

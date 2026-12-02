@@ -10,7 +10,7 @@ const messages=[{id:'c',timestamp:30,senderName:'我',fromMe:true,body:'=1+1',ty
   {id:'a',timestamp:10,senderName:'陈',fromMe:false,body:'<script>alert(1)</script>',type:'chat'}];
 let reads=0;
 const revoke=registry.register({provider:'wechat',mode:'local',adapter:{ready:()=>true,conversationPagination:true,messagePagination:true,
-  conversations:async(limit,offset)=>({ok:true,chats:[group,direct].slice(offset,offset+limit),nextOffset:offset+limit<2?offset+limit:null,total:2}),
+  readerConversations:async()=>({ok:true,chats:[direct,group]}),
   conversationInfo:async(id)=>({ok:true,conversation:id===group.id?group:direct}),
   messages:async(id,limit,offset)=>{
     reads++;
@@ -33,22 +33,22 @@ async function main(){
   const cap=await request('GET','/capabilities');
   assert.deepEqual(cap.data.endpoints,catalog);
   for (const ep of catalog.filter((e)=>e.id!=='health')) assert.ok(routes.has(`${ep.method} ${ep.id==='skill'?'/api/v2/skill/:name':ep.path}`),ep.id);
-  const compiled=buildCatalogRequest({id:'messages',params:base,payload:'{"limit":5,"q":"a&b"}'});
-  assert.ok(compiled.path.endsWith('/team%2Fone/messages?limit=5&q=a%26b'));
+  const compiled=buildCatalogRequest({id:'contacts',params:base,payload:'{"limit":5,"q":"a&b"}'});
+  assert.ok(compiled.path.endsWith(`/contacts?limit=5&q=a%26b&sourceId=${sourceId}`));
   assert.equal(buildCatalogRequest({id:'health'}).public,true);
   assert.throws(()=>buildCatalogRequest({id:'https://example.test'}),/未知/);
-  assert.throws(()=>buildCatalogRequest({id:'groups',params:{sourceId:'..'}}),/有效/);
+  assert.throws(()=>buildCatalogRequest({id:'group-members',params:{sourceId:'..'}}),/有效/);
   assert.throws(()=>buildCatalogRequest({id:'health',payload:'{"token":"x"}'}),/不接受/);
   assert.equal((await request('POST','/query/messages',{auth:'',badJson:true})).code,401);
   assert.equal((await request('POST','/query/messages',{host:'192.0.2.4'})).code,403);
   assert.equal((await request('POST','/query/messages',{badJson:true})).data.error,'invalid_json');
   assert.equal((await request('POST','/query/messages',{contentType:'text/plain'})).code,415);
   assert.equal(reads,0);
-  const groups=await request('GET','/sources/:sourceId/groups',{params:{sourceId},query:{limit:'1'}});
-  assert.deepEqual(groups.data.conversations.map((item)=>item.id),[group.id]);
-  assert.equal(groups.data.nextOffset,1);
-  const resolve=await request('GET','/sources/:sourceId/resolve',{params:{sourceId},query:{q:'交付'}});
-  assert.equal(resolve.data.conversations[0].name,group.name);
+  const groups=await request('GET','/groups',{query:{sourceId,limit:'1'}});
+  assert.deepEqual(groups.data.conversations.map(item=>item.id),[group.id]);
+  assert.equal(groups.data.nextOffset,null);
+  const resolve=await request('GET','/conversations/resolve',{query:{sourceId,q:'交付'}});
+  assert.equal(resolve.data.conversation.name,group.name);
   const q=await request('POST','/query/messages',{body:{...base,timeRange:{from:10,until:30},messageTypes:['image'],direction:'incoming'}});
   assert.deepEqual(q.data.messages.map((m)=>m.id),['b']);
   assert.equal(q.data.messages[0].mediaUrl,undefined);

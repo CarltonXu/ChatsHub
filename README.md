@@ -1,4 +1,4 @@
-# ChatsHub v2.2.3 — 本地会话工作台（Mac 桌面版）
+# ChatsHub v2.2.8 — 本地会话工作台（Mac 桌面版）
 
 **自动归档**：从「设置 → 自动归档」创建微信或 WhatsApp Desktop 计划；在「任务 → 归档任务」查看进度。归档可用浏览器离线打开，详见 [自动归档说明](docs/automatic-archive.md)。
 
@@ -14,7 +14,7 @@
 
 ### 方式 A：直接用安装包（推荐）
 
-1. 双击 `chatshub-2.2.3-arm64.dmg`，在 Finder 安装窗口把左边的 **ChatsHub** 拖到右边的 **Applications（应用程序）**。复制完成后弹出磁盘映像，再从「应用程序」打开 ChatsHub。也可以解压 `ChatsHub-2.2.3-arm64-mac.zip` 后手动拖入「应用程序」。
+1. 双击 `chatshub-2.2.8-arm64.dmg`，在 Finder 安装窗口把左边的 **ChatsHub** 拖到右边的 **Applications（应用程序）**。复制完成后弹出磁盘映像，再从「应用程序」打开 ChatsHub。也可以解压 `ChatsHub-2.2.8-arm64-mac.zip` 后手动拖入「应用程序」。
 2. 应用采用 **ad-hoc 自签名**，未使用 Apple Developer ID、未公证。如果 macOS 提示无法验证开发者，在确认安装包来自官方仓库且校验值一致后，可在 **系统设置 → 隐私与安全性** 中选择「仍要打开」。升级后若微信读取权限失效，请重新授权。
 3. 打开后按下面的“首次扫码登录”操作。
 
@@ -95,8 +95,12 @@ GitHub Actions 不区分仓库可见性：PR 和 `main` 提交会生成带微信
 |---|---|
 | `GET /health` | 公开，不用 Token：检查服务和 Reader 版本 |
 | `GET /api/v2/status` | 验证 Token 和查看已授权来源 |
-| `GET /api/v2/sources` | 获取已授权的数据源及其短期 ID |
-| `GET /api/v2/sources/:sourceId/conversations` | 读取会话，后续用来源与会话 ID 读取消息 |
+| `GET /api/v2/sources` | 获取已授权的数据源及其 ID |
+| `GET /api/v2/conversations/recent` | 查看最近活跃会话，支持跨来源或指定来源 |
+| `GET /api/v2/contacts` / `GET /api/v2/groups` | 查找本机可见联系人和群，或只查群 |
+| `GET /api/v2/conversations/resolve` | 按名称、原始 ID 或微信 MD5 解析目标，重名返回候选 |
+| `POST /api/v2/query/messages` | 按会话读取消息 |
+| `POST /api/v2/query/search` | 按来源检索历史正文，可限定会话 |
 
 `/api/v2/*` 都需要 `Authorization: Bearer <API Token>`，否则返回 401。Token 在应用中复制；不要写入 URL 或 Skill 正文。
 
@@ -290,13 +294,13 @@ API 页「连接信息」分别显示本机 Agent 和其他设备该使用的地
 
 - 微信会话顶部的「搜索历史」直接分页读取当前会话的本机记录，按正文或发言人匹配，不限于界面已加载的记录。每次最多检查 1,500 条、最多返回 100 条；结果显示已检查的数量与日期、部分读取或读取上限，点击可核对命中的原文。不是跨会话全库索引。
 - 微信会话可使用现有模型生成按日期或全部可读范围的文本摘要，按实际读取范围确认。来源切换后历史引用作废；外部模型须确认目的地及文字范围后才会收到内容。不发送附件，不新增自动化任务。
-- 已显式分享给本机 API 的微信连接可用 `GET /api/v2/sources/:sourceId/conversations/:conversationId/search?q=关键词` 查询；检查实际覆盖字段。自动取钥、图片和语音解码及跨会话全库搜索仍未接入。
+- 历史版本曾提供单会话限量搜索；当前用 `POST /api/v2/query/search`，并检查覆盖字段。
 
 ### 1.4.5 微信跨会话搜索
 
 - 在 **会话 → 微信 → 跨会话搜索**，按正文或发言人查询当前已连接账号，不依赖预先加载聊天。命中标注会话、发言人和时间，点击查看原文；同名会话不合并。
 - 从最近最多 30 个会话轮流读取，每次合计最多检查 4,500 条消息、最多返回 100 条命中。显示实际检查的会话数、读取条数和日期范围；达到预算或部分读取失败时明确提示，不等同于全库索引。
-- 已在本机明确分享的微信来源可调用 `GET /api/v2/sources/:sourceId/search?q=关键词`；接口返回 `hits`（会话与消息）和 `coverage`；从来源列表的 `capabilities.accountSearch` 判断是否支持。
+- 历史版本曾提供跨会话限量搜索；当前用 `POST /api/v2/query/search`，从来源列表的 `capabilities.pagedSearch` 判断是否支持。
 
 ### 1.4.6 微信本地连接引导
 

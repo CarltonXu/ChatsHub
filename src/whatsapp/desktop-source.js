@@ -6,6 +6,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const os = require('node:os');
 const { pathToFileURL } = require('node:url');
+const {groupId,normalizeMembers}=require('./reader-group');
 const {documentTypes,sourceIdentity}=require('../archive/attachment-formats');
 const archiveMediaKinds={jpg:'image',jpeg:'image',png:'image',gif:'image',webp:'image',avif:'image',heic:'image',heif:'image',tif:'image',tiff:'image',mp4:'video',mov:'video',m4a:'audio',wav:'audio',ogg:'audio',opus:'audio',mp3:'audio'};
 const archivePlayable=new Set(['jpg','png','gif','webp','avif','mp4','m4a','wav','ogg','mp3']);
@@ -24,7 +25,7 @@ function createDesktopSource(filename = defaultDesktopPath()) {
   let members = new Set();
   let mediaColumns = new Set();
   let groupInfoColumns = new Set();
-  let people = new Map();
+  let people = new Map(), contactNames=new Map();
   let account = null;
   let avatarCache = new Map();
   const root = path.dirname(filename);
@@ -152,7 +153,7 @@ function createDesktopSource(filename = defaultDesktopPath()) {
     return stdout.trim() ? JSON.parse(stdout) : [];
   }
   const timestamp = (n) => n == null || !Number.isFinite(Number(n)) ? null : Math.floor(Number(n) + epoch);
-  function message(row) {
+  function message(row,{localMedia=true}={}) {
     const ts = timestamp(row.date);
     const time = ts === null ? null : new Date(ts * 1000);
     const group = row.id.endsWith('@g.us');
@@ -160,8 +161,9 @@ function createDesktopSource(filename = defaultDesktopPath()) {
     const person = lookupPerson(senderId);
     const sender = humanName(person?.name) || humanName(row.memberName) || humanName(row.sender)
       || (!group ? humanName(row.name) : null);
-    const type = row.messageType === 1 || row.mediaPath ? 'image' : (row.messageType ? 'media' : 'chat');
-    const resolvedMedia = resolveMediaFile(row.mediaPath);
+    const ext=path.extname(row.mediaPath||'').slice(1).toLowerCase();
+    const type=row.messageType===8?'document':({1:'image',2:'video',3:'audio'})[row.messageType]||(Object.hasOwn(archiveMediaKinds,ext)?archiveMediaKinds[ext]:null)||(row.messageType||row.mediaPath?'media':'chat');
+    const resolvedMedia = localMedia?resolveMediaFile(row.mediaPath):null;
     const mediaUrl = resolvedMedia ? pathToFileURL(resolvedMedia).href : null;
     const mentions = [];
     for (const match of String(row.body || '').matchAll(/@(\d{5,})/g)) {
@@ -172,7 +174,7 @@ function createDesktopSource(filename = defaultDesktopPath()) {
     return { id: String(row.mid), from: row.fromId || (row.own ? null : row.id), to: null,
       fromMe: !!row.own, author: senderId, senderName: row.own ? '我' : sender,
       avatarPath: row.own ? null : person?.avatarPath || row.memberAvatar || null,
-      body: row.body || '', hasMedia: type !== 'chat', type, mediaPath: row.mediaPath || null, mediaUrl, timestamp: ts,
+      body: row.body || '', hasMedia: type !== 'chat', type, mediaPath: localMedia?row.mediaPath||null:null, mediaUrl, timestamp: ts,
       mentions, time: time && Number.isFinite(time.valueOf()) ? time.toISOString() : null };
   }
   function summary(row) {
@@ -192,7 +194,8 @@ function createDesktopSource(filename = defaultDesktopPath()) {
     ${memberJoin() ? ref('g', avatarField(members)) : 'NULL'} memberAvatar,
     ${ref('m', pick(columns, ['ZMESSAGETYPE']))} messageType,
     ${mediaJoin() ? `COALESCE(${ref('mi',pick(mediaColumns,['ZMEDIALOCALPATH']))}, ${ref('mi',pick(mediaColumns,['ZTHUMBNAILLOCALPATH']))})` : 'NULL'} mediaPath`;
-  const chatAvatar = () => `${groupInfoJoin() ? 'gi.ZPICTUREPATH' : 'NULL'} chatAvatar`;
+  const chatAvatar = () => `${groupInfoJoin()&&groupInfoColumns.has('ZPICTUREPATH')?'gi.ZPICTUREPATH':'NULL'} chatAvatar`;
+  const rosterSupported=()=>members.has('ZCHATSESSION')&&!!pick(members,['ZMEMBERJID','ZJID']);
   async function chatPayload(rows) {
     const items = rows.map(summary);
     const pictures = await avatars(items.flatMap((chat) => chat.lastMessage ? [chat, chat.lastMessage] : [chat]));
@@ -229,7 +232,7 @@ function createDesktopSource(filename = defaultDesktopPath()) {
         throw new Error('此数据库的结构与当前支持的 WhatsApp Desktop 版本不兼容。');
       }
       members = new Set((await query('PRAGMA table_info(ZWAGROUPMEMBER);')).map((r) => r.name));
-      people = new Map();
+      people = new Map();contactNames=new Map();
       account = null;
       avatarCache = new Map();
       // Only match explicit identifiers; never infer the logged-in user from recent senders.
@@ -262,6 +265,10 @@ function createDesktopSource(filename = defaultDesktopPath()) {
           const self = pick(cols, ['ZISME', 'ZISSELF', 'ZISSELFCHAT']);
           const rows = await query(`SELECT p.${id} id, ${ref('p', name)} name, ${ref('p', photo)} avatarPath, ${ref('p', self)} own FROM ${table} p WHERE p.${id} IS NOT NULL LIMIT 20000;`);
           for (const row of rows) {
+            if(['ZWACONTACT','ZWAPROFILEPUSHNAME'].includes(table)){
+              const display=humanName(row.name);
+              if(display&&typeof row.id==='string'&&!contactNames.has(row.id))contactNames.set(row.id,display);
+            }
             const previous = people.get(row.id);
             people.set(row.id, { name: humanName(row.name) || previous?.name, avatarPath: row.avatarPath || previous?.avatarPath });
             if (row.own === 1 && typeof row.id === 'string' && /@(c\.us|s\.whatsapp\.net|lid)$/.test(row.id)) {
@@ -286,13 +293,34 @@ function createDesktopSource(filename = defaultDesktopPath()) {
       }
 
     },
+    supportsGroupMembers:rosterSupported,
+    async groupMembers(chatId){
+      if(!groupId(chatId))return {ok:false,error:'not_a_group'};
+      if(!rosterSupported())return {ok:false,error:'group_snapshot_unavailable'};
+      const [chat]=await query(`SELECT s.Z_PK pk FROM ZWACHATSESSION s WHERE ${visible} AND s.ZCONTACTJID=${quote(chatId)} LIMIT 1;`);
+      if(!chat)return {ok:false,error:'chat_not_found'};
+      if(!Number.isSafeInteger(chat.pk))return {ok:false,error:'group_snapshot_unavailable'};
+      const jid=pick(members,['ZMEMBERJID','ZJID']);
+      const name=pick(members,['ZCONTACTNAME','ZDISPLAYNAME','ZNAME','ZPUSHNAME','ZFIRSTNAME']);
+      const active=members.has('ZISACTIVE')?' AND g.ZISACTIVE=1':'';
+      // Only use explicit roster rows for this conversation, not past senders.
+      const rows=await query(`SELECT g.${jid} id,${ref('g',name)} name FROM ZWAGROUPMEMBER g WHERE g.ZCHATSESSION=${chat.pk}${active} LIMIT 10001;`);
+      if(rows.length>10000)return {ok:false,error:'group_snapshot_unavailable'};
+      const roster=normalizeMembers(rows.map(({id,name})=>({id,name:humanName(name)||lookupPerson(id)?.name})));
+      if(!roster.length)return {ok:false,error:'group_snapshot_unavailable'};
+      return {ok:true,scope:members.has('ZISACTIVE')?'desktop_active_group_roster':'desktop_group_roster',members:roster};
+    },
     async listChats(limit,{metadataOnly=false,recentOnly=false}={}) {
       const limitClause = limit === 'all' ? '' : `LIMIT ${countLimit(limit, 200)}`;
       if (metadataOnly) {
-        const rows=await query(`SELECT s.ZCONTACTJID id,s.ZPARTNERNAME name,m.ZMESSAGEDATE date,COUNT(*) OVER() total
+        const activity=sessions.has('ZLASTMESSAGEDATE')?`COALESCE(MAX(s.ZLASTMESSAGEDATE,m.ZMESSAGEDATE),s.ZLASTMESSAGEDATE,m.ZMESSAGEDATE)`:'m.ZMESSAGEDATE';
+        const rows=await query(`SELECT s.ZCONTACTJID id,s.ZPARTNERNAME name,${activity} date,COUNT(*) OVER() total
           FROM ZWACHATSESSION s LEFT JOIN ZWAMESSAGE m ON m.Z_PK=(SELECT x.Z_PK FROM ZWAMESSAGE x WHERE x.ZCHATSESSION=s.Z_PK ORDER BY x.ZMESSAGEDATE DESC,x.Z_PK DESC LIMIT 1)
-          WHERE ${visible} ORDER BY m.ZMESSAGEDATE DESC,s.Z_PK DESC ${limitClause};`);
-        return result({count:rows.length,total:rows[0]?.total || 0,chats:rows.map((row)=>({id:row.id,name:row.name || row.id,isGroup:row.id.endsWith('@g.us'),lastMessageTime:row.date == null ? null : Math.floor(row.date+epoch)}))});
+          WHERE ${visible} ORDER BY date DESC,s.Z_PK DESC ${limitClause};`);
+        return result({count:rows.length,total:rows[0]?.total||0,chats:rows.map(row=>{
+          const nickname=contactNames.get(row.id)||lookupPerson(row.id)?.name;
+          return {id:row.id,name:row.name||nickname||row.id,...(nickname?{nickname}:{}),isGroup:row.id.endsWith('@g.us'),lastMessageTime:timestamp(row.date)};
+        })});
       }
       const rows = await query(`SELECT s.ZCONTACTJID id, s.ZPARTNERNAME name, ${chatAvatar()}, ${messageFields()}, COUNT(*) OVER() total
         FROM ZWACHATSESSION s ${groupInfoJoin()} LEFT JOIN ZWAMESSAGE m ON m.Z_PK = (SELECT x.Z_PK FROM ZWAMESSAGE x
@@ -314,10 +342,10 @@ function createDesktopSource(filename = defaultDesktopPath()) {
       if (!chat) return { ok: false, source: 'desktop', error: 'chat_not_found' };
       const max = limit === 'all' ? 5000 : countLimit(limit, 500);
       const rows = await query(`SELECT s.ZCONTACTJID id, s.ZPARTNERNAME name, ${messageFields()} FROM ZWAMESSAGE m JOIN ZWACHATSESSION s ON s.Z_PK=m.ZCHATSESSION
-        ${mediaJoin()} ${memberJoin()} WHERE s.ZCONTACTJID=${quote(chatId)}${Number.isSafeInteger(range.from)&&range.from>0?` AND m.ZMESSAGEDATE>=${range.from-epoch}`:''}${Number.isSafeInteger(range.until)&&range.until>0?` AND m.ZMESSAGEDATE<${range.until-epoch}`:''} ORDER BY m.ZMESSAGEDATE DESC, m.Z_PK DESC LIMIT ${max + 1} OFFSET ${offset};`);
+        ${mediaJoin()} ${memberJoin()} WHERE s.ZCONTACTJID=${quote(chatId)}${Number.isSafeInteger(range.from)&&range.from>0?` AND m.ZMESSAGEDATE>=${range.from-epoch}`:''}${Number.isSafeInteger(range.until)&&range.until>0?` AND m.ZMESSAGEDATE<${range.until-epoch}`:''}${apiPage?' GROUP BY m.Z_PK':''} ORDER BY m.ZMESSAGEDATE DESC, m.Z_PK DESC LIMIT ${max + 1} OFFSET ${offset};`);
       if (apiPage) return result({ chat: {id:chat.id,name:chat.name,isGroup:chat.id.endsWith('@g.us')}, coverage:'desktop_database',
         nextOffset:rows.length > max ? offset+max : null, complete:rows.length <= max,
-        messages:rows.slice(0,max).reverse().map((row)=>message({...row,mediaPath:null})) });
+        messages:rows.slice(0,max).reverse().map(row=>message(row,{localMedia:false})) });
       if (recentOnly) return result({ complete:rows.length<=max, messages:rows.slice(0,max).reverse().map(row=>{const {avatarPath,...item}=message(row);return item;}) });
       return result({ chat: (await chatPayload([chat]))[0], count: Math.min(rows.length, max), requestedLimit: limit,
         complete: rows.length <= max, messages: await avatars(rows.slice(0, max).reverse().map(message)) });
@@ -382,23 +410,36 @@ function createDesktopSource(filename = defaultDesktopPath()) {
         return { id: m.id, body: m.body, timestamp: m.timestamp, senderName: m.senderName, fromMe: m.fromMe, type: m.type };
       }) };
     },
-    async exportImage(chatId, id) {
-      if (!mediaJoin() || !/^\d{1,16}$/.test(id) || !Number.isSafeInteger(Number(id))) return null;
-      const [row] = await query(`SELECT COALESCE(mi.ZMEDIALOCALPATH, mi.ZTHUMBNAILLOCALPATH) candidate FROM ZWAMESSAGE m JOIN ZWACHATSESSION s ON m.ZCHATSESSION=s.Z_PK ${mediaJoin()} WHERE ${visible} AND s.ZCONTACTJID=${quote(chatId)} AND m.Z_PK=${Number(id)} LIMIT 1;`);
-      const candidate = resolveMediaFile(row?.candidate);
-      if (!candidate) return null;
-      try {
-        const base = await fs.realpath(root), file = await fs.realpath(candidate);
-        const relative = path.relative(base,file);
-        return relative && !path.isAbsolute(relative) && !relative.startsWith('..'+path.sep) && relative !== '..' ? file : null;
-      } catch { return null; }
+    async readerMediaFile(chatId,id,kind){
+      if(!['image','audio'].includes(kind)||!mediaColumns.has('ZMEDIALOCALPATH')&&!mediaColumns.has('ZTHUMBNAILLOCALPATH')||
+         !mediaJoin()||!/^\d{1,16}$/.test(id)||!Number.isSafeInteger(Number(id)))return null;
+      const rows=await query(`SELECT ${ref('mi',pick(mediaColumns,['ZMEDIALOCALPATH']))} mediaPath,${ref('mi',pick(mediaColumns,['ZTHUMBNAILLOCALPATH']))} thumb,
+        ${ref('m',pick(columns,['ZMESSAGETYPE']))} messageType FROM ZWAMESSAGE m JOIN ZWACHATSESSION s ON m.ZCHATSESSION=s.Z_PK ${mediaJoin()}
+        WHERE ${visible} AND s.ZCONTACTJID=${quote(chatId)} AND m.Z_PK=${Number(id)} LIMIT 20;`);
+      const base=await fs.realpath(root);
+      for(const row of rows){
+        const accepted=({1:'image',2:'video',3:'audio',8:'document'})[row.messageType];
+        if(accepted&&accepted!==kind)continue;
+        for(const value of kind==='image'?[row.mediaPath,row.thumb]:[row.mediaPath]){
+          const ext=path.extname(value||'').slice(1).toLowerCase();
+          if(!accepted&&archiveMediaKinds[ext]!==kind)continue;
+          const candidate=resolveMediaFile(value);
+          const file=candidate?await fs.realpath(candidate).catch(()=>null):null;
+          if(!file)continue;
+          const relative=path.relative(base,file);
+          if(relative&&!path.isAbsolute(relative)&&!relative.startsWith('..'+path.sep)&&relative!=='..')return file;
+        }
+      }
+      return null;
     },
-    async messageContext(chatId, id) {
+    async exportImage(chatId,id){return this.readerMediaFile(chatId,id,'image');},
+    async messageContext(chatId,id,{before=12,after=12}={}) {
       if (!/^\d{1,16}$/.test(id) || !Number.isSafeInteger(Number(id))) return [];
+      const older=Number.isInteger(before)&&before>=0&&before<=25?before+1:13, newer=Number.isInteger(after)&&after>=0&&after<=25?after:12;
       const rows = await query(`WITH anchor AS (SELECT COALESCE(m.ZMESSAGEDATE,0) date,m.Z_PK mid,m.ZCHATSESSION session
           FROM ZWAMESSAGE m JOIN ZWACHATSESSION s ON s.Z_PK=m.ZCHATSESSION WHERE ${visible} AND s.ZCONTACTJID=${quote(chatId)} AND m.Z_PK=${Number(id)}),
-        before AS (SELECT m.Z_PK mid FROM ZWAMESSAGE m,anchor a WHERE m.ZCHATSESSION=a.session AND (COALESCE(m.ZMESSAGEDATE,0),m.Z_PK)<=(a.date,a.mid) ORDER BY COALESCE(m.ZMESSAGEDATE,0) DESC,m.Z_PK DESC LIMIT 13),
-        after AS (SELECT m.Z_PK mid FROM ZWAMESSAGE m,anchor a WHERE m.ZCHATSESSION=a.session AND (COALESCE(m.ZMESSAGEDATE,0),m.Z_PK)>(a.date,a.mid) ORDER BY COALESCE(m.ZMESSAGEDATE,0),m.Z_PK LIMIT 12)
+        before AS (SELECT m.Z_PK mid FROM ZWAMESSAGE m,anchor a WHERE m.ZCHATSESSION=a.session AND (COALESCE(m.ZMESSAGEDATE,0),m.Z_PK)<=(a.date,a.mid) ORDER BY COALESCE(m.ZMESSAGEDATE,0) DESC,m.Z_PK DESC LIMIT ${older}),
+        after AS (SELECT m.Z_PK mid FROM ZWAMESSAGE m,anchor a WHERE m.ZCHATSESSION=a.session AND (COALESCE(m.ZMESSAGEDATE,0),m.Z_PK)>(a.date,a.mid) ORDER BY COALESCE(m.ZMESSAGEDATE,0),m.Z_PK LIMIT ${newer})
         SELECT s.ZCONTACTJID id,s.ZPARTNERNAME name,${messageFields()}
         FROM ZWAMESSAGE m JOIN ZWACHATSESSION s ON s.Z_PK=m.ZCHATSESSION ${mediaJoin()} ${memberJoin()}
         WHERE m.Z_PK IN (SELECT mid FROM before UNION ALL SELECT mid FROM after) ORDER BY m.ZMESSAGEDATE,m.Z_PK;`);
@@ -411,7 +452,11 @@ function createDesktopSource(filename = defaultDesktopPath()) {
       return result({ count: rows.length, total: rows[0]?.total || 0, scope: 'chat_participants', contacts: rows.map((r) => ({ id: r.id, name: r.name || r.id, number: null, isGroup: r.id.endsWith('@g.us'), isMyContact: null })) });
     },
     async workspaceSearch(f, page) {
-      const where = [visible, `(instr(lower(COALESCE(m.ZTEXT,'')),lower(${quote(f.q)}))>0 OR instr(lower(COALESCE(s.ZPARTNERNAME,'')),lower(${quote(f.q)}))>0 OR ${quote(f.q)}='')`];
+      const needle=quote(f.q);
+      const fields=f.reader?['m.ZTEXT',ref('m',pick(columns,['ZPUSHNAME'])),ref('m',pick(columns,['ZFROMJID'])),
+        ...(memberJoin()?[ref('g',pick(members,['ZCONTACTNAME','ZDISPLAYNAME','ZNAME','ZPUSHNAME'])),ref('g',pick(members,['ZMEMBERJID','ZJID']))]:[])]:['m.ZTEXT','s.ZPARTNERNAME'];
+      const match=fields.map(field=>`instr(lower(COALESCE(${field},'')),lower(${needle}))>0`).join(' OR ');
+      const where=[visible,`(${match} OR ${needle}='')`];
       if (f.chatId) where.push(`s.ZCONTACTJID=${quote(f.chatId)}`);
       if (f.from) where.push(`m.ZMESSAGEDATE>=${f.from - epoch}`);
       if (f.until) where.push(`m.ZMESSAGEDATE<${f.until - epoch}`);
@@ -425,7 +470,7 @@ function createDesktopSource(filename = defaultDesktopPath()) {
       const offset=page&&Number.isInteger(page.offset)&&page.offset>=0?page.offset:0;
       const rows = await query(`SELECT s.ZCONTACTJID id,s.ZPARTNERNAME name,${messageFields()}
         FROM ZWAMESSAGE m JOIN ZWACHATSESSION s ON s.Z_PK=m.ZCHATSESSION ${mediaJoin()} ${memberJoin()}
-        WHERE ${where.join(' AND ')} ORDER BY m.ZMESSAGEDATE DESC,m.Z_PK DESC LIMIT ${f.sender ? 5001 : limit+1} OFFSET ${offset};`);
+        WHERE ${where.join(' AND ')} GROUP BY m.Z_PK ORDER BY m.ZMESSAGEDATE DESC,m.Z_PK DESC LIMIT ${f.sender ? 5001 : limit+1} OFFSET ${offset};`);
       const hits = rows.flatMap((row) => {
         const { avatarPath, mediaPath, mediaUrl, ...item } = message(row);
         if (f.sender && !String(item.senderName || item.author || '').toLowerCase().includes(f.sender.toLowerCase())) return [];

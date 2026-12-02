@@ -47,12 +47,15 @@ async function main() {
     assert.match(display.messages[0].avatarUrl, /^data:image\/jpeg;base64,/);
     assert.equal((await source.messages('fixture@chatroom', 1)).messages[0].avatarUrl, undefined);
     assert.deepEqual(conversations.categoryCounts, { group: 1, contact: 0, channel: 0, other: 0 });
+    const alias=require('node:crypto').createHash('md5').update('fixture@chatroom').digest('hex');
+    assert.equal(await source.resolveConversation(alias.toUpperCase()),'fixture@chatroom');
+    await assert.rejects(source.resolveConversation('0'.repeat(32)),{message:'chat_not_found'});
     await assert.rejects(source.image('not-issued', 'fixture@chatroom'), { message: 'image_not_loaded' });
     const fullReader = async (_r, _db, _key, action) => action === 'sessions'
       ? Array.from({ length: 235 }, (_, i) => ({ username: `fixture_${i}`, nickname: `示例 ${i}` })) : {};
     const fullSource = await createWechatSource({ directory: account, direct: true, key, reader: fullReader });
     try {
-      assert.equal((await fullSource.conversations(100)).nextOffset, 100, 'V2 pagination remains available');
+      assert.equal((await fullSource.conversations(100)).nextOffset, 100, 'desktop conversation paging remains available');
       for (let refresh = 0; refresh < 2; refresh++) {
         const full = await fullSource.conversations('all');
         assert.equal(full.chats.length, 235);
@@ -149,10 +152,11 @@ async function main() {
       assert.deepEqual(third.messages.map((r)=>r.body),['row5','row4']);
       assert.equal(third.nextAnchor,null);
       assert.deepEqual(slices,[['messages',0,undefined],['messages-range',1,'0:103'],['messages-range',1,'0:102']]);
-      const found = await stable.search('history','row',undefined,{from:101,until:103});
-      assert.deepEqual(found.messages.map((row)=>row.timestamp),[102,101]);
-      assert.equal(found.contexts[found.messages[0].id].length,2);
-      assert.equal(found.coverage.exhausted,true);
+      const stream=stable.workspaceSearch('row',{chatId:'history',signal:new AbortController().signal,range:{from:101,until:103}});
+      const found=(await stream.next()).value;
+      assert.deepEqual(found.hits.map(({message})=>message.timestamp),[102,101]);
+      assert.equal(found.hasMore,false);
+      await stream.return();
     } finally { await stable.stop(); }
     let releaseRunning;
     const hold = new Promise((resolve) => { releaseRunning = resolve; });

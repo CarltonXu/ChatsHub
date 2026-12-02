@@ -24,6 +24,7 @@ const fs = require('fs');
 const http = require('http');
 const express = require('express');
 const { Client, LocalAuth } = require('whatsapp-web.js');
+const {createWebGroupReader}=require('./reader-group');
 const { createDesktopSource } = require('./desktop-source');
 const { openWebCache } = require('./web-cache');
 const { embeddedSender, resolveWhatsAppSender } = require('./sender-identity');
@@ -36,7 +37,9 @@ const { probeWebPage,safePageProbe,webPhase,phaseLabel,diagnosticsLine } = requi
 const { modes, findBrowsers, browserCandidates, startupFailure, browserReadError } = require('./browser-options');
 
 const { createAuditMiddleware } = require('../api/api-audit');
-const {imageMime,MAX_IMAGE}=require('../api/reader-evidence');
+const {MAX_IMAGE}=require('../api/reader-evidence');
+const {MAX_AUDIO,decodeWebAsset,readLocalAsset,imageAsset,createVoiceReader}=require('./reader-media');
+const {MAX_WEB_PAGE_WINDOW,bounded:boundedWeb,searchWebHistory}=require('./reader-web-history');
 const { createSourceRegistry, mountSourceRoutes } = require('../api/source-registry');
 
 async function startService(opts) {
@@ -79,6 +82,7 @@ async function startService(opts) {
   const releasedClients = new WeakSet();
   let webStart;
 
+  const mediaJobs=new Map();
   let startedAt = null;
   const cacheRoot = path.join(userDataPath, 'web-cache');
   let cacheEnabled = !desktop && opts.webCache === true;
@@ -669,7 +673,7 @@ async function startService(opts) {
       update('reading', limit === 'all' ? '：向 Web 客户端读取全部可用会话' : `：向 Web 客户端读取（最多显示 ${limit} 项）`);
       const chats = await Promise.race([
         source.getChats(),
-        new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Web 客户端 30 秒内未返回会话')), 30000); }),
+        new Promise((_, reject) => {const ms=options.readerDirectory?8000:30000;timer=setTimeout(()=>reject(new Error(`Web 客户端 ${ms/1000} 秒内未返回会话`)),ms);}),
       ]);
       update('formatting', `：收到 ${chats.length} 项，按最近消息排序并整理摘要`, { total: chats.length });
       const contactCache = new Map();
@@ -688,7 +692,7 @@ async function startService(opts) {
         return {ok:true,chats,total:sorted.length,count:chats.length};
       }
       if (options.metadataOnly) {
-        const brief=selected.map((item)=>({id:item.id?._serialized,name:item.name,isGroup:!!item.isGroup,lastMessageTime:item.lastMessage?.timestamp || null})).filter((item)=>item.id);
+        const brief=selected.map((item)=>({id:item.id?._serialized,name:item.name,isGroup:!!item.isGroup,lastMessageTime:item.lastMessage?.timestamp||(Number.isFinite(item.timestamp)&&item.timestamp>0?item.timestamp:null)})).filter((item)=>item.id);
         return {ok:true,chats:brief,total:brief.length,count:brief.length};
       }
       const out = [];
@@ -721,9 +725,11 @@ async function startService(opts) {
       return data;
     }
     const source = client, store = cache, revision = deltaRevision;
-    const chat = await source.getChatById(chatId);
+    const chat=await (apiPage?boundedWeb(()=>source.getChatById(chatId)):source.getChatById(chatId));
+    if(!chat||chat.id?._serialized!==chatId)return {ok:false,error:'chat_not_found'};
     const historyEnd = historyOffset == null ? null : Math.min(5001, historyOffset + limit + 1);
-    let messages = await chat.fetchMessages({ limit: historyEnd ?? limit });
+    let messages=await (apiPage?boundedWeb(()=>chat.fetchMessages({limit:historyEnd??limit})):chat.fetchMessages({limit:historyEnd??limit}));
+    if(apiPage&&(source!==client||stopping))throw new Error('source_changed');
     const historyLimited = historyEnd === 5001 && messages.length === 5001;
     const historyComplete = historyEnd == null ? null : messages.length <= historyOffset + limit && !historyLimited;
     if (historyEnd != null) messages = messages.slice(Math.max(0, messages.length - historyOffset - limit), Math.max(0, messages.length - historyOffset));
@@ -755,6 +761,8 @@ async function startService(opts) {
     })));
   }
 
+  const voiceRuntime=process.platform==='darwin'&&!!opts.voiceResources&&fs.existsSync(path.join(opts.voiceResources,'wechat-speech'));
+  const webGroupMembers=createWebGroupReader({currentClient:()=>!stopping&&clientState==='ready'?client:null});
   let revokeSource, sourceAccount, sourceReady;
   const sourceShared = () => opts.apiAccess?.() === true;
   function updateRegisteredSource() {
@@ -767,42 +775,54 @@ async function startService(opts) {
     sourceReady = ready;
     revokeSource = registry.register({ provider: 'whatsapp', mode: sourceMode, account, shared: sourceShared(), adapter: {
       ready: () => !stopping && clientState === 'ready' && (myInfo?.wid||null)===account,
-      conversationPagination: true,
-      async conversations(limit,offset=0) {
-        const result=await readChats('all',undefined,{preferCache:true,metadataOnly:true});
-        if (!result.ok) return result;
-        return {...result,chats:result.chats.slice(offset,offset+limit),nextOffset:offset+limit<result.chats.length ? offset+limit : null};
+      async readerConversations(){
+        const live=await readChats('all',undefined,{metadataOnly:true,readerDirectory:true});
+        if(live.ok||desktop||!cache)return live;
+        const cached=await readChats('all',undefined,{preferCache:true,metadataOnly:true,readerDirectory:true});
+        return cached.cached?{...cached,partial:true}:cached;
       },
+      groupMembers:desktop?id=>desktop.groupMembers(id):webGroupMembers,
       async conversationInfo(id) {
         const data=await readChats('all',undefined,{preferCache:true,metadataOnly:true});
         if (!data.ok) return data;
         const conversation=data.chats.find((row)=>row.id===id);
         return conversation ? {ok:true,conversation} : {ok:false,error:'chat_not_found'};
       },
-      messagePagination: !!desktop,
-      messages: (id,limit,offset=0) => desktop ? desktop.getMessages(id,limit,{offset,apiPage:true}) : readMessages(id,limit,{apiPage:true}),
-      readerImage:desktop?async(id,chatId)=>{
-        const file=await desktop.exportImage(chatId,id);
-        if(!file)return null;
-        const handle=await fs.promises.open(file,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);
-        try{
-          const stat=await handle.stat();
-          if(!stat.isFile())throw new Error('image_format');
-          if(stat.size>MAX_IMAGE)throw new Error('image_too_large');
-          const bytes=Buffer.alloc(stat.size);
-          let read=0;
-          while(read<bytes.length){const chunk=await handle.read(bytes,read,bytes.length-read,read);if(!chunk.bytesRead)break;read+=chunk.bytesRead;}
-          const mime=imageMime(bytes);
-          if(read!==stat.size||!mime)throw new Error('image_format');
-          return {url:`data:${mime};base64,${bytes.toString('base64')}`};
-        }finally{await handle.close();}
-      }:undefined,
-      readerContext:desktop?async(chat,id)=>(await desktop.messageContext(chat,id)):undefined,
+      messagePagination:true,
+      messages:async(id,limit,offset=0)=>{
+        if(desktop)return desktop.getMessages(id,limit,{offset,apiPage:true});
+        if(offset>=MAX_WEB_PAGE_WINDOW)return {ok:true,messages:[],nextOffset:null,complete:false,coverage:'web_recent_window'};
+        const size=Math.min(limit,MAX_WEB_PAGE_WINDOW-offset);
+        const page=await readMessages(id,size,{apiPage:true,historyOffset:offset});
+        if(!page.ok)return page;
+        return {...page,coverage:'web_recent_window',nextOffset:!page.complete&&offset+size<MAX_WEB_PAGE_WINDOW?offset+size:null};
+      },
+      readerImage:async(id,chat)=>imageAsset(desktop?await readLocalAsset(await desktop.readerMediaFile(chat,id,'image'),MAX_IMAGE,'image_too_large'):
+        decodeWebAsset(await readWebMedia(chat,id,'image'),MAX_IMAGE,'image_too_large')),
+      readerVoice:createVoiceReader({resources:opts.voiceResources,available:()=>voiceRuntime,load:async(id,chat)=>desktop?
+        readLocalAsset(await desktop.readerMediaFile(chat,id,'audio'),MAX_AUDIO,'voice_too_large'):
+        decodeWebAsset(await readWebMedia(chat,id,'audio'),MAX_AUDIO,'voice_too_large')}),
+      readerContext:desktop?(chat,id,_ts,window)=>desktop.messageContext(chat,id,window):async(chat,id,_ts,window)=>{
+        const captured=cache;
+        if(captured){
+          const messages=await captured.messageContext(chat,id,window);
+          if(captured!==cache)throw new Error('source_changed');
+          if(messages.some(row=>row.id===id))return {messages,scope:'web_cache',partial:true};
+        }
+        const page=await readMessages(chat,500,{apiPage:true,historyOffset:0,recentOnly:true});
+        return {messages:page.ok?page.messages:[],scope:'web_recent_window',partial:true};
+      },
       rangeMessages:desktop?(id,limit,offset,range)=>desktop.getMessages(id,limit,{offset,range,apiPage:true}):undefined,
-      supports: (method) => !['searchAccount','readerSearch'].includes(method) || (!!desktop || !!cache),
+      supports: method=>method==='groupMembers'?(!desktop||desktop.supportsGroupMembers()):method==='readerVoice'?voiceRuntime:true,
       async *readerSearch(q,{chatId,signal,range,pageSize}){
         const captured=cache;
-        const f={q,chatId,kind:'all',type:'all',sender:'',...range};
+        if(!desktop&&!captured){
+          const live=client, names=new Map();
+          yield* searchWebHistory({client:live,current:()=>!stopping&&clientState==='ready'?client:null,q,chatId,signal,range,pageSize,
+            normalize:async(row,id)=>({kind:'message',conversation:{id,name:id,isGroup:id.endsWith('@g.us')},message:await messageSummary(row,names,live,false,false)})});
+          return;
+        }
+        const f={q,chatId,kind:'all',type:'all',sender:'',reader:true,...range};
         for(let offset=0;;offset+=pageSize){
           signal.throwIfAborted();
           if(!desktop&&(!captured||captured!==cache))throw new Error('source_changed');
@@ -813,15 +833,6 @@ async function startService(opts) {
             coverage:{scope:desktop?'desktop_database':'web_cache',sourcePartial:!desktop,...(result.coverage?{availableCachedRows:result.coverage.count}:{}),returnedSoFar:offset+result.hits.length}};
           if(!result.more)break;
         }
-      },
-      async searchAccount(q) {
-        const f = { q, kind: 'all', type: 'all', sender: '', from: 0, until: 0 };
-        const captured = cache;
-        if (!desktop && !captured) return { ok: false };
-        const result = desktop ? await desktop.workspaceSearch(f) : await captured.search(f);
-        if (!desktop && captured !== cache) return { ok: false };
-        return { ok: true, hits: result.hits.map(({ chat, message }) => ({ conversation: chat, message })),
-          coverage: { ...(result.coverage || {}), scope: desktop ? 'desktop_database' : 'web_cache', more: !!result.more, returned: result.hits.length } };
       },
     } });
   }
@@ -989,7 +1000,6 @@ async function startService(opts) {
   try { await start(); }
   catch (error) { await stop(); throw error; }
 
-  const mediaJobs = new Map();
   async function readWebMedia(chatId, id, category) {
     const source = client;
     if (!source || stopping || clientState !== 'ready') throw new Error('not_ready');
@@ -997,20 +1007,20 @@ async function startService(opts) {
     if (!Object.hasOwn(types,category)) return null;
     const key = JSON.stringify([chatId,id,category]);
     if (!mediaJobs.has(key)) {
-      if (mediaJobs.size >= 2) throw new Error('busy');
+      if (mediaJobs.size >= 2) throw new Error('source_busy');
       const job = (async () => {
         const m = await source.getMessageById(id);
         if (!m || (m.fromMe ? m.to : m.from) !== chatId || !m.hasMedia || !types[category].includes(m.type) || source !== client || stopping) return null;
         const media = await m.downloadMedia();
         if (source !== client || stopping || !media?.data || typeof media.mimetype !== 'string') return null;
-        if (media.data.length > 16 * 1024 * 1024) throw new Error('media_too_large');
+        if (media.data.length > 16 * 1024 * 1024) throw new Error(category==='image'?'image_too_large':category==='audio'?'voice_too_large':'media_too_large');
         return { data:media.data, mimetype:media.mimetype };
       })().finally(() => mediaJobs.delete(key));
       mediaJobs.set(key,job);
     }
     let timeout;
     try {
-      return await Promise.race([mediaJobs.get(key), new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error('timeout')), 12000); })]);
+      return await Promise.race([mediaJobs.get(key), new Promise((_, reject) => { timeout = setTimeout(() => reject(Object.assign(new Error('source_read_timeout'),{status:503})), 12000); })]);
     } finally { clearTimeout(timeout); }
   }
   return {

@@ -1,6 +1,6 @@
 'use strict';
 const assert = require('node:assert/strict');
-const { searchWechatHistory, searchWechatAccount, searchWechatWorkspace, readWechatSummaryHistory } = require('../src/wechat/wechat-history');
+const { searchWechatWorkspace, readWechatSummaryHistory } = require('../src/wechat/wechat-history');
 
 async function main() {
   const rows = Array.from({ length: 1600 }, (_, i) => ({ id: `msg${i}`, timestamp: 10000 - i,
@@ -9,15 +9,6 @@ async function main() {
     assert.equal(id, 'demo');
     return { ok: true, messages: rows.slice(offset, offset + size).reverse(), nextOffset: offset + size < rows.length ? offset + size : null };
   };
-  const result = await searchWechatHistory(read, 'demo', '目标');
-  assert.deepEqual(result.messages.map((m) => m.id), ['msg230', 'msg300']);
-  assert.equal(result.coverage.scanned, 1500);
-  assert.equal(result.coverage.first, 8501);
-  assert.equal(result.coverage.last, 10000);
-  assert.equal(result.coverage.exhausted, false);
-  assert.ok(result.coverage.reason.includes('上限'));
-  await assert.rejects(searchWechatHistory(read, 'demo', ' '), /搜索词/);
-
   const progress = [];
   const summary = await readWechatSummaryHistory(read, 'demo', { from: 9770, until: 9772 }, 3000, (n) => progress.push(n));
   assert.deepEqual(summary.messages.map((m) => m.id), ['msg229', 'msg230']);
@@ -27,50 +18,18 @@ async function main() {
   assert.equal(partial.messages.length, 300);
   assert.match(partial.reason, /上限/);
 
-  const abort = new AbortController();
-  let queries = 0;
-  await assert.rejects(searchWechatHistory(async (...args) => { queries++; const value = await read(...args); abort.abort(); return value; }, 'demo', '目标', abort.signal), /取消/);
-  assert.equal(queries, 1);
-  const interrupted = await searchWechatHistory(async (...args) => {
-    if (args[2] >= 300) throw new Error('fixture');
-    return read(...args);
-  }, 'demo', '目标');
-  assert.equal(interrupted.coverage.scanned, 300);
-  assert.match(interrupted.coverage.reason, /部分/);
-  assert.deepEqual(interrupted.messages.map((m) => m.id), ['msg230']);
-  const accountList = async (limit, offset) => {
-    assert.equal(limit, 30);
-    assert.equal(offset, 0);
-    return { ok: true, total: 4, chats: [{ id: 'one', name: '同名群' }, { id: 'two', name: '同名群' }, { id: 'bad', name: '无法读取' }], nextOffset: 3 };
-  };
-  const calls = [], accountProgress = [];
-  const accountRead = async (id, size, offset) => {
-    calls.push([id, offset]);
-    if (id === 'bad') throw new Error('fixture bad chat');
-    if (id === 'one') return { ok: true, messages: rows.slice(offset, offset + size), nextOffset: offset + size < 400 ? offset + size : null };
-    return { ok: true, messages: [{ id: 'msg230', timestamp: 12000, body: '目标，同 ID，不同会话' }], nextOffset: null };
-  };
-  const across = await searchWechatAccount(accountList, accountRead, '目标', undefined, (p) => accountProgress.push(p));
-  assert.deepEqual(calls.slice(0, 4), [['one', 0], ['two', 0], ['bad', 0], ['one', 150]], 'round-robin checks other conversations before deeper pages');
-  assert.deepEqual(across.hits.map((x) => x.conversation.id), ['two', 'one', 'one']);
-  assert.equal(across.hits[0].message.id, across.hits[1].message.id);
-  assert.equal(across.coverage.checkedConversations, 2);
-  assert.equal(across.coverage.totalConversations, 4);
-  assert.equal(across.coverage.failedConversations, 1);
-  assert.equal(across.coverage.exhausted, false);
-  assert.match(across.coverage.reason, /未能完整读取/);
-  assert.deepEqual(accountProgress.at(-1), { checked: 2, scanned: 451 });
-  const complete = await searchWechatAccount(async () => ({ ok: true, chats: [{ id: 'two' }], total: 1 }), accountRead, 'not-found');
-  assert.equal(complete.coverage.exhausted, true);
-  assert.equal(complete.coverage.matches, 0);
-  const capped = await searchWechatAccount(async () => ({ ok: true, chats: [{ id: 'long' }], total: 1 }), async (_id, size, offset) => ({
-    ok: true, messages: Array.from({ length: size }, (_, j) => ({ id: `msg${offset+j}`, body: '目标', timestamp: 9999 - offset - j })), nextOffset: offset + size,
-  }), '目标');
-  assert.equal(capped.coverage.scanned, 4500);
-  assert.equal(capped.hits.length, 100);
-  assert.match(capped.coverage.reason, /上限/);
-  const controller = new AbortController();
-  await assert.rejects(searchWechatAccount(accountList, accountRead, '目标', controller.signal, () => controller.abort()), /取消/);
+  const abort=new AbortController();
+  const canceled=searchWechatWorkspace({chats:[{id:'demo'}],input:'目标',signal:abort.signal,async *readPages(){abort.abort();yield rows;}});
+  await assert.rejects(canceled.next(),{name:'AbortError'});
+  const interrupted=searchWechatWorkspace({chats:[{id:'demo'},{id:'bad'}],input:'目标',async *readPages(id){
+    if(id==='bad')throw new Error('fixture');
+    yield rows.slice(0,320);
+  }});
+  const issue=(await interrupted.next()).value;
+  assert.deepEqual(issue.hits.map(h=>h.message.id),['msg230','msg300']);
+  assert.equal(issue.coverage.failedConversations,1);
+  assert.equal(issue.coverage.scanned,320);
+
   const fixtureChats=Array.from({length:50},(_,i)=>({id:String(i),name:i===48?'目标联系人':`会话${i}`}));
   let visited=0;const updates=[];
   const full=searchWechatWorkspace({chats:fixtureChats,input:'目标',pageSize:1,progress:p=>updates.push(p),async *readPages(id){
@@ -91,6 +50,6 @@ async function main() {
   const deepPage=(await deep.next()).value;
   assert.equal(deepPage.hasMore,false);assert.equal(deepPage.coverage.scanned,2240);
   assert.equal(deepPage.hits[0].message.senderName,'目标成员');
-  console.log('WeChat history passed: previous pages, limits, time filtering, partial and canceled reads.');
+  console.log('WeChat history passed: deep pages, summary bounds, time filtering, partial and canceled reads.');
 }
 main().catch((error) => { console.error(error); process.exitCode = 1; });

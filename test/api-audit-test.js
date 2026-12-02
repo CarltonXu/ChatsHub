@@ -31,7 +31,7 @@ test('captures safe request/response summaries, socket peer, failed and aborted 
   const describe=id=>id==='known'?{provider:'wechat',mode:'local'}:undefined;
   const audit=createAuditMiddleware(store,{describe},'desktop');
   const ticket=store.ticket();
-  const a=req('/api/v2/sources/known/conversations/chat%2Fprivate/messages',{headers:{'x-chatshub-audit-ticket':ticket,'x-forwarded-for':'198.51.100.10', authorization:'Bearer PRIVATE_TOKEN'},query:{q:'私人搜索词',limit:'50',offset:'2',from:'1795500000',raw:'PRIVATE_QUERY'}});
+  const a=req('/api/v2/query/messages',{method:'POST',body:{sourceId:'known',conversationId:'chat/private',q:'私人搜索词',limit:50,offset:2,timeRange:{from:1795500000},raw:'PRIVATE_QUERY'},headers:{'x-chatshub-audit-ticket':ticket,'x-forwarded-for':'198.51.100.10', authorization:'Bearer PRIVATE_TOKEN'}});
   const ar=response();
   audit(a,ar,()=>{
     auditAuthorized(ar);
@@ -39,13 +39,13 @@ test('captures safe request/response summaries, socket peer, failed and aborted 
     ar.setHeader('Content-Length','80');ar.send();
   });
   const first=(await store.query({requestId:idFrom(ar)})).records[0];
-  assert.equal(first.route,'messages');assert.equal(first.apiVersion,2);
+  assert.equal(first.route,'query');assert.equal(first.apiVersion,2);
   assert.deepEqual(first.client,{kind:'debugger',confidence:'verified'});assert.equal(first.ip,'127.0.0.1');
   assert.deepEqual(first.source,{provider:'wechat',mode:'local'});assert.equal(first.conversationRef.length,12);
   assert.deepEqual(first.params,{limit:50,offset:2,from:1795500000,hasKeyword:true});
   assert.deepEqual(first.result,{returned:1,scanned:123,hasMore:true,bytes:80});
   assert.equal(first.status,200);assert.ok(first.elapsedMs>=0);
-  const br=response();audit(req('/api/v2/sources/known/conversations/secret/messages',{headers:{'x-chatshub-audit-ticket':ticket,'user-agent':'curl/9.0 (private machine)'},query:{q:'秘密'}}),br,()=>br.status(401).send());
+  const br=response();audit(req('/api/v2/contacts',{headers:{'x-chatshub-audit-ticket':ticket,'user-agent':'curl/9.0 (private machine)'},query:{q:'秘密'}}),br,()=>br.status(401).send());
   const denied=(await store.query({requestId:idFrom(br)})).records[0];
   assert.deepEqual(denied.client,{kind:'cli',family:'curl',confidence:'inferred'});
   assert.equal(denied.result.errorCode,'unauthorized');assert.equal(denied.params,undefined);assert.equal(denied.source,undefined);

@@ -79,15 +79,17 @@ async function openWebCache(root, account) {
     async thread(id) {
       return (await run(`SELECT data FROM messages WHERE chat=${literal(id)} ORDER BY ts DESC,id DESC LIMIT 200;`)).map((r) => JSON.parse(r.data)).reverse();
     },
-    async messageContext(chatId, id) {
+    async messageContext(chatId,id,{before=12,after=12}={}) {
+      const older=Number.isInteger(before)&&before>=0&&before<=25?before+1:13, newer=Number.isInteger(after)&&after>=0&&after<=25?after:12;
       const rows = await run(`WITH anchor AS (SELECT ts,id FROM messages WHERE chat=${literal(chatId)} AND id=${literal(id)}),
-        before AS (SELECT m.ts,m.id,m.data FROM messages m,anchor a WHERE m.chat=${literal(chatId)} AND (m.ts,m.id)<=(a.ts,a.id) ORDER BY m.ts DESC,m.id DESC LIMIT 13),
-        after AS (SELECT m.ts,m.id,m.data FROM messages m,anchor a WHERE m.chat=${literal(chatId)} AND (m.ts,m.id)>(a.ts,a.id) ORDER BY m.ts,m.id LIMIT 12)
+        before AS (SELECT m.ts,m.id,m.data FROM messages m,anchor a WHERE m.chat=${literal(chatId)} AND (m.ts,m.id)<=(a.ts,a.id) ORDER BY m.ts DESC,m.id DESC LIMIT ${older}),
+        after AS (SELECT m.ts,m.id,m.data FROM messages m,anchor a WHERE m.chat=${literal(chatId)} AND (m.ts,m.id)>(a.ts,a.id) ORDER BY m.ts,m.id LIMIT ${newer})
         SELECT * FROM before UNION ALL SELECT * FROM after ORDER BY ts,id;`);
       return rows.map((r) => JSON.parse(r.data));
     },
     async search(f,page) {
-      const where = [`instr(lower(m.body),lower(${literal(f.q)}))>0 OR instr(lower(COALESCE(json_extract(c.data,'$.name'),'')),lower(${literal(f.q)}))>0`];
+      const field=f.reader?'m.sender':"json_extract(c.data,'$.name')";
+      const where=[`instr(lower(m.body),lower(${literal(f.q)}))>0 OR instr(lower(COALESCE(${field},'')),lower(${literal(f.q)}))>0`];
       if(f.chatId)where.push(`m.chat=${literal(f.chatId)}`);
       if (f.sender) where.push(`instr(lower(m.sender),lower(${literal(f.sender)}))>0`);
       if (f.from) where.push(`m.ts>=${stamp(f.from)}`);

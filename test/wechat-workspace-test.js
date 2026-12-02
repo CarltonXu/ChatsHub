@@ -54,6 +54,7 @@ async function main() {
     wxOpenLink:async(input)=>{richLinks.push(input);return {ok:true};},
     wxSearch:async input=>{
       searchInputs.push(input);
+      if(!input.continue)return {ok:true,hits:[],hasMore:true,coverage:{scanned:3000,matches:0}};
       return {ok:true,hasMore:false,coverage:{totalConversations:2,checkedConversations:2,failedConversations:0,scanned:8100,matches:1},
         hits:[{kind:'message',conversation:{id:'other',name:'另一个会话'},message:{id:'old',senderName:'李明',senderId:'author',body:'历史里的命中',timestamp:9}}]};
     },
@@ -310,7 +311,8 @@ async function main() {
   assert.deepEqual(messageRows().map(row=>row.dataset.messageId),['before','old','after']);
   assert.ok(messageRows()[1].classList.contains('wx-search-jump-target'));assert.equal($('wxLatestMessages').hidden,false);
   $('wxSearchHistory').onclick();$('wxQuery').value='命中';$('wxSearchForm').onsubmit({preventDefault(){}});await tick();
-  assert.equal(searchInputs[1].scope,'conversation');assert.equal(searchInputs[1].id,'other');
+  assert.equal(searchInputs[1].continue,true);assert.equal(searchInputs[1].requestId,searchInputs[0].requestId);
+  assert.equal(searchInputs[2].scope,'conversation');assert.equal(searchInputs[2].id,'other');assert.equal(searchInputs[3].continue,true);
   assert.match($('wxSearchScope').textContent,/全部本机历史/);$('wxSearchDialog').close();
   $('wxLatestMessages').onclick();await tick();
   assert.ok(!messageRows().some(row=>row.dataset.messageId==='old'),'latest view replaces the historical window');

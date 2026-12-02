@@ -453,7 +453,7 @@
             <p id="agentCopyStatus" class="api-feedback" role="status"></p>
           </section>
           <section class="api-directory" aria-labelledby="apiDirectoryTitle">
-            <header><h3 id="apiDirectoryTitle">接口目录</h3><p>按用途查看接口。打开测试面板可先核对参数和 cURL，不会自动发送请求。</p></header>
+            <header><h3 id="apiDirectoryTitle">接口目录</h3><p>常用入口负责最近会话、查找和读取；群聊及标识解析归入会话目录。打开测试面板不会自动发送请求。</p></header>
             <div id="apiCategories" class="api-categories" role="group" aria-label="接口分类"></div>
             <ul id="apiEndpointList" class="api-endpoints"></ul>
           </section>
@@ -1138,7 +1138,8 @@
     <section class="api-console-response" id="apiConsoleResponse" aria-labelledby="apiConsoleResponseTitle">
       <header class="api-console-response-head"><h3 id="apiConsoleResponseTitle">响应正文</h3><div class="api-console-receipt" role="status"><span id="apiConsoleStatus">尚未发送</span><span id="apiConsoleElapsed"></span></div></header>
       <div class="request-region request-region-fill"><img class="api-console-image" id="apiConsoleImage" alt="本次请求返回的消息图片" hidden><pre id="apiConsoleResult" tabindex="0">点击「发送请求」后查看结果</pre></div>
-      <div class="api-audit-receipt"><p id="apiConsoleRunNote" class="api-feedback" role="status"></p><button id="apiConsoleNextCursor" class="quiet" type="button" hidden>填入下一页参数</button><button id="apiConsoleOpenAudit" class="quiet" type="button" hidden>查看审计</button></div>
+      <div id="apiConsoleContextHits" class="api-console-context" aria-label="查看命中消息的上下文" hidden></div>
+      <div class="api-audit-receipt"><p id="apiConsoleRunNote" class="api-feedback" role="status"></p><button id="apiConsoleNextCursor" class="quiet" type="button" hidden>继续搜索</button><button id="apiConsoleOpenAudit" class="quiet" type="button" hidden>查看审计</button></div>
     </section>
   </div>
   <footer class="api-console-actions"><span class="hint">请求发送至本机 ChatsHub</span><button form="apiConsoleForm" type="submit" class="primary api-run" id="apiConsoleRun">发送请求</button></footer>

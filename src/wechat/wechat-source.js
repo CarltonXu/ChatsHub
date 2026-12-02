@@ -6,7 +6,8 @@ const path = require('node:path');
 const { limiter } = require('../archive/media-scheduler');
 const { createWechatReader } = require('./wechat-reader');
 const { startWechatMonitor } = require('./wechat-monitor');
-const { searchWechatHistory, searchWechatAccount, searchWechatWorkspace, readWechatSummaryHistory } = require('./wechat-history');
+const {md5:conversationMd5}=require('../api/conversation-directory');
+const { searchWechatWorkspace, readWechatSummaryHistory } = require('./wechat-history');
 const { locateWechatDocument, locateWechatDocumentForView, canOpenWechatDocument } = require('./wechat-document');
 const { videoLocator, createWechatVideoIndex, locateWechatVideo } = require('./wechat-video');
 const { auditWechatImages } = require('./wechat-image-audit');
@@ -39,7 +40,8 @@ const session = (row) => {
   const unreadCount = nativeUnread({ unreadCount:pick(row,SESSION_UNREAD_COLUMNS) });
   const local=value(row,['last_msg_local_id','lastMsgLocalId']),server=value(row,['last_msg_server_id','lastMsgServerId']);
   const lastMessageKey=local||server, lastMessageIdentity=scopedMessageKey(id,'local',local)||scopedMessageKey(id,'server',server);
-  return { id, name: value(row, ['remark','nickname','nickName','displayName','display_name','name']) || id,
+  const remark=value(row,['remark']),nickname=value(row,['nickname','nickName','displayName','display_name','name']);
+  return { id, name:remark||nickname||id,...(remark?{remark}:{}),...(nickname?{nickname}:{}),
     ...(unreadCount != null && { unreadCount }), ...(lastMessageKey && { lastMessageKey }), ...(lastMessageIdentity && {lastMessageIdentity}),
     preview: value(row, ['summary','last_msg_summary','lastMsgSummary','last_message','lastMessage']).slice(0, 250), isGroup: id.endsWith('@chatroom'), lastMessageTime: epoch(pick(row, ['last_timestamp','lastTimestamp','sort_timestamp','sortTimestamp','last_time','lastTime','lastMsgTime','last_msg_time','nTime'])) };
 };
@@ -184,7 +186,7 @@ async function createWechatSource({ directory, resources, staging, key, reader, 
     }
     let chats, ids;
     const names = new Map();
-    const hydrate = async (usernames, lookup = query, store=names) => {
+    const hydrate = async (usernames, lookup = query, store=names, strict=false) => {
       if (!direct) return;
       // Secondary metadata is bounded and optional; failure must not hide readable messages.
       const batch = [...new Set(usernames.filter((id) => idOk(id) && !store.has(id)))].slice(0, 120);
@@ -198,7 +200,7 @@ async function createWechatSource({ directory, resources, staging, key, reader, 
           const name = result.get(id);
           store.set(id, typeof name === 'string' ? name.trim().slice(0, 256) : '');
         }
-      } catch { for (const id of batch) store.set(id, ''); }
+      } catch(error) { if(strict)throw error;for (const id of batch) store.set(id, ''); }
     };
     const groupCache = new Map();
     const readGroupNames = async (id, lookup = query, store=groupCache) => {
@@ -300,6 +302,7 @@ async function createWechatSource({ directory, resources, staging, key, reader, 
       const lookup=worker?(_r,_db,_key,action,id,limit,offset,_account,extra)=>worker.query(action,id,limit,offset,extra):query;
       const searchNames=new Map(), searchGroups=new Map();
       try{
+        if(chatId&&!ids.has(chatId)&&direct)await readConversations(1,0,{refresh:true});
         const raw=chatId?null:worker?await worker.query('sessions'):null;
         const all=raw?[...new Map(raw.map(session).filter(c=>idOk(c.id)).map(c=>[c.id,c])).values()]
           :chatId?chats:(await readConversations('all',0,{refresh:true})).chats;
@@ -553,7 +556,6 @@ async function createWechatSource({ directory, resources, staging, key, reader, 
       const photos = includeAvatars ? avatarBudget() : null;
       return { ok: true, total: chats.length, categoryCounts: countConversations(chats, 'wechat'), chats: page.map((c) => ({ ...c, name: c.name === c.id ? names.get(c.id) || c.name : c.name, ...(photos ? { avatarUrl: photos.get(c.id) } : {}) })), nextOffset: limit !== 'all' && offset + limit < chats.length ? offset + limit : null };
     });
-    let searchingAccount = false;
     return {
       ready: () => active,
       monitorChanges: direct && nativeReader ? notify=>startWechatMonitor({resources,db,key,account},notify) : undefined,
@@ -562,18 +564,34 @@ async function createWechatSource({ directory, resources, staging, key, reader, 
       workspaceSearch,
       messageWindow,
       conversations: readConversations,
+      readerConversations:({names:withNames,kind='all',through=50}={})=>read(async()=>{
+        if(direct)await refresh();
+        const selected=chats.filter(chat=>kind==='all'||chat.isGroup===(kind==='group'));
+        // Filter-by-name requests must hydrate the full eligible catalog before paging.
+        const needed=withNames?selected:[...selected].sort((a,b)=>(b.lastMessageTime||0)-(a.lastMessageTime||0)||(a.id<b.id?-1:a.id>b.id?1:0)).slice(0,through);
+        const lookups=new Map(),unresolved=needed.filter(chat=>chat.name===chat.id&&!names.get(chat.id));
+        const resolved=new Map();let partial=false;
+        for(let i=0;i<unresolved.length;i+=120){
+          const batch=unresolved.slice(i,i+120);
+          try{await hydrate(batch.map(chat=>chat.id),query,lookups,true);}catch{partial=true;}
+          for(const chat of batch)if(lookups.get(chat.id))resolved.set(chat.id,lookups.get(chat.id));
+        }
+        return {ok:true,partial,chats:selected.map(chat=>({...chat,name:resolved.get(chat.id)||names.get(chat.id)||chat.name}))};
+      }),
+      resolveConversation:input=>read(async()=>{
+        if(ids.has(input))return input;
+        let matches=chats.filter(chat=>conversationMd5(chat.id)===input.toLowerCase());
+        if(!matches.length&&direct){await refresh();matches=chats.filter(chat=>conversationMd5(chat.id)===input.toLowerCase());}
+        if(matches.length>1)throw new Error('conversation_ambiguous');
+        if(!matches.length)throw new Error('chat_not_found');
+        return matches[0].id;
+      }),
       conversationInfo: async (id) => read(async()=>{
         const chat=chats.find((row)=>row.id===id);
         if (!chat) return {ok:false,error:'chat_not_found'};
         await hydrate([id]);
         return {ok:true,conversation:{...chat,name:chat.name === id ? names.get(id) || id : chat.name}};
       }),
-      async searchAccount(q, signal, progress) {
-        if (searchingAccount) throw new Error('source_busy');
-        searchingAccount = true;
-        try { return await searchWechatAccount(readConversations, readMessages, q, signal, progress); }
-        finally { searchingAccount = false; }
-      },
       messages: readMessages,
       rangeMessages:direct?(id,limit,offset,range)=>readMessages(id,limit,offset,{range}):undefined,
       readerSearch:direct?workspaceSearch:undefined,
@@ -894,7 +912,6 @@ async function createWechatSource({ directory, resources, staging, key, reader, 
         if(refresh)for(const digest of record.ids)videoHardlinks.delete(digest);
         return locateWechatVideo(root,record,resolveVideoMapping,undefined,{index:videoIndex,refresh,maxCandidates:3});
       },
-      search: (id, q, signal, range) => searchWechatHistory(readMessages, id, q, signal, range),
       readSummaryHistory: (id, range, cap, progress, signal) => readWechatSummaryHistory(readMessages, id, range, cap, progress, signal),
       stop,
     };

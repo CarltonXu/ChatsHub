@@ -466,15 +466,23 @@ function bindWechat() {
     note.textContent=continuing?'正在继续搜索后续本机记录…':'正在读取微信本机历史…';
     const current=()=>run===searchRun&&searchScope===scope&&scope.valid()&&searchDialog.open;
     try{
-      const r=await window.bridge.wxSearch({scope:scope.chat?'conversation':'account',id:scope.chat?.id,connectionId:scope.connectionId,q:data.query,requestId,continue:continuing});
-      if(!current())return;
-      if(!r?.ok){data.more=false;searchRequest=null;note.textContent=r?.error||'未能搜索微信历史。';return;}
-      data.more=r.hasMore;
-      if(!data.more)searchRequest=null;
-      if(r.hits.length){data.pages.push(r.hits);data.index=data.pages.length-1;renderSearchHits(r.hits);}
-      const c=r.coverage;
-      const failed=c.failedConversations?` · ${listSearchCount(c.failedConversations)} 个会话未能完整读取`:'';
-      note.textContent=`${describeCoverage(c)}${failed}。${data.more?'可继续搜索后续记录。':c.failedConversations?'本次搜索结束，结果仅覆盖已读记录。':'已搜索完本机可读历史。'}`;
+      for(;;){
+        const r=await window.bridge.wxSearch({scope:scope.chat?'conversation':'account',id:scope.chat?.id,connectionId:scope.connectionId,q:data.query,requestId,continue:continuing});
+        if(!current())return;
+        if(!r?.ok){data.more=false;searchRequest=null;note.textContent=r?.error||'未能搜索微信历史。';return;}
+        data.more=r.hasMore;
+        const c=r.coverage;
+        const failed=c.failedConversations?` · ${listSearchCount(c.failedConversations)} 个会话未能完整读取`:'';
+        if(data.more&&!r.hits.length){
+          note.textContent=`${describeCoverage(c)}${failed}。当前批次暂无匹配，正在继续查找更早记录…`;
+          continuing=true;
+          continue;
+        }
+        if(!data.more)searchRequest=null;
+        if(r.hits.length){data.pages.push(r.hits);data.index=data.pages.length-1;renderSearchHits(r.hits);}
+        note.textContent=`${describeCoverage(c)}${failed}。${data.more?'可继续搜索后续记录。':c.failedConversations?'本次搜索结束，结果仅覆盖已读记录。':'已搜索完本机可读历史。'}`;
+        break;
+      }
     }catch{if(current()){data.more=false;cancelSearch();note.textContent='未能读取微信历史。';}}
     finally{if(current()){data.busy=false;updateSearchPager();}}
   }
@@ -484,7 +492,7 @@ function bindWechat() {
     if(!searchDialog.open||searchRequest!==c.requestId||!searchScope?.valid()||!searchData?.busy)return;
     $('wxSearchNote').textContent=`正在搜索本机历史 · ${describeCoverage(c)}`;
     if(c.preview?.length>searchData.preview.length){
-      searchData.preview=c.preview;renderSearchHits(c.preview,false);
+      searchData.preview=c.preview;if(!searchData.pages.length)renderSearchHits(c.preview,false);
     }
   });
   searchDialog.addEventListener('close',()=>{if(!searchDialog.open){cancelSearch();searchRun++;searchScope=searchData=null;$('wxSearchResults').replaceChildren();}});

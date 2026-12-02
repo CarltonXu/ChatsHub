@@ -40,7 +40,7 @@ module.exports = {
   forceCodeSigning:developerId,
   afterPack: './scripts/sign-macos-adhoc.js',
   mac: {
-    extendInfo: { NSSpeechRecognitionUsageDescription: '按需在本机将所选微信语音转成文字，不使用麦克风。' },
+    extendInfo: { NSSpeechRecognitionUsageDescription: '按需在本机将所选聊天语音转成文字，不使用麦克风。' },
     target: macTargets,
     category: 'public.app-category.utilities',
     icon: 'build/ChatsHub.icns',

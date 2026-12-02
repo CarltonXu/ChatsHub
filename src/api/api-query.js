@@ -1,4 +1,5 @@
 'use strict';
+const {canonicalConversation}=require('./conversation-directory');
 const {sendReaderError}=require('./reader-evidence');
 const { auditResult } = require('./api-audit');
 const { planExport, renderConversationDocument } = require('../archive/conversation-archive');
@@ -24,7 +25,13 @@ function mountQueryRoutes(app,{registry,publicMessage}) {
   const post = (path,run) => app.post(`/api/v2${path}`,async(req,res)=>{
     if(inflight>=2)return sendReaderError(res,fail('query_busy',429));
     inflight++;
-    try { await run(req.body,res); }
+    try {
+      const body=req.body;
+      if(idOk(body?.sourceId)&&idOk(body?.conversationId)){
+        const conversationId=await canonicalConversation(registry,body.sourceId,body.conversationId);
+        await run({...body,conversationId},res);
+      }else await run(body,res);
+    }
     catch(error) { sendReaderError(res,error); }
     finally { inflight--; }
   });
@@ -55,7 +62,7 @@ function mountQueryRoutes(app,{registry,publicMessage}) {
         (!opts.q||[m.body,m.senderName].some(text=>typeof text==='string'&&text.toLocaleLowerCase().includes(opts.q))));
       records.push(...matched);
       next=page.nextOffset>cursor&&page.nextOffset<=100000?page.nextOffset:null;
-      windowEnd=page.nextOffset==null&&(page.complete===true||source.capabilities.messagePagination);
+      windowEnd=page.nextOffset==null&&(page.complete===true||(page.complete===undefined&&source.capabilities.messagePagination));
     }while(next!=null&&records.length<opts.limit&&pages<scan);
     const messages=records.sort((a,b)=>(a.timestamp||0)-(b.timestamp||0)).map(row=>publicMessage(row,sourceId,conversationId));
     const filtered=pages>1?'read_pages':'current_page';
@@ -74,11 +81,13 @@ function mountQueryRoutes(app,{registry,publicMessage}) {
     if(body.timestamp!==undefined){
       if(!integer(body.timestamp,1,253402300799))throw fail('invalid_context');
       const lease=registry.lease(body.sourceId,'readerContext');
-      const rows=await lease.run(body.conversationId,messageId,body.timestamp);
+      const context=await lease.run(body.conversationId,messageId,body.timestamp,{before,after});
+      const rows=Array.isArray(context)?context:context.messages;
       const at=rows.findIndex(row=>row.id===messageId);
       if(at<0)throw fail('message_not_in_page',404);
       const messages=rows.slice(Math.max(0,at-before),at+after+1).map(row=>publicMessage(row,body.sourceId,body.conversationId));
-      return json(res,{ok:true,sourceId:body.sourceId,conversationId:body.conversationId,messageId,messages,coverage:{scope:'message_neighborhood',returned:messages.length}});
+      const cached=context.partial===true;
+      return json(res,{ok:true,sourceId:body.sourceId,conversationId:body.conversationId,messageId,messages,coverage:{scope:cached?context.scope:'message_neighborhood',...(cached?{state:'partial'}:{}),returned:messages.length}});
     }
     const page = await readPage(body,{...opts,exactPage:true,limit:body.limit ?? 200});
     const at = page.messages.findIndex((row)=>row.id === messageId);

@@ -2056,3 +2056,6 @@ input.toggle-switch:checked { background: var(--primary-fill); border-color: var
 .wx-media-glyph { inline-size:18px; block-size:14px; border:1px solid currentColor; border-radius:3px; }
 
 .api-console-image { display:block; max-width:100%; max-height:min(40vh,420px); margin:8px auto; object-fit:contain; border-radius:6px; }
+
+.api-console-context { display:flex; flex-wrap:wrap; gap:6px; max-height:104px; overflow:auto; }
+.api-console-context button { max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; text-align:start; }

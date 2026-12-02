@@ -19,15 +19,17 @@ async function main() {
   assert.match(markup,/<button form="apiConsoleForm" type="submit"[^>]+id="apiConsoleRun"/);
   assert.doesNotMatch(markup,/<details id="apiConsoleExample" open/);
   const viewport={matches:true};
-  let settle, copied, sent=0, onAddress, inspected;
-  const bridge={apiCatalog:catalog,compileApiRequest:buildCatalogRequest,copyText:async(text)=>{copied=text;},testApi:()=>{sent++;return new Promise((resolve)=>{settle=resolve;});}};
+  let settle, copied, sent=0, onAddress, inspected, lastRequest;
+  const bridge={apiCatalog:catalog,compileApiRequest:buildCatalogRequest,copyText:async(text)=>{copied=text;},testApi:request=>{lastRequest=request;sent++;return new Promise((resolve)=>{settle=resolve;});}};
   const window={bridge,matchMedia:()=>viewport,chatshubApiBaseUrl:'http://127.0.0.1:7001',addEventListener(_name,fn){onAddress=fn;},showApiAudit(id){inspected=id;}};
   vm.runInNewContext(js+'\nbuildApiWorkbench();',{
     document:{getElementById:get,createElement:()=>element()},window,
     Option:class {constructor(text,value){this.text=text;this.value=value;}},URLSearchParams,
   });
-  get('apiCategories').children[2]?.onclick();
-  get('apiCategories').children.find(({textContent})=>textContent==='服务').onclick();
+  assert.deepEqual(get('apiEndpointList').children.map(row=>row.children[1].children[0].textContent),['最近活跃会话','查找联系人与群','读取消息','搜索历史']);
+  get('apiCategories').children.find(({textContent})=>textContent==='会话目录').onclick();
+  assert.deepEqual(get('apiEndpointList').children.map(row=>row.children[1].children[0].textContent),['最近活跃会话','查找联系人与群','查找群聊','解析会话标识','群成员快照']);
+  get('apiCategories').children.find(({textContent})=>textContent==='调试').onclick();
   const open = () => get('apiEndpointList').children[0].children[2].onclick();
   open();
   assert.equal(get('apiConsole').dataset.panel,'request');
@@ -68,6 +70,21 @@ async function main() {
   settle({ok:true,status:200,elapsed:18,body:'stale response'});
   await again;
   assert.equal(get('apiConsoleResult').textContent,'');
+  get('apiCategories').children.find(({textContent})=>textContent==='常用').onclick();
+  get('apiEndpointList').children[3].children[2].onclick();
+  const first=get('apiConsoleForm').onsubmit({preventDefault(){}});
+  settle({ok:true,body:JSON.stringify({hits:[],nextCursor:'fixture-cursor',coverage:{scanned:3000,state:'in_progress'}})});
+  await first;
+  assert.match(get('apiConsoleRunNote').textContent,/3,000.*本批未命中/);
+  assert.equal(get('apiConsoleNextCursor').hidden,false);
+  const previous=sent;
+  get('apiConsoleNextCursor').onclick();
+  assert.equal(sent,previous+1);
+  assert.deepEqual(JSON.parse(lastRequest.payload),{cursor:'fixture-cursor'});
+  settle({ok:true,body:JSON.stringify({hits:[],nextCursor:null,coverage:{scanned:8100,state:'complete'}})});
+  await new Promise(setImmediate);
+  assert.match(get('apiConsoleRunNote').textContent,/8,100.*已搜索完/);
+  assert.equal(get('apiConsoleNextCursor').hidden,true);
   console.log('API console UI: folded cURL, explicit submit, narrow response switch, independent receipt fields and stale-response cleanup.');
 }
 main().catch((error)=>{console.error(error);process.exitCode=1;});

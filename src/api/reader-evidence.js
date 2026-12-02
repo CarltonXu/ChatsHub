@@ -1,14 +1,15 @@
 'use strict';
 const {randomUUID}=require('node:crypto');
+const {canonicalConversation,conversationIdentity}=require('./conversation-directory');
 const {auditResult}=require('./api-audit');
 const fail=(message,status)=>Object.assign(new Error(message),{status});
 const id=v=>typeof v==='string'&&v.length>0&&v.length<=512&&!/[\x00-\x1f]/.test(v);
 const MAX_IMAGE=8*1024*1024;
-const hints={source_busy:'本机读取繁忙，请按 Retry-After 重试。',query_busy:'查询队列已满，请减少并发。',voice_busy:'转写繁忙，请减少并发或等待后重试。',voice_model_not_ready:'请在这台 Mac 上确认离线中文语音识别可用，再重试。',voice_transcribe_permission:'请在 macOS 中授权 ChatsHub 使用语音识别。',source_not_ready:'先在 ChatsHub 连接此来源。',source_changed:'请刷新来源和消息，重新取得资源引用。',reference_expired:'请重新读取原消息以获取新的资源引用。',image_key_required:'请在 ChatsHub 配置该账号的图片解码凭据。',image_missing:'本机没有缓存该图片，可以先在原聊天应用中打开。',image_format:'该缓存不是当前支持的可预览图片。',group_snapshot_unavailable:'本机目前无法读取群成员名单。'};
+const hints={source_read_timeout:'来源未及时返回，请稍后重试。',voice_decoder_unavailable:'本机缺少 WhatsApp Ogg/Opus 解码器（FFmpeg）。',voice_too_large:'语音超出本次离线识别的安全大小上限。',conversation_ambiguous:'有多个会话匹配，请确认来源，再使用原始 ID 或微信 MD5 重试。',conversation_lookup_incomplete:'部分来源未就绪或读取不完整，无法确认唯一结果。请检查来源或指定 sourceId 后重试。',source_busy:'本机读取繁忙，请按 Retry-After 重试。',query_busy:'查询队列已满，请减少并发。',voice_busy:'转写繁忙，请减少并发或等待后重试。',voice_model_not_ready:'请在这台 Mac 上确认离线中文语音识别可用，再重试。',voice_transcribe_permission:'请在 macOS 中授权 ChatsHub 使用语音识别。',source_not_ready:'先在 ChatsHub 连接此来源。',source_changed:'请刷新来源和消息，重新取得资源引用。',reference_expired:'请重新读取原消息以获取新的资源引用。',image_key_required:'请在 ChatsHub 配置该账号的图片解码凭据。',image_missing:'本机没有缓存该图片，可以先在原聊天应用中打开。',image_format:'该缓存不是当前支持的可预览图片。',group_snapshot_unavailable:'本机目前无法读取群成员名单。'};
 function sendReaderError(res,error){
   const status=error.status||502, code=error.status?error.message:'source_read_failed';
   if(status===429)res.set('Retry-After','5');
-  return res.status(status).json(auditResult(res,{ok:false,error:code,...(hints[code]?{hint:hints[code]}:{}),...(status===429?{retryAfterSeconds:5}:{})}));
+  return res.status(status).json(auditResult(res,{ok:false,error:code,...(['conversation_ambiguous','conversation_lookup_incomplete','conversation_not_found'].includes(code)&&error.resolution?error.resolution:{}),...(hints[code]?{hint:hints[code]}:{}),...(status===429?{retryAfterSeconds:5}:{})}));
 }
 function timeRange(value={}){
   if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).some(k=>!['from','until'].includes(k)))throw fail('invalid_time_range',400);
@@ -110,7 +111,7 @@ function createEvidenceRoutes(app,{registry,publicMessage}){
         if(!store){store=new Map();voice.set(row.lease.entry,store);}
         const saved=store.get(row.key);
         if(saved&&(!force||saved.state==='transcribed')){
-          if(saved.state==='failed'&&['voice_model_not_ready','voice_transcribe_permission'].includes(saved.error))throw fail(saved.error,503);
+          if(saved.state==='failed'&&['voice_model_not_ready','voice_transcribe_permission','voice_decoder_unavailable'].includes(saved.error))throw fail(saved.error,503);
           items.push({messageRef,...saved,cached:true});continue;
         }
         if(processed>=2||Date.now()-started>=6000){items.push({messageRef,state:'pending'});continue;}
@@ -123,7 +124,7 @@ function createEvidenceRoutes(app,{registry,publicMessage}){
             item={state:'transcribed',transcript:String(result.text).slice(0,16000),durationMs:result.durationMs};
           }catch(error){
             if(error.status)return {error};
-            const allowed=['voice_missing','voice_reference_missing','voice_format','voice_transcribe_timeout','voice_transcribe_failed','voice_decode_failed','voice_transcribe_permission'];
+            const allowed=['voice_missing','voice_reference_missing','voice_format','voice_transcribe_timeout','voice_transcribe_failed','voice_decode_failed','voice_decode_timeout','voice_too_large','voice_decoder_unavailable','voice_transcribe_permission'];
             const code=error.message==='voice_transcribe_unavailable'?'voice_model_not_ready':allowed.includes(error.message)?error.message:'voice_transcribe_failed';
             item={state:'failed',error:code};
           }
@@ -138,7 +139,7 @@ function createEvidenceRoutes(app,{registry,publicMessage}){
         const out=await Promise.race([job,new Promise(resolve=>{timeout=setTimeout(()=>resolve(null),Math.max(1,8000-(Date.now()-started)));timeout.unref?.();})]).finally(()=>clearTimeout(timeout));
         if(!out){items.push({messageRef,state:'pending'});processed=2;continue;}
         if(out.error)throw out.error;
-        if(['voice_model_not_ready','voice_transcribe_permission'].includes(out.item.error))throw fail(out.item.error,503);
+        if(['voice_model_not_ready','voice_transcribe_permission','voice_decoder_unavailable'].includes(out.item.error))throw fail(out.item.error,503);
         items.push({messageRef,...out.item,cached:false});
       }
       if(leases.some(lease=>!lease.current()))throw fail('source_changed',409);
@@ -146,12 +147,13 @@ function createEvidenceRoutes(app,{registry,publicMessage}){
     }finally{voicesBusy=false;}
   });
   route('get','/sources/:sourceId/conversations/:conversationId/members',async(req,res)=>{
-    const {sourceId,conversationId}=req.params;
+    const {sourceId}=req.params;
+    const conversationId=await canonicalConversation(registry,sourceId,req.params.conversationId);
     if(!id(conversationId))throw fail('invalid_conversation_id',400);
     const offset=req.query.offset===undefined?0:Number(req.query.offset),limit=req.query.limit===undefined?100:Number(req.query.limit);
     if(!Number.isInteger(offset)||offset<0||offset>10000||!Number.isInteger(limit)||limit<1||limit>200)throw fail('invalid_page',400);
     const result=await registry.read(sourceId,'groupMembers',conversationId);
-    json(res,{sourceId,conversationId,observedAt:new Date().toISOString(),scope:'local_group_snapshot',total:result.members.length,nextOffset:offset+limit<result.members.length?offset+limit:null,
+    json(res,{sourceId,conversationId,observedAt:new Date().toISOString(),scope:['web_group_metadata','desktop_active_group_roster','desktop_group_roster'].includes(result.scope)?result.scope:'local_group_snapshot',total:result.members.length,nextOffset:offset+limit<result.members.length?offset+limit:null,
       members:result.members.slice(offset,offset+limit).map(({id,name})=>({id,name}))});
   });
   function closeSearch(key){
@@ -172,8 +174,9 @@ function createEvidenceRoutes(app,{registry,publicMessage}){
     const lease=registry.lease(sourceId,'readerSearch');
     for(const [key,job] of searches)if(!job.lease.current())closeSearch(key);
     if(searches.size>=2)throw fail('query_busy',429);
+    const chatId=conversationId===undefined?undefined:await canonicalConversation(registry,sourceId,conversationId);
     const controller=new AbortController(), key=randomUUID();
-    const iterator=await lease.run(q.trim(),{chatId:conversationId,signal:controller.signal,range,pageSize:limit,checkpointMs:4000});
+    const iterator=await lease.run(q.trim(),{chatId,signal:controller.signal,range,pageSize:limit,checkpointMs:4000});
     if(searches.size>=2){controller.abort();await iterator.return();throw fail('query_busy',429);}
     const job={lease,controller,iterator,sourceId};searches.set(key,job);
     return advance(key,job,res);
@@ -191,7 +194,7 @@ function createEvidenceRoutes(app,{registry,publicMessage}){
       const coverage=value?.coverage||{};
       if(!nextCursor)closeSearch(key);
       else{clearTimeout(job.timer);job.timer=setTimeout(()=>closeSearch(key),300000);job.timer.unref?.();}
-      const hits=(value?.hits||[]).map(({kind,conversation,message:row})=>({kind,conversation:{id:conversation.id,name:conversation.name,isGroup:!!conversation.isGroup},...(row?{message:message(row,job.sourceId,conversation.id)}:{})}));
+      const hits=(value?.hits||[]).map(({kind,conversation,message:row})=>({kind,conversation:{id:conversation.id,name:conversation.name,isGroup:!!conversation.isGroup,identity:conversationIdentity(job.lease.entry.provider,conversation.id)},...(row?{message:message(row,job.sourceId,conversation.id)}:{})}));
       json(res,{sourceId:job.sourceId,hits,nextCursor,coverage:{...coverage,mode:'literal',state:coverage.failedConversations||(!nextCursor&&coverage.sourcePartial)?'partial':nextCursor?'in_progress':'complete'}});
     }catch(error){const timedOut=job.controller.signal.aborted;closeSearch(key);if(error?.message==='source_changed'||!job.lease.current())throw fail('source_changed',409);if(timedOut&&!error.status)throw fail('search_timeout',503);throw error;}
     finally{job.busy=false;}

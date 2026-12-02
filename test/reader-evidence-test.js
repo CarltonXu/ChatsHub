@@ -78,3 +78,75 @@ test('reports busy backoff and rejects a media result when permission changes in
   const res=await second.fetchApi('/query/voice-transcribe',{messageRefs:[voicePage.messages.find(m=>m.messageRef).messageRef]});
   assert.equal(res.status,429);assert.equal(res.headers.get('retry-after'),'5');assert.equal((await res.json()).retryAfterSeconds,5);
 });
+
+test('Directory matches before pagination, merges time order and isolates native/MD5 identity by source',async t=>{
+  const {registry,sourceId,fetchApi,target}=await fixture(t,{
+    readerConversations:async()=>({ok:true,chats:[
+      ...Array.from({length:60},(_,i)=>({id:`wxid_${i}`,name:`普通 ${i}`,lastMessageTime:1000-i})),
+      {...common,name:'部署 微信',lastMessageTime:10},
+    ]}),
+    resolveConversation:async id=>{
+      const {md5}=require('../src/api/conversation-directory');
+      if(id.toLowerCase()!==md5(common.id))throw new Error('chat_not_found');
+      return common.id;
+    },
+  });
+  registry.register({provider:'whatsapp',mode:'desktop',account:'whatsapp',adapter:{ready:()=>true,
+    readerConversations:async()=>({ok:true,chats:[{...common,name:'部署 WhatsApp',lastMessageTime:50}]})}});
+  let hiddenReads=0;
+  registry.register({provider:'wechat',mode:'hidden',shared:false,adapter:{ready:()=>true,readerConversations:async()=>{hiddenReads++;return {ok:true,chats:[common]};}}});
+  const offline=registry.register({provider:'whatsapp',mode:'web',adapter:{ready:()=>false,readerConversations:async()=>assert.fail('offline')}});
+  assert.equal((await fetchApi('/contacts',undefined,false)).status,401);
+  const first=await (await fetchApi('/groups?q='+encodeURIComponent('部署')+'&limit=1')).json();
+  assert.equal(first.total,2);assert.equal(first.nextOffset,1);assert.equal(first.conversations[0].name,'部署 WhatsApp');
+  assert.equal(first.conversations[0].identity.md5,undefined);assert.equal(first.coverage.state,'partial');
+  assert.equal((await fetchApi('/conversations/recent?sourceId='+registry.list().find(x=>!x.ready).id)).status,503);
+  offline();
+  const now=await (await fetchApi('/conversations/recent')).json();
+  assert.equal(now.conversations.length,50);assert.equal(now.conversations[0].id,'wxid_0');
+  assert.equal((await fetchApi('/conversations/recent?q=x')).status,400);
+  assert.equal((await fetchApi('/recent_chat')).status,404);
+  const next=await (await fetchApi('/groups?q='+encodeURIComponent('部署')+'&limit=1&offset=1')).json();
+  const hit=next.conversations[0];assert.equal(hit.sourceId,sourceId);assert.equal(hit.id,common.id);assert.equal(next.coverage.state,'complete');
+  const scoped=await (await fetchApi(`/contacts?sourceId=${sourceId}&q=${hit.identity.md5.toUpperCase()}&limit=1`)).json();
+  assert.equal(scoped.total,1);assert.equal(scoped.conversations[0].identity.nativeId,common.id);assert.equal(hiddenReads,0);
+  const page=await (await fetchApi('/query/messages',{...target,conversationId:hit.identity.md5.toUpperCase()})).json();
+  assert.equal(page.conversationId,common.id);assert.ok(page.messages.length>0);
+  const members=await fetchApi(`/sources/${sourceId}/conversations/${hit.identity.md5}/members`);assert.equal(members.status,200);
+  assert.equal((await fetchApi(`/contacts?sourceId=unknown`)).status,404);
+  for(const tail of ['conversations','groups','resolve','search',`conversations/${common.id}/messages`,`conversations/${common.id}/search`]){
+    assert.equal((await fetchApi(`/sources/${sourceId}/${tail}`)).status,404);
+  }
+});
+
+test('Global directory drops an earlier source when permission changes during a second scan',async t=>{
+  const {registry,fetchApi,revoke,sourceId}=await fixture(t,{readerConversations:async()=>({ok:true,chats:[common]})});
+  registry.register({provider:'whatsapp',mode:'desktop',adapter:{ready:()=>true,
+    readerConversations:async()=>{revoke();return {ok:true,chats:[]};}}});
+  const page=await (await fetchApi('/contacts')).json();
+  assert.equal(page.coverage.state,'partial');assert.equal(page.total,0);
+  assert.doesNotMatch(JSON.stringify(page),new RegExp(sourceId));
+});
+
+test('resolve prefers exact identity, exposes ambiguity, and refuses certainty on partial coverage',async t=>{
+  const {registry,sourceId,fetchApi}=await fixture(t,{readerConversations:async()=>({ok:true,chats:[
+    {id:'wxid_x',name:'项目组',nickname:'交付小组',remark:'交付旧群',isGroup:true},
+    {id:'wxid_y',name:'项目组二期',lastMessageTime:30},
+  ]})});
+  registry.register({provider:'whatsapp',mode:'desktop',adapter:{ready:()=>true,readerConversations:async()=>({ok:true,
+    chats:[{id:'group@g.us',name:'项目组',isGroup:true,lastMessageTime:20}]})}});
+  const path='/conversations/resolve';
+  const query=(q,s='')=>fetchApi(`${path}?q=${encodeURIComponent(q)}${s?'&sourceId='+s:''}`);
+  const ambiguous=await query('项目组');assert.equal(ambiguous.status,409);
+  const failure=await ambiguous.json();assert.equal(failure.error,'conversation_ambiguous');assert.equal(failure.total,2);
+  assert.deepEqual(new Set(failure.candidates.map(x=>x.conversationId)),new Set(['wxid_x','group@g.us']));
+  const scoped=await (await query('交付小组',sourceId)).json();assert.equal(scoped.conversationId,'wxid_x');
+  const contact=await (await fetchApi('/contacts?type=group&q='+encodeURIComponent('交付旧群'))).json();assert.equal(contact.total,1);
+  const recent=await (await fetchApi('/conversations/recent')).json();assert.equal(recent.total,2);assert.ok(!recent.conversations.some(x=>x.id==='wxid_x'));
+  assert.equal((await query('not-found')).status,404);
+  const offline=registry.register({provider:'wechat',mode:'local',adapter:{ready:()=>false}});
+  const partial=await query('wxid_x');assert.equal(partial.status,503);assert.equal((await partial.json()).error,'conversation_lookup_incomplete');
+  assert.equal((await query('wxid_x',sourceId)).status,200);
+  offline();
+  const matched=await (await query('wxid_x')).json();assert.equal(matched.match,'identity');
+});

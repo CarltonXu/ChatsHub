@@ -6,8 +6,9 @@ function buildApiWorkbench() {
   const dialog=el('apiConsole'), payload=el('apiConsolePayload'), source=el('apiConsoleSource'), chat=el('apiConsoleConversation');
   const result=el('apiConsoleResult'), status=el('apiConsoleStatus'), run=el('apiConsoleRun'), note=el('apiConsoleRunNote');
   const elapsed=el('apiConsoleElapsed'), copyNote=el('apiConsoleCopyNote');
+  const contextHits=el('apiConsoleContextHits');
   const openAudit=el('apiConsoleOpenAudit'), mediaRef=el('apiConsoleMediaRef'), image=el('apiConsoleImage'), nextPage=el('apiConsoleNextCursor');
-  const resetEvidence=()=>{image.hidden=true;image.src='';nextPage.hidden=true;nextPage.onclick=null;};
+  const resetEvidence=()=>{contextHits.hidden=true;contextHits.replaceChildren();image.hidden=true;image.src='';nextPage.hidden=true;nextPage.onclick=null;};
   const requestView=el('apiConsoleRequestView'), responseView=el('apiConsoleResponseView');
   const narrow=window.matchMedia('(max-width: 920px)');
   function view(panel) {
@@ -18,7 +19,7 @@ function buildApiWorkbench() {
   requestView.onclick=()=>view('request');
   responseView.onclick=()=>view('response');
   const lookup=el('apiConsoleLookup'), choices=el('apiConsoleConversations'), load=el('apiConsoleLoad');
-  let active='服务', ep, revision=0, lookupRevision=0, busy=false;
+  let active='常用', ep, revision=0, lookupRevision=0, busy=false;
   const input = () => ({id:ep.id,params:{sourceId:source.value,conversationId:chat.value,mediaRef:mediaRef.value.replace(/^\/api\/v2\/media\//,'')},payload:payload.value});
   const quote = (s) => `'${s.replaceAll("'", "'\\''")}'`;
   const draft = () => {
@@ -53,7 +54,8 @@ function buildApiWorkbench() {
   async function show(endpoint) {
     ep=endpoint;
     const current=++revision;
-    const needsSource=ep.path.includes(':sourceId') || Object.hasOwn(ep.example || {},'sourceId');
+    const optionalSource=ep.optionalSource===true;
+    const needsSource=optionalSource||ep.path.includes(':sourceId') || Object.hasOwn(ep.example || {},'sourceId');
     const needsChat=ep.path.includes(':conversationId') || Object.hasOwn(ep.example || {},'conversationId');
     el('apiConsoleTitle').textContent=ep.title;
     el('apiConsoleMethod').textContent=ep.method;
@@ -66,12 +68,12 @@ function buildApiWorkbench() {
     el('apiConsolePayloadLabel').hidden=!ep.example;
     el('apiConsolePayloadTitle').textContent=ep.method==='POST' ? 'JSON 请求体' : '查询参数（JSON）';
     payload.value=ep.example ? JSON.stringify(ep.example,null,2) : '';
-    source.replaceChildren(new Option('选择已就绪的数据源','')); chat.value=''; choices.replaceChildren(); lookup.textContent='';
+    source.replaceChildren(new Option(optionalSource?'全部已授权来源':'选择已就绪的数据源','')); chat.value=''; choices.replaceChildren(); lookup.textContent='';
     result.textContent='点击「发送请求」后查看结果'; status.textContent='尚未发送'; status.dataset.state=''; elapsed.textContent='';
     openAudit.hidden=true;openAudit.onclick=null;
     note.textContent=''; copyNote.textContent=''; el('apiConsoleExample').open=false;
     view('request');
-    busy=false; enable(true); example(); dialog.showModal();
+    busy=false; enable(true); example(); if(!dialog.open)dialog.showModal();
     el('apiConsoleForm').scrollTop=0; result.scrollTop=0;
     if (!needsSource) return;
     lookup.textContent='正在读取已授权来源…';
@@ -79,7 +81,7 @@ function buildApiWorkbench() {
       const response=await window.bridge.apiSources();
       if (revision!==current) return;
       for (const item of response.sources.filter((s)=>s.ready)) source.add(new Option(`${item.provider==='wechat' ? '微信' : item.provider==='whatsapp' ? 'WhatsApp' : item.provider} · ${item.mode} · ${item.id.slice(0,8)}`,item.id));
-      lookup.textContent=!response.ok ? (ep.method==='POST' ? '无法读取来源，可手动填写请求体中的 ID。' : '无法读取来源，请确认本机服务正在运行。') : source.options.length===1 ? '没有已授权且就绪的来源。' : needsChat ? '可填入会话 ID，或选择数据源后查找。' : '选择一个来源，或从「数据源」接口获取 ID。';
+      lookup.textContent=!response.ok ? (ep.method==='POST' ? '无法读取来源，可手动填写请求体中的 ID。' : '无法读取来源，请确认本机服务正在运行。') : source.options.length===1 ? '没有已授权且就绪的来源。' : optionalSource ? '默认跨来源查找，也可以限定单个来源。' : needsChat ? '可填入会话 ID，或选择数据源后查找。' : '选择一个来源，或从「数据源」接口获取 ID。';
     } catch { if (revision===current) lookup.textContent='本机服务不可用。'; }
   }
   source.onchange=()=>{ lookupRevision++; chat.value=''; choices.replaceChildren(); lookup.textContent=''; setField('sourceId',source.value); setField('conversationId',''); load.disabled=!source.value; example(); };
@@ -92,12 +94,12 @@ function buildApiWorkbench() {
     if (!id) return;
     lookup.textContent='正在读取会话列表…'; load.disabled=true;
     try {
-      const r=await window.bridge.testApi({id:group?'groups':'conversations',params:{sourceId:id},payload:'{"limit":100}'},true);
+      const r=await window.bridge.testApi({id:group?'groups':'contacts',params:{sourceId:id},payload:JSON.stringify({limit:100,q:chat.value.trim()})},true);
       if (current!==revision || operation!==lookupRevision) return;
       const records=r.ok ? JSON.parse(r.body).conversations : null;
       if (!Array.isArray(records)) throw new Error('无法读取会话列表。');
       choices.replaceChildren(...records.map(({id,name})=>new Option(name,id)));
-      lookup.textContent=`已列出首批 ${records.length} 项。输入会话名查找，或手动粘贴其他会话 ID。`;
+      lookup.textContent=records.length?`已列出 ${records.length} 项。可输入名称后重新查找，或粘贴会话 ID。`:'当前读取范围没有匹配会话。';
     } catch { if (current===revision && operation===lookupRevision) lookup.textContent='未能列出会话，可手动填写会话 ID。'; }
     finally { if (current===revision && operation===lookupRevision) load.disabled=busy || !source.value; }
   };
@@ -107,8 +109,8 @@ function buildApiWorkbench() {
     try { await window.bridge.copyText(command); if (current===revision) copyNote.textContent='已复制，不含真实 Token'; }
     catch { if (current===revision) copyNote.textContent='复制失败，可打开示例手动复制'; }
   };
-  el('apiConsoleForm').onsubmit=async(event)=>{
-    event.preventDefault();
+  const submit=async(event)=>{
+    event?.preventDefault();
     if (busy) return;
     const current=revision, request=input();
     openAudit.hidden=true;openAudit.onclick=null;resetEvidence();
@@ -123,11 +125,25 @@ function buildApiWorkbench() {
       status.dataset.state=r.ok ? 'ok' : 'error';
       result.textContent=r.body || r.summary || '（空响应）';
       if(r.image&&/^data:image\/(jpeg|png|gif|webp|avif);base64,/.test(r.image)){image.src=r.image;image.hidden=false;}
+      let continuationNote='';
       if(r.ok&&ep.id==='evidence-search')try{
-        const next=JSON.parse(r.body).nextCursor;
-        if(typeof next==='string'&&next){nextPage.hidden=false;nextPage.onclick=()=>{payload.value=JSON.stringify({cursor:next},null,2);view('request');example();payload.focus();};}
+        const data=JSON.parse(r.body), next=data.nextCursor;
+        if(typeof data.coverage?.scanned==='number')continuationNote=`已检查 ${data.coverage.scanned.toLocaleString('zh-CN')} 条。`;
+        continuationNote+=next?(data.hits?.length?'可继续搜索更早记录。':'本批未命中，仍有记录可查。'):data.coverage?.state==='complete'?'已搜索完本机可读范围。':'覆盖不完整，不能断定没有记录。';
+        for(const hit of (data.hits||[]).filter(hit=>hit.message?.id&&hit.conversation?.id).slice(0,10)){
+          const btn=make('button',`${hit.conversation.name} · ${String(hit.message.body||hit.message.label||'消息').slice(0,56)}`,'quiet');
+          btn.type='button';btn.title='查看这条消息的上下文';
+          btn.onclick=()=>{
+            void show(endpoints.find(item=>item.id==='context'));
+            const {id,timestamp}=hit.message;
+            payload.value=JSON.stringify({sourceId:data.sourceId,conversationId:hit.conversation.id,messageId:id,...(Number.isInteger(timestamp)&&timestamp>0?{timestamp}:{}),before:3,after:3},null,2);
+            example();payload.focus();
+          };
+          contextHits.append(btn);contextHits.hidden=false;
+        }
+        if(typeof next==='string'&&next){nextPage.hidden=false;nextPage.onclick=()=>{payload.value=JSON.stringify({cursor:next},null,2);example();void submit();};}
       }catch{}
-      note.textContent=[r.truncated ? (ep.id==='image-evidence'&&r.ok?'图片超出 8 MiB 预览上限。':'文本预览超过 80 KiB，已截断。') : '', r.imageQuality ? `图像质量：${r.imageQuality==='original'?'原图':'预览'}` : '', r.nextOffset != null ? `下一页 offset：${r.nextOffset}` : ''].filter(Boolean).join(' ');
+      note.textContent=[continuationNote,r.truncated ? (ep.id==='image-evidence'&&r.ok?'图片超出 8 MiB 预览上限。':'文本预览超过 80 KiB，已截断。') : '', r.imageQuality ? `图像质量：${r.imageQuality==='original'?'原图':'预览'}` : '', r.nextOffset != null ? `下一页 offset：${r.nextOffset}` : ''].filter(Boolean).join(' ');
       if (r.requestId && typeof window.showApiAudit === 'function') {
         openAudit.hidden=false;
         openAudit.onclick=()=>{dialog.close();window.showApiAudit(r.requestId);};
@@ -135,12 +151,13 @@ function buildApiWorkbench() {
     } catch { if (current===revision) { status.textContent='请求失败'; status.dataset.state='error'; result.textContent='无法访问本机 API，请检查运行状态。'; } }
     finally { if (current===revision) { busy=false; enable(true); } }
   };
+  el('apiConsoleForm').onsubmit=submit;
   dialog.addEventListener('close',()=>{ revision++; lookupRevision++; resetEvidence(); result.textContent=''; choices.replaceChildren(); chat.value=''; payload.value=''; });
   const tabs=el('apiCategories'), list=el('apiEndpointList');
   function draw() {
     list.replaceChildren();
     for (const item of endpoints) {
-      if (active && item.group!==active) continue;
+      if(active==='会话目录'?!(item.optionalSource||item.id==='group-members'):item.group!==active)continue;
       const row=make('li',null,'api-endpoint'), method=make('span',item.method,'api-method'), text=make('div',null,'api-endpoint-text');
       method.dataset.method=item.method;
       text.append(make('strong',item.title),make('code',item.path),make('span',item.description));
@@ -148,7 +165,7 @@ function buildApiWorkbench() {
       row.append(method,text,button); list.append(row);
     }
   }
-  for (const group of ['',...new Set(endpoints.map((entry)=>entry.group))]) {
+  for (const group of ['常用','会话目录','进阶','调试']) {
     const btn=make('button',group || '全部'); btn.type='button'; btn.setAttribute('aria-pressed',String(active===group));
     btn.onclick=()=>{active=group; for (const chip of tabs.children) chip.setAttribute('aria-pressed',String(chip===btn)); draw();};
     tabs.append(btn);

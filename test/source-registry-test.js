@@ -7,7 +7,7 @@ const { loadReaderSkill, renderReaderSkill } = require('../src/api/reader-skill'
 function adapter(label) {
   return {
     ready: () => true,
-    conversations: async (limit) => ({ ok: true, total: 500, chats: [{ id: 'same-id', name: label, ignored: limit }] }),
+    readerConversations:async()=>({ok:true,chats:[{id:'same-id',name:label,ignored:'not public'}]}),
     messages: async (id) => id !== 'same-id' ? { ok: false, error: 'chat_not_found' } : { ok: true, messages: [{ id: 'same-message', timestamp: 100, body: label, mediaUrl: 'file:///private/never-return', avatarUrl: 'file:///private/avatar' }] },
   };
 }
@@ -18,10 +18,9 @@ async function main() {
   const r = createSourceRegistry();
   const removeWA = r.register({ provider: 'whatsapp', mode: 'web', adapter: adapter('fixture-wa') });
   const wxAdapter = adapter('fixture-wx');
-  wxAdapter.search = async (id, q) => ({ ...await wxAdapter.messages(id), coverage: { scanned: 1, matches: q.length ? 1 : 0 } });
-  wxAdapter.searchAccount = async () => ({ ok: true, hits: [{ conversation: { id: 'same-id', name: 'fixture-wx', disk: 'hidden' }, message: (await wxAdapter.messages('same-id')).messages[0] }], coverage: { scanned: 1, checkedConversations: 1 } });
-  let cacheAvailable = true;
-  wxAdapter.supports = (method) => method !== 'searchAccount' || cacheAvailable;
+  let cacheAvailable=true;
+  wxAdapter.readerSearch=()=>{};
+  wxAdapter.supports=method=>method!=='readerSearch'||cacheAvailable;
   wxAdapter.messagePagination = true;
   r.register({ provider: 'wechat', mode: 'fixture', adapter: wxAdapter });
   const [wa, wx] = r.list();
@@ -65,42 +64,18 @@ async function main() {
   assert.equal((await send('/skill/:name', { name: 'chatshub-reader' }, { address: '192.0.2.5' })).code, 403);
   assert.match(skill.data.markdown, /\/api\/v2\/status/);
   assert.equal((await send('/skill/:name', { name: 'wrong' })).code, 404);
-  const route = '/sources/:sourceId/conversations/:conversationId/messages';
-  const at = (sourceId) => send(route, { sourceId, conversationId: 'same-id' });
-  assert.equal((await at(wa.id)).data.messages[0].body, 'fixture-wa');
-  const fromWeChat = (await at(wx.id)).data.messages[0];
-  assert.equal(fromWeChat.body, 'fixture-wx');
-  assert.equal(fromWeChat.mediaUrl, undefined);
-  assert.equal(fromWeChat.avatarUrl, undefined);
-  const filtered = await send(route, { sourceId: wx.id, conversationId: 'same-id' }, { query: { q: 'NOT PRESENT' } });
-  assert.deepEqual(filtered.data.messages, []);
-  assert.equal(filtered.data.coverage.scanned, 1);
-  assert.equal(filtered.data.coverage.filtered, 'current_page');
-  assert.equal((await send(route, { sourceId: wx.id, conversationId: 'same-id' }, { query: { q: ['x','y'] } })).code, 400);
-  const dated = (query) => send(route, { sourceId: wx.id, conversationId: 'same-id' }, { query });
-  assert.equal((await dated({ from: '100', until: '101' })).data.messages.length, 1);
-  assert.equal((await dated({ until: '100' })).data.messages.length, 0);
-  assert.equal((await dated({ from: '101', until: '100' })).code, 400);
-  assert.equal((await dated({ from: ['100'] })).code, 400);
-  const search = '/sources/:sourceId/conversations/:conversationId/search';
-  const searchArgs = { conversationId: 'same-id', sourceId: wx.id };
-  const history = await send(search, searchArgs, { query: { q: 'fixture' } });
-  assert.equal(history.code, 200);
-  assert.equal(history.data.messages[0].body, 'fixture-wx');
-  assert.equal(history.data.messages[0].mediaUrl, undefined);
-  assert.equal((await send(search, { ...searchArgs, sourceId: wa.id }, { query: { q: 'fixture' } })).code, 501);
-  assert.equal((await send(search, searchArgs, { query: {} })).code, 400);
-  const account = '/sources/:sourceId/search';
-  const accountHit = await send(account, { sourceId: wx.id }, { query: { q: 'fixture' } });
-  assert.equal(accountHit.code, 200);
-  assert.equal(accountHit.data.hits[0].conversation.disk, undefined);
-  assert.equal(accountHit.data.hits[0].message.mediaUrl, undefined);
-  assert.equal(accountHit.data.coverage.checkedConversations, 1);
-  assert.equal((await send(account, { sourceId: wa.id }, { query: { q: 'fixture' } })).code, 501);
-  assert.equal((await send(account, { sourceId: wx.id }, { query: { q: 'fixture' }, authorization: '' })).code, 401);
-  cacheAvailable = false;
-  assert.equal((await send('/sources')).data.sources[1].capabilities.accountSearch, false);
-  assert.equal((await send(account, { sourceId: wx.id }, { query: { q: 'fixture' } })).code, 501);
+  const at=sourceId=>send('/contacts',{}, {query:{sourceId}});
+  assert.equal((await at(wa.id)).data.conversations[0].name,'fixture-wa');
+  const fromWeChat=(await at(wx.id)).data.conversations[0];
+  assert.equal(fromWeChat.name,'fixture-wx');assert.equal(fromWeChat.ignored,undefined);
+  assert.match(fromWeChat.identity.md5,/^[a-f0-9]{32}$/);
+  const both=await send('/contacts',{}, {query:{q:'fixture'}});
+  assert.equal(both.data.conversations.length,2);
+  for(const old of ['/recent_chat','/sources/:sourceId/conversations','/sources/:sourceId/groups','/sources/:sourceId/resolve','/sources/:sourceId/search','/sources/:sourceId/conversations/:conversationId/search','/sources/:sourceId/conversations/:conversationId/messages']){
+    assert.equal(routes.has('/api/v2'+old),false);
+  }
+  cacheAvailable=false;
+  assert.equal((await send('/sources')).data.sources[1].capabilities.pagedSearch,false);
   const pending = r.read(wa.id, 'messages', 'same-id');
   removeWA();
   await assert.rejects(pending, { message: 'source_changed' });

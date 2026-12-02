@@ -435,6 +435,7 @@ async function startBridgeService({ strictHost = false } = {}) {
     source: config.source,
     browserPreference: browserPreference(),
     desktopPath: config.desktopPath,
+    voiceResources:app.isPackaged?path.join(process.resourcesPath,'wechat-runtime'):path.join(__dirname,'build','wechat-runtime'),
     webCache: config.webCache === true,
     apiAccess: () => config.apiAccess?.whatsapp?.[config.source === 'desktop' ? 'desktop' : 'web'] === true,
     listenHost: config.apiHost,

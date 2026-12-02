@@ -320,7 +320,7 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
     job.busy=true;
     try{
       const reply=await read(async(s)=>{
-        if(!job.iterator)job.iterator=s.workspaceSearch(input.q,{chatId:accountSearch?null:input.id,signal:job.controller.signal,
+        if(!job.iterator)job.iterator=s.workspaceSearch(input.q,{chatId:accountSearch?null:input.id,signal:job.controller.signal,checkpointMs:4000,
           progress:coverage=>{if(historySearch===job)onSearchProgress({...coverage,requestId:job.id});}});
         const step=await job.iterator.next();
         return step.value||{ok:false,error:'搜索已结束，请重新搜索。'};

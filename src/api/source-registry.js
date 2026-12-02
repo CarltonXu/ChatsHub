@@ -1,29 +1,13 @@
 'use strict';
 
+const {createConversationDirectory}=require('./conversation-directory');
 const { catalog } = require('./api-catalog');
 const {createEvidenceRoutes, sendReaderError}=require('./reader-evidence');
 const { mountQueryRoutes } = require('./api-query');
 const { auditAuthorized, auditResult } = require('./api-audit');
 const { randomUUID, randomBytes, createHmac } = require('node:crypto');
-const validId = (id) => typeof id === 'string' && id.length > 0 && id.length <= 512;
-const limitOf = (value, fallback) => typeof value === 'string' && /^\d{1,5}$/.test(value) ? Math.max(1, Math.min(200, Number(value))) : fallback;
-
-const offsetOf = (value) => typeof value === 'string' && /^\d{1,6}$/.test(value) && Number(value) <= 100000 ? Number(value) : 0;
-
 function sourceError(code, status) { return Object.assign(new Error(code), { status }); }
-
-const capability = (entry, method) => typeof entry.adapter[method] === 'function' && entry.adapter.supports?.(method) !== false;
-function parseRange(query) {
-  const get = (name) => {
-    const value = query[name];
-    if (value === undefined) return null;
-    if (typeof value !== 'string' || !/^\d{1,12}$/.test(value) || Number(value) > 253402300799) throw sourceError('invalid_time_range', 400);
-    return Number(value);
-  };
-  const from = get('from'), until = get('until');
-  if (from != null && until != null && from >= until) throw sourceError('invalid_time_range', 400);
-  return { from, until };
-}
+const capability=(entry,method)=>typeof entry.adapter[method]==='function'&&entry.adapter.supports?.(method)!==false;
 
 function createSourceRegistry({identityKey=randomBytes(32)}={}) {
   const entries = new Map();
@@ -47,7 +31,7 @@ function createSourceRegistry({identityKey=randomBytes(32)}={}) {
     },
     list: () => [...entries.values()].filter((entry) => entry.shared).map((entry) => {
       const { id, provider, mode, adapter } = entry;
-      return { id, provider, mode, identity:entry.stable?'account':'connection', ready: !!adapter.ready(), capabilities: { conversations: capability(entry,'conversations'), messages: capability(entry,'messages'), historySearch: capability(entry,'search'), accountSearch: capability(entry,'searchAccount'), conversationPagination: !!adapter.conversationPagination, messagePagination: !!adapter.messagePagination, nativeTimeRange:capability(entry,'rangeMessages'), groupExport: capability(entry,'conversationInfo'), groupMembers:capability(entry,'groupMembers'), imageRead:capability(entry,'readerImage'), voiceTranscription:capability(entry,'readerVoice'), pagedSearch:capability(entry,'readerSearch'), messageContext:capability(entry,'readerContext') } };
+      return { id, provider, mode, identity:entry.stable?'account':'connection', ready: !!adapter.ready(), capabilities: { conversations: capability(entry,'readerConversations'), messages: capability(entry,'messages'), messagePagination: !!adapter.messagePagination, nativeTimeRange:capability(entry,'rangeMessages'), groupExport: capability(entry,'conversationInfo'), groupMembers:capability(entry,'groupMembers'), imageRead:capability(entry,'readerImage'), voiceTranscription:capability(entry,'readerVoice'), pagedSearch:capability(entry,'readerSearch'), messageContext:capability(entry,'readerContext') } };
     }),
     describe(id) {
       const entry = entries.get(id);
@@ -67,6 +51,7 @@ function createSourceRegistry({identityKey=randomBytes(32)}={}) {
         try { result=await entry.adapter[method](...args); }
         catch(error){
           if(!current())throw sourceError('source_changed',409);
+          if(error?.message==='source_changed')throw sourceError('source_changed',409);
           if(error?.message==='source_busy')throw sourceError('source_busy',429);
           if(error?.message==='chat_not_found')throw sourceError('conversation_not_found',404);
           throw error;
@@ -119,55 +104,11 @@ function mountSourceRoutes(app, { token, registry, reader, version, baseUrl = re
   get('/sources', () => ({ sources: registry.list() }));
   get('/capabilities', () => ({ apiVersion:2, access, endpoints:catalog, features:{ binaryAttachments:registry.list().some(s=>s.capabilities.imageRead), voiceTranscription:registry.list().some(s=>s.capabilities.voiceTranscription), sending:false, automation:false } }));
   if (typeof app.post === 'function') mountQueryRoutes(app,{registry,publicMessage:evidence.message});
-  for (const [path,groups] of [['groups',true],['resolve',false]]) get(`/sources/:sourceId/${path}`,async(req)=>{
-    const {sourceId}=req.params;
-    const {q}=req.query;
-    if ((q !== undefined || !groups) && (typeof q !== 'string' || !q.trim() || q.length > 200)) throw sourceError('invalid_query',400);
-    const offset=offsetOf(req.query.offset), limit=limitOf(req.query.limit,50);
-    const {chats,nextOffset,total}=await registry.read(sourceId,'conversations',limit,offset);
-    const needle=q?.trim().toLocaleLowerCase();
-    const list=chats.filter((row)=>(!groups || row.isGroup) && (!needle || [row.name,row.id].some((s)=>typeof s === 'string' && s.toLocaleLowerCase().includes(needle))))
-      .map(({id,name,isGroup,lastMessageTime})=>({id,name,isGroup:!!isGroup,lastMessageTime:lastMessageTime || null}));
-    return {sourceId,conversations:list,nextOffset:nextOffset ?? null,coverage:{scope:'current_page',scanned:chats.length,offset,total:total ?? null}};
-  });
-  get('/sources/:sourceId/conversations', async (req) => {
-    const sourceId = req.params.sourceId;
-    const limit = limitOf(req.query.limit, 50), offset = offsetOf(req.query.offset);
-    const result = await registry.read(sourceId, 'conversations', limit, offset);
-    return { sourceId, total: result.total ?? result.chats.length, nextOffset: result.nextOffset ?? null, conversations: result.chats.map((row) => ({ id: row.id, name: row.name, isGroup: !!row.isGroup, lastMessageTime: row.lastMessageTime || null })) };
-  });
-  get('/sources/:sourceId/search', async (req) => {
-    const { sourceId } = req.params, q = req.query.q;
-    if (typeof q !== 'string' || !q.trim() || q.length > 200) throw sourceError('invalid_query', 400);
-    const result = await registry.read(sourceId, 'searchAccount', q);
-    return { sourceId, coverage: result.coverage, hits: result.hits.map(({ conversation, message }) => ({
-      conversation: { id: conversation.id, name: conversation.name, isGroup: !!conversation.isGroup }, message: evidence.message(message,sourceId,conversation.id),
-    })) };
-  });
-  get('/sources/:sourceId/conversations/:conversationId/search', async (req) => {
-    const { sourceId, conversationId } = req.params;
-    const q = req.query.q;
-    if (!validId(conversationId) || typeof q !== 'string' || !q.trim() || q.length > 200) throw sourceError('invalid_query', 400);
-    const result = await registry.read(sourceId, 'search', conversationId, q);
-    return { sourceId, conversationId, coverage: result.coverage, messages: result.messages.map(row=>evidence.message(row,sourceId,conversationId)) };
-  });
-  get('/sources/:sourceId/conversations/:conversationId/messages', async (req) => {
-    const { sourceId, conversationId } = req.params;
-    if (!validId(conversationId)) throw sourceError('invalid_conversation_id', 400);
-    if (req.query.q !== undefined && (typeof req.query.q !== 'string' || req.query.q.length > 200)) throw sourceError('invalid_query', 400);
-    const q = (req.query.q || '').trim().toLocaleLowerCase();
-    const range = parseRange(req.query);
-    const filtered = !!q || range.from != null || range.until != null;
-    const nativeRange=(range.from!=null||range.until!=null)&&registry.list().some(s=>s.id===sourceId&&s.capabilities.nativeTimeRange);
-    const result = await registry.read(sourceId,nativeRange?'rangeMessages':'messages',conversationId,limitOf(req.query.limit,50),offsetOf(req.query.offset),...(nativeRange?[range]:[]));
-    const messages = !filtered ? result.messages : result.messages.filter((row) => {
-      if (range.from != null && !(Number.isFinite(row.timestamp) && row.timestamp >= range.from)) return false;
-      if (range.until != null && !(Number.isFinite(row.timestamp) && row.timestamp < range.until)) return false;
-      return !q || [row.body, row.senderName].some((v) => typeof v === 'string' && v.toLocaleLowerCase().includes(q));
-    });
-    const coverage = { scope: result.coverage || 'latest_available', returned: messages.length, ...(filtered ? { scanned: result.messages.length, filtered: nativeRange&&!q?'source_time_range':'current_page', ...(nativeRange?{timeRange:'source'}:{}) } : {}) };
-    return { sourceId, conversationId, nextOffset: result.nextOffset ?? null, coverage, messages: messages.map(row=>evidence.message(row,sourceId,conversationId)) };
-  });
+  const directory=createConversationDirectory(registry);
+  get('/conversations/recent',directory('recent'));
+  get('/contacts',directory('contacts'));
+  get('/groups',directory('groups'));
+  get('/conversations/resolve',directory('resolve'));
 }
 
 module.exports = { createSourceRegistry, mountSourceRoutes };

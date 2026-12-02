@@ -22,13 +22,22 @@ async function main() {
         (3,2,102,NULL,'It''s ready',1,NULL), (4,3,103,NULL,'Private status',0,NULL);`);
     sql(`ALTER TABLE ZWAMESSAGE ADD COLUMN ZGROUPMEMBER INTEGER;
       ALTER TABLE ZWACHATSESSION ADD COLUMN ZPROFILEPICTUREPATH TEXT;
-      CREATE TABLE ZWAGROUPMEMBER (Z_PK INTEGER PRIMARY KEY, ZMEMBERJID TEXT, ZCONTACTNAME TEXT, ZAVATARPATH TEXT);
+      CREATE TABLE ZWAGROUPMEMBER (Z_PK INTEGER PRIMARY KEY, ZMEMBERJID TEXT, ZCONTACTNAME TEXT, ZAVATARPATH TEXT, ZCHATSESSION INTEGER, ZISACTIVE INTEGER);
       CREATE TABLE ZWACONTACT (ZJID TEXT, ZNAME TEXT, ZISME INTEGER, ZAVATARPATH TEXT);
-      INSERT INTO ZWAGROUPMEMBER VALUES (1,'222@c.us','Lincoln','avatar.png');
-      INSERT INTO ZWACONTACT VALUES ('333@c.us','My profile',1,'avatar.png');
+      INSERT INTO ZWAGROUPMEMBER VALUES (1,'222@c.us','Lincoln','avatar.png',2,1),
+        (2,'333@c.us','My profile',NULL,2,1),(3,'444@c.us','Former',NULL,2,0),(4,'555@c.us','Other',NULL,999,1);
+      INSERT INTO ZWACONTACT VALUES ('333@c.us','My profile',1,'avatar.png'),('111@c.us','Alternate',0,NULL);
       UPDATE ZWAMESSAGE SET ZPUSHNAME='IAA=', ZGROUPMEMBER=1, ZFROMJID='2@g.us' WHERE Z_PK=1;
       UPDATE ZWACHATSESSION SET ZPROFILEPICTUREPATH='avatar.png' WHERE Z_PK=2;
       UPDATE ZWACHATSESSION SET ZPROFILEPICTUREPATH='/etc/hosts' WHERE Z_PK=1;`);
+    const resources=path.join(dir,'voice');fs.mkdirSync(resources);
+    fs.writeFileSync(path.join(resources,'wechat-speech'),'#!/bin/sh\nprintf "fixture voice"\n',{mode:0o755});
+    fs.writeFileSync(path.join(dir,'voice.wav'),Buffer.from('RIFF1234WAVE'));
+    sql(`ALTER TABLE ZWAMESSAGE ADD COLUMN ZMESSAGETYPE INTEGER;
+      CREATE TABLE ZWAMEDIAITEM (ZMESSAGE INTEGER,ZMEDIALOCALPATH TEXT,ZTHUMBNAILLOCALPATH TEXT);
+      UPDATE ZWAMESSAGE SET ZMESSAGETYPE=1 WHERE Z_PK=1;
+      UPDATE ZWAMESSAGE SET ZMESSAGETYPE=3 WHERE Z_PK=2;
+      INSERT INTO ZWAMEDIAITEM VALUES(1,'avatar.png',NULL),(2,'voice.wav',NULL);`);
     await assert.rejects(createDesktopSource(path.join(dir, 'absent.sqlite')).probe(), /未找到/);
     const unsupported = path.join(dir, 'unsupported.sqlite');
     execFileSync('/usr/bin/sqlite3', [unsupported, 'CREATE TABLE unrelated (id INTEGER);']);
@@ -49,7 +58,7 @@ async function main() {
     }
     const port = Number(process.env.DESKTOP_TEST_PORT || 6149);
     let shared=false;
-    svc = await startService({ port, token: 'fixture-token', source: 'desktop', desktopPath: db, apiAccess:()=>shared, log: () => {} });
+    svc = await startService({ port, token: 'fixture-token', source: 'desktop', desktopPath: db, voiceResources:resources, apiAccess:()=>shared, log: () => {} });
     const base = `http://127.0.0.1:${port}`;
     const get = (route, auth = true) => fetch(base + route, { headers: auth ? { Authorization: 'Bearer fixture-token' } : {}, signal: AbortSignal.timeout(15000) });
     const json = async (route) => {
@@ -86,13 +95,40 @@ async function main() {
     const {sources}=await json('/api/v2/sources');
     assert.equal(sources.length,1);
     assert.equal(sources[0].capabilities.messagePagination,true);
+    assert.equal(sources[0].capabilities.groupMembers,true);
+    const id=encodeURIComponent(sources[0].id);
+    const recent=await json(`/api/v2/conversations/recent?sourceId=${id}`);
+    assert.deepEqual(recent.conversations.map(c=>c.id),['2@g.us','111@c.us']);
+    const groups=await json('/api/v2/groups?q=Team');assert.equal(groups.conversations[0].id,'2@g.us');
+    const contacts=await json('/api/v2/contacts?type=user&q=Alternate');assert.equal(contacts.conversations[0].id,'111@c.us');
+    const resolved=await json('/api/v2/conversations/resolve?q=2%40g.us');assert.equal(resolved.conversationId,'2@g.us');
+    const roster=await json(`/api/v2/sources/${id}/conversations/2%40g.us/members?limit=1`);
+    assert.equal(roster.scope,'desktop_active_group_roster');assert.equal(roster.total,2);assert.equal(roster.nextOffset,1);
+    assert.deepEqual(roster.members,[{id:'222@c.us',name:'Lincoln'}]);
+    assert.equal((await get(`/api/v2/sources/${id}/conversations/111%40c.us/members`)).status,422);
+    const post=async(route,body)=>(await fetch(`${base}/api/v2${route}`,{method:'POST',headers:{Authorization:'Bearer fixture-token','Content-Type':'application/json'},body:JSON.stringify(body)})).json();
+    assert.equal((await post('/query/search',{sourceId:sources[0].id,q:'Team'})).hits.length,0,'group names belong to the directory');
+    assert.equal((await post('/query/search',{sourceId:sources[0].id,q:'Lincoln'})).hits[0].message.id,'1');
+    const found=await post('/query/message-context',{sourceId:sources[0].id,conversationId:'2@g.us',messageId:'1',timestamp:978307300});
+    assert.equal(found.messages.length,2);
+    const images=await post('/query/messages',{sourceId:sources[0].id,conversationId:'2@g.us',messageTypes:['image']});
+    assert.equal(images.messages.length,1);
+    assert.equal((await get(images.messages[0].media.url)).headers.get('content-type'),'image/png');
+    const voices=await post('/query/messages',{sourceId:sources[0].id,conversationId:'111@c.us',messageTypes:['audio']});
+    assert.equal(voices.messages.length,1);
+    if(process.platform==='darwin'){
+      assert.equal(sources[0].capabilities.voiceTranscription,true);
+      const result=await post('/query/voice-transcribe',{messageRefs:[voices.messages[0].messageRef]});
+      assert.equal(result.items[0].state,'transcribed');assert.equal(result.items[0].transcript,'fixture voice');
+    }
+    assert.equal(await adapter.readerMediaFile('2@g.us','2','audio'),null);
     const apiGroup=await fetch(`${base}/api/v2/exports/group`,{method:'POST',headers:{Authorization:'Bearer fixture-token','Content-Type':'application/json'},
       body:JSON.stringify({sourceId:sources[0].id,conversationId:'2@g.us',limit:1,maxPages:2,format:'json'}),signal:AbortSignal.timeout(15000)});
     assert.equal(apiGroup.status,200);
     assert.equal(apiGroup.headers.get('X-ChatsHub-Pages'),'2');
     assert.deepEqual((await apiGroup.json()).messages.map(({text})=>text),['Earlier',"It's ready"]);
     const localSearch = await svc.workspaceSearch({
-      q: 'Earlier', sender: 'Lincoln', kind: 'group', type: 'chat', from: 978307299, until: 978307301,
+      q: 'Earlier', sender: 'Lincoln', kind: 'group', type: 'all', from: 978307299, until: 978307301,
     });
     assert.equal(localSearch.scope, 'desktop');
     assert.deepEqual(localSearch.hits.map(({ message }) => message.body), ['Earlier']);
