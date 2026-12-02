@@ -39,6 +39,47 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
     if(job.iterator)void job.iterator.return().catch(()=>{});
   }
   let voiceJobs=new Map(), voiceCache=new Map(), speechBusy=false;
+  async function readVoiceAsset(s,input,transcribe){
+    const key=JSON.stringify([input.chatId,input.id]);
+    const live=()=>s===source&&input.connectionId===connectionId;
+    if(transcribe&&speechBusy)throw new Error('source_busy');
+    if(transcribe)speechBusy=true;
+    try{
+      let asset=voiceCache.get(key);
+      if(!asset){
+        let pending=voiceJobs.get(key);
+        if(!pending){
+          if(voiceJobs.size>=2)throw new Error('source_busy');
+          const jobs=voiceJobs;
+          pending=(async()=>{
+            const bytes=await s.voice(input.id,input.chatId,input.timestamp);
+            if(!live())throw new Error('source_changed');
+            const audio=await decodeVoiceInWorker(bytes);
+            if(!live())throw new Error('source_changed');
+            let total=audio.wav.length;for(const item of voiceCache.values())total+=item.wav.length;
+            while(voiceCache.size&&(voiceCache.size>=8||total>16*1024**2)){const first=voiceCache.keys().next().value;total-=voiceCache.get(first).wav.length;voiceCache.delete(first);}
+            voiceCache.set(key,audio);return audio;
+          })().finally(()=>jobs.delete(key));
+          jobs.set(key,pending);
+        }
+        asset=await pending;
+      }
+      if(!live())throw new Error('source_changed');
+      if(transcribe){
+        asset.transcript ||= await transcribeWechatVoice(resources,asset.wav);
+        if(!live())throw new Error('source_changed');
+        return {ok:true,text:asset.transcript,durationMs:asset.durationMs};
+      }
+      return {ok:true,url:`data:audio/wav;base64,${asset.wav.toString('base64')}`,durationMs:asset.durationMs};
+    }finally{if(transcribe)speechBusy=false;}
+  }
+  function shareAdapter(s){
+    const current=connectionId;
+    return registry.register({provider:'wechat',mode:'local',account:s.mediaAccount?.()||activeDirectory,shared:true,adapter:{...s,
+      readerImage:typeof s.image==='function'?(id,chat,timestamp)=>s.image(id,chat,true,timestamp):undefined,
+      readerVoice:typeof s.voice==='function'?(id,chatId,timestamp)=>readVoiceAsset(s,{id,chatId,timestamp,connectionId:current},true):undefined,
+    }});
+  }
   const failure = {
     saved_unavailable: '无法读取已记住的连接，请重新选择账号并输入密钥。',
     forget_failed: '未能清除已保存的连接。',
@@ -183,7 +224,7 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
         try { credentials.remember(directory, key); }
         catch { warning = '已连接，但系统安全存储不可用，本次未记住连接。'; }
       }
-      if (credentials?.apiAccess?.(activeDirectory)) unregister = registry.register({ provider: 'wechat', mode: 'local', adapter: source, shared: true });
+      if (credentials?.apiAccess?.(activeDirectory)) unregister = shareAdapter(source);
       return { ok: true, ...status(), warning };
     } catch (e) { return { ok: false, ...status(), error: failure[e.code] || failure[e.message] || '无法读取微信账号，请检查权限及微信版本。' }; }
     finally { busy = false; }
@@ -244,13 +285,13 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
       try {
         const remembered = credentials?.matches?.(activeDirectory) === true;
         const detail = remembered ? '此账号已保存。以后重新连接同一账号时会恢复 API 权限，可随时撤销。' : '此账号未保存，权限仅在本次连接有效。';
-        const { response } = await dialog.showMessageBox(window(), { type: 'warning', message: '允许持有 ChatsHub API Token 的本机客户端读取此微信账号？', detail, buttons: ['取消', '允许'], cancelId: 0, defaultId: 0, noLink: true });
+        const { response } = await dialog.showMessageBox(window(), { type: 'warning', message: '允许持有 ChatsHub API Token 的客户端读取此微信账号？', detail:`${detail} 可读取消息、已缓存图片与群成员，也可请求本机离线语音转写。`, buttons: ['取消', '允许'], cancelId: 0, defaultId: 0, noLink: true });
         if (response !== 1) return { ...status(), canceled: true };
         if (selected !== source || expected !== connectionId || !source.ready() || closing || busy) return { ...status(), ok: false, error: '微信连接状态已变更，未开放权限。' };
         if (remembered) try {
           if (!credentials.setApiAccess(activeDirectory, true)) throw new Error('saved_account_changed');
         } catch { return { ...status(), ok: false, error: '未能保存微信 API 权限，权限未开放，请重试。' }; }
-        unregister = registry.register({ provider: 'wechat', mode: 'local', adapter: selected, shared: true });
+        unregister = shareAdapter(selected);
       } finally { sharing = false; }
     }
     if (previouslyShared !== !!unregister) onShareChange(!!unregister);
@@ -417,37 +458,7 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
     if(!input?.connectionId||input.connectionId!==connectionId)return stale();
     if(typeof input.chatId!=='string'||!input.chatId||input.chatId.length>512||typeof input.id!=='string'||!(/^[a-f0-9]{32}$/.test(input.id))||!['play','transcribe'].includes(input.action))return {ok:false,error:'语音引用无效。'};
     return read(async(s)=>{
-      const transcribe=input.action==='transcribe', key=JSON.stringify([input.chatId,input.id]);
-      const live=()=>s===source&&input.connectionId===connectionId;
-      if(transcribe&&speechBusy)throw new Error('source_busy');
-      if(transcribe)speechBusy=true;
-      try{
-        let asset=voiceCache.get(key);
-        if(!asset){
-          let pending=voiceJobs.get(key);
-          if(!pending){
-            if(voiceJobs.size>=2)throw new Error('source_busy');
-            const jobs=voiceJobs;
-            pending=(async()=>{
-              const bytes=await s.voice(input.id,input.chatId,input.timestamp);
-              if(!live())throw new Error('source_changed');
-              const audio=await decodeVoiceInWorker(bytes);
-              if(!live())throw new Error('source_changed');
-              let total=audio.wav.length;for(const item of voiceCache.values())total+=item.wav.length;
-              while(voiceCache.size&&(voiceCache.size>=8||total>16*1024**2)){const first=voiceCache.keys().next().value;total-=voiceCache.get(first).wav.length;voiceCache.delete(first);}
-              voiceCache.set(key,audio);return audio;
-            })().finally(()=>jobs.delete(key));
-            jobs.set(key,pending);
-          }
-          asset=await pending;
-        }
-        if(!live())return stale();
-        if(transcribe){
-          asset.transcript ||= await transcribeWechatVoice(resources,asset.wav);
-          return live()?{ok:true,text:asset.transcript,durationMs:asset.durationMs}:stale();
-        }
-        return {ok:true,url:`data:audio/wav;base64,${asset.wav.toString('base64')}`,durationMs:asset.durationMs};
-      }finally{if(transcribe)speechBusy=false;}
+      return readVoiceAsset(s,input,input.action==='transcribe');
     });
   });
   ipcMain.handle('bridge:wx-sticker', async (_event, input) => {

@@ -1,4 +1,5 @@
 'use strict';
+const {sendReaderError}=require('./reader-evidence');
 const { auditResult } = require('./api-audit');
 const { planExport, renderConversationDocument } = require('../archive/conversation-archive');
 const idOk = (v) => typeof v === 'string' && v.trim().length > 0 && v.length <= 512 && !/[\x00-\x1f]/.test(v);
@@ -21,10 +22,10 @@ function options(body, extra) {
 function mountQueryRoutes(app,{registry,publicMessage}) {
   let inflight=0;
   const post = (path,run) => app.post(`/api/v2${path}`,async(req,res)=>{
-    if (inflight >= 2) return res.status(429).json(auditResult(res,{ok:false,error:'query_busy'}));
+    if(inflight>=2)return sendReaderError(res,fail('query_busy',429));
     inflight++;
     try { await run(req.body,res); }
-    catch(error) { res.status(error.status || 502).json(auditResult(res,{ok:false,error:error.status ? error.message : 'source_read_failed'})); }
+    catch(error) { sendReaderError(res,error); }
     finally { inflight--; }
   });
   const readPage = async (body, opts) => {
@@ -32,14 +33,34 @@ function mountQueryRoutes(app,{registry,publicMessage}) {
     const source = registry.list().find((entry)=>entry.id===sourceId);
     if (!source) throw fail('source_not_found',404);
     if (opts.offset && !source.capabilities.messagePagination) throw fail('pagination_unavailable',501);
-    const page = await registry.read(sourceId,'messages',conversationId,opts.limit,opts.offset);
-    const records = page.messages.filter((m)=>
-      (!opts.from || m.timestamp >= opts.from) && (!opts.until || (m.timestamp > 0 && m.timestamp < opts.until)) &&
-      (opts.direction === 'all' || Boolean(m.fromMe) === (opts.direction === 'outgoing')) && opts.messageTypes.includes(typeOf(m)) &&
-      (!opts.q || [m.body,m.senderName].some((text)=>typeof text === 'string' && text.toLocaleLowerCase().includes(opts.q))))
-      .map(publicMessage).sort((a,b)=>(a.timestamp || 0)-(b.timestamp || 0));
-    return {sourceId,conversationId,title:typeof page.chat?.name === 'string' ? page.chat.name : null,messages:records,nextOffset:page.nextOffset ?? null,coverage:{ scope:page.coverage || 'latest_available',
-      filtered:'current_page',offset:opts.offset,scanned:page.messages.length,returned:records.length,sourceWindowExhausted: page.complete === true ? true : null }};
+    const range={from:opts.from,until:opts.until};
+    const nativeRange=source.capabilities.nativeTimeRange&&!!(opts.from||opts.until);
+    const lease=registry.lease(sourceId,nativeRange?'rangeMessages':'messages');
+    const read=async(limit,offset)=>{
+      const page=await lease.run(conversationId,limit,offset,...(nativeRange?[range]:[]));
+      if(!page?.ok)throw fail(page?.error==='chat_not_found'?'conversation_not_found':page?.error==='source_busy'?'source_busy':'source_read_failed',page?.error==='chat_not_found'?404:page?.error==='source_busy'?429:502);
+      return page;
+    };
+    const records=[];let scanned=0,pages=0,next=opts.offset,title=null,scope,windowEnd;
+    // Database adapters can continue beyond the recent UI window. A bounded
+    // scan returns a continuation rather than interpreting an empty batch as no match.
+    const scan=opts.exactPage?1:source.capabilities.messagePagination?8:1;
+    do{
+      const cursor=next;
+      const page=await read(opts.limit-records.length,cursor);
+      title=typeof page.chat?.name==='string'?page.chat.name:title;
+      scope=page.coverage||'latest_available';scanned+=page.messages.length;pages++;
+      const matched=page.messages.filter((m)=>(!opts.from||m.timestamp>=opts.from)&&(!opts.until||(m.timestamp>0&&m.timestamp<opts.until))&&
+        (opts.direction==='all'||Boolean(m.fromMe)===(opts.direction==='outgoing'))&&opts.messageTypes.includes(typeOf(m))&&
+        (!opts.q||[m.body,m.senderName].some(text=>typeof text==='string'&&text.toLocaleLowerCase().includes(opts.q))));
+      records.push(...matched);
+      next=page.nextOffset>cursor&&page.nextOffset<=100000?page.nextOffset:null;
+      windowEnd=page.nextOffset==null&&(page.complete===true||source.capabilities.messagePagination);
+    }while(next!=null&&records.length<opts.limit&&pages<scan);
+    const messages=records.sort((a,b)=>(a.timestamp||0)-(b.timestamp||0)).map(row=>publicMessage(row,sourceId,conversationId));
+    const filtered=pages>1?'read_pages':'current_page';
+    return {sourceId,conversationId,title,messages,nextOffset:next,coverage:{scope,filtered,pages,offset:opts.offset,scanned,returned:messages.length,
+      timeRange:nativeRange?'source':'read_pages',state:next!=null?'in_progress':windowEnd?'complete':'partial',sourceWindowExhausted:windowEnd?true:null}};
   };
   const json = (res,data) => {
     if (Buffer.byteLength(JSON.stringify(data)) > 4 * 1024 * 1024) throw fail('response_too_large',413);
@@ -47,10 +68,19 @@ function mountQueryRoutes(app,{registry,publicMessage}) {
   };
   post('/query/messages',async(body,res)=>json(res,{ok:true,...await readPage(body,options(body,[]))}));
   post('/query/message-context',async(body,res)=>{
-    const opts = options(body,['messageId','before','after']);
+    const opts = options(body,['messageId','before','after','timestamp']);
     const {messageId,before=3,after=3}=body;
     if (!idOk(messageId) || !integer(before,0,25) || !integer(after,0,25)) throw fail('invalid_context');
-    const page = await readPage(body,{...opts,limit:body.limit ?? 200});
+    if(body.timestamp!==undefined){
+      if(!integer(body.timestamp,1,253402300799))throw fail('invalid_context');
+      const lease=registry.lease(body.sourceId,'readerContext');
+      const rows=await lease.run(body.conversationId,messageId,body.timestamp);
+      const at=rows.findIndex(row=>row.id===messageId);
+      if(at<0)throw fail('message_not_in_page',404);
+      const messages=rows.slice(Math.max(0,at-before),at+after+1).map(row=>publicMessage(row,body.sourceId,body.conversationId));
+      return json(res,{ok:true,sourceId:body.sourceId,conversationId:body.conversationId,messageId,messages,coverage:{scope:'message_neighborhood',returned:messages.length}});
+    }
+    const page = await readPage(body,{...opts,exactPage:true,limit:body.limit ?? 200});
     const at = page.messages.findIndex((row)=>row.id === messageId);
     if (at < 0) throw fail('message_not_in_page',404);
     const messages=page.messages.slice(Math.max(at-before,0),at+after+1);
@@ -66,25 +96,50 @@ function mountQueryRoutes(app,{registry,publicMessage}) {
     res.json(auditResult(res,{ok:true,...page,count:messages.length,first:messages.find((m)=>m.timestamp)?.timestamp ?? null,last:messages.at(-1)?.timestamp ?? null,
       senders:[...senders].map(([name,count])=>({name,count})).sort((a,b)=>b.count-a.count),messageTypes:Object.fromEntries(messageTypes)}));
   });
+  post('/query/report',async(body,res)=>{
+    const opts=options(body,['format','maxPages']);const format=body.format??'markdown', maxPages=body.maxPages??3;
+    if(!['markdown','html'].includes(format)||!integer(maxPages,1,5))throw fail('invalid_report_options');
+    const lease=registry.lease(body.sourceId,'messages');
+    let page=await readPage(body,{...opts,exactPage:true}),pages=1,scanned=page.coverage.scanned;
+    const title=page.title||body.conversationId,records=new Map(page.messages.map(m=>[m.id,m]));
+    while(page.nextOffset!=null&&pages<maxPages){
+      page=await readPage(body,{...opts,exactPage:true,offset:page.nextOffset});pages++;scanned+=page.coverage.scanned;
+      for(const message of page.messages)records.set(message.id,message);
+    }
+    if(!lease.current())throw fail('source_changed',409);
+    const messages=[...records.values()].sort((a,b)=>a.timestamp-b.timestamp),senders=new Map(),kinds=new Map();
+    for(const row of messages){const who=row.senderName||'未知',kind=typeOf(row);senders.set(who,(senders.get(who)||0)+1);kinds.set(kind,(kinds.get(kind)||0)+1);}
+    const {renderEvidenceReport}=require('./reader-report');
+    const coverage={...page.coverage,pages,scanned,returned:messages.length,state:page.nextOffset==null&&page.coverage.state==='complete'&&opts.offset===0?'complete':'partial'};
+    const markdownOrHtml=renderEvidenceReport({format,title,messages,senders,kinds,coverage,range:{from:opts.from,until:opts.until}});
+    if(Buffer.byteLength(markdownOrHtml)>4*1024*1024)throw fail('response_too_large',413);
+    auditResult(res,{sourceId:page.sourceId,conversationId:page.conversationId,format,coverage,bytes:Buffer.byteLength(markdownOrHtml)});
+    res.set('Content-Disposition',`attachment; filename="evidence.${format==='html'?'html':'md'}"`).set('X-Content-Type-Options','nosniff')
+      .set('Content-Security-Policy',"sandbox; default-src 'none'; style-src 'unsafe-inline'").set('X-ChatsHub-Coverage',coverage.state)
+      .set('X-ChatsHub-Scanned',String(scanned));
+    if(page.nextOffset!=null)res.set('X-ChatsHub-Next-Offset',String(page.nextOffset));
+    res.type(format==='html'?'text/html':'text/markdown').send(markdownOrHtml);
+  });
   for (const kind of ['conversation','group']) post(`/exports/${kind}`,async(body,res)=>{
     const opts=options(body,['format','maxPages']);
     const format=Object.hasOwn(formats,body.format ?? 'json') && formats[body.format ?? 'json'];
     if (!format) throw fail('invalid_export_format');
     const maxPages=body.maxPages ?? 1;
     if (!integer(maxPages,1,5)) throw fail('invalid_page');
+    const lease=registry.lease(body.sourceId,'messages');
     let title;
     if (kind === 'group') {
       const result=await registry.read(body.sourceId,'conversationInfo',body.conversationId);
       if (!result.conversation.isGroup) throw fail('not_a_group',422);
       title=result.conversation.name || '群聊';
     }
-    const first=await readPage(body,opts);
+    const first=await readPage(body,{...opts,exactPage:true});
     const {messages,title:pageTitle,...page}=first;
     title ||= pageTitle || '会话';
     const seen=new Set(messages.map((m)=>m.id));
     let pages=1, next=first.nextOffset;
     while (pages<maxPages && Number.isInteger(next) && next>opts.offset && next<=100000 && !res.destroyed) {
-      const batch=await readPage(body,{...opts,offset:next});
+      const batch=await readPage(body,{...opts,exactPage:true,offset:next});
       for (const m of batch.messages) if (!seen.has(m.id)) { seen.add(m.id); messages.push(m); }
       page.coverage.scanned+=batch.coverage.scanned;
       page.coverage.sourceWindowExhausted=batch.coverage.sourceWindowExhausted;
@@ -96,6 +151,7 @@ function mountQueryRoutes(app,{registry,publicMessage}) {
     page.coverage.returned=messages.length;
     page.coverage.filtered=pages>1 ? 'read_pages' : 'current_page';
     if (res.destroyed) return;
+    if(!lease.current())throw fail('source_changed',409);
     if (!messages.length) return res.status(422).json(auditResult(res,{ok:false,error:'empty_export',...page,format:body.format ?? 'json'}));
     let output;
     try {

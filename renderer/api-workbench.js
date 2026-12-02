@@ -6,7 +6,8 @@ function buildApiWorkbench() {
   const dialog=el('apiConsole'), payload=el('apiConsolePayload'), source=el('apiConsoleSource'), chat=el('apiConsoleConversation');
   const result=el('apiConsoleResult'), status=el('apiConsoleStatus'), run=el('apiConsoleRun'), note=el('apiConsoleRunNote');
   const elapsed=el('apiConsoleElapsed'), copyNote=el('apiConsoleCopyNote');
-  const openAudit=el('apiConsoleOpenAudit');
+  const openAudit=el('apiConsoleOpenAudit'), mediaRef=el('apiConsoleMediaRef'), image=el('apiConsoleImage'), nextPage=el('apiConsoleNextCursor');
+  const resetEvidence=()=>{image.hidden=true;image.src='';nextPage.hidden=true;nextPage.onclick=null;};
   const requestView=el('apiConsoleRequestView'), responseView=el('apiConsoleResponseView');
   const narrow=window.matchMedia('(max-width: 920px)');
   function view(panel) {
@@ -18,7 +19,7 @@ function buildApiWorkbench() {
   responseView.onclick=()=>view('response');
   const lookup=el('apiConsoleLookup'), choices=el('apiConsoleConversations'), load=el('apiConsoleLoad');
   let active='服务', ep, revision=0, lookupRevision=0, busy=false;
-  const input = () => ({id:ep.id,params:{sourceId:source.value,conversationId:chat.value},payload:payload.value});
+  const input = () => ({id:ep.id,params:{sourceId:source.value,conversationId:chat.value,mediaRef:mediaRef.value.replace(/^\/api\/v2\/media\//,'')},payload:payload.value});
   const quote = (s) => `'${s.replaceAll("'", "'\\''")}'`;
   const draft = () => {
     const base = window.chatshubApiBaseUrl;
@@ -27,6 +28,7 @@ function buildApiWorkbench() {
       const request = input();
       request.params.sourceId ||= 'SOURCE_ID';
       request.params.conversationId ||= 'CONVERSATION_ID';
+      request.params.mediaRef ||= 'MEDIA_REF';
       const { method, path, body, public: open } = window.bridge.compileApiRequest(request);
       return [`curl --noproxy '*' --globoff -i ${method==='POST' ? '-X POST ' : ''}${quote(`${base}${path}`)}`,
         ...(open ? [] : ['-H "Authorization: Bearer $CHATSHUB_API_TOKEN"']),
@@ -59,6 +61,7 @@ function buildApiWorkbench() {
     el('apiConsolePath').textContent=ep.path;
     el('apiConsoleDescription').textContent=ep.description;
     el('apiConsoleTargets').hidden=!needsSource;
+    el('apiConsoleMediaRow').hidden=ep.id!=='image-evidence';mediaRef.value='';resetEvidence();
     el('apiConsoleConversationRow').hidden=!needsChat;
     el('apiConsolePayloadLabel').hidden=!ep.example;
     el('apiConsolePayloadTitle').textContent=ep.method==='POST' ? 'JSON 请求体' : '查询参数（JSON）';
@@ -82,9 +85,9 @@ function buildApiWorkbench() {
   source.onchange=()=>{ lookupRevision++; chat.value=''; choices.replaceChildren(); lookup.textContent=''; setField('sourceId',source.value); setField('conversationId',''); load.disabled=!source.value; example(); };
   chat.onchange=()=>{setField('conversationId',chat.value.trim()); example();};
   chat.oninput=()=>{setField('conversationId',chat.value.trim()); example();};
-  payload.oninput=example;
+  payload.oninput=mediaRef.oninput=example;
   load.onclick=async()=>{
-    const current=revision, operation=++lookupRevision, group=ep.id==='group-export';
+    const current=revision, operation=++lookupRevision, group=['group-export','group-members'].includes(ep.id);
     const id=source.value;
     if (!id) return;
     lookup.textContent='正在读取会话列表…'; load.disabled=true;
@@ -108,7 +111,7 @@ function buildApiWorkbench() {
     event.preventDefault();
     if (busy) return;
     const current=revision, request=input();
-    openAudit.hidden=true;openAudit.onclick=null;
+    openAudit.hidden=true;openAudit.onclick=null;resetEvidence();
     busy=true; enable(false); status.textContent='请求中…'; status.dataset.state=''; note.textContent=''; elapsed.textContent='';
     if (narrow.matches) { view('response'); responseView.focus(); }
     result.textContent='正在等待本机服务响应…'; result.scrollTop=0;
@@ -119,7 +122,12 @@ function buildApiWorkbench() {
       elapsed.textContent=Number.isFinite(r.elapsed) ? `${r.elapsed} ms` : '';
       status.dataset.state=r.ok ? 'ok' : 'error';
       result.textContent=r.body || r.summary || '（空响应）';
-      note.textContent=[r.truncated ? '预览超过 80 KiB，已截断。' : '', r.nextOffset != null ? `下一页 offset：${r.nextOffset}` : ''].filter(Boolean).join(' ');
+      if(r.image&&/^data:image\/(jpeg|png|gif|webp|avif);base64,/.test(r.image)){image.src=r.image;image.hidden=false;}
+      if(r.ok&&ep.id==='evidence-search')try{
+        const next=JSON.parse(r.body).nextCursor;
+        if(typeof next==='string'&&next){nextPage.hidden=false;nextPage.onclick=()=>{payload.value=JSON.stringify({cursor:next},null,2);view('request');example();payload.focus();};}
+      }catch{}
+      note.textContent=[r.truncated ? (ep.id==='image-evidence'&&r.ok?'图片超出 8 MiB 预览上限。':'文本预览超过 80 KiB，已截断。') : '', r.imageQuality ? `图像质量：${r.imageQuality==='original'?'原图':'预览'}` : '', r.nextOffset != null ? `下一页 offset：${r.nextOffset}` : ''].filter(Boolean).join(' ');
       if (r.requestId && typeof window.showApiAudit === 'function') {
         openAudit.hidden=false;
         openAudit.onclick=()=>{dialog.close();window.showApiAudit(r.requestId);};
@@ -127,7 +135,7 @@ function buildApiWorkbench() {
     } catch { if (current===revision) { status.textContent='请求失败'; status.dataset.state='error'; result.textContent='无法访问本机 API，请检查运行状态。'; } }
     finally { if (current===revision) { busy=false; enable(true); } }
   };
-  dialog.addEventListener('close',()=>{ revision++; lookupRevision++; result.textContent=''; choices.replaceChildren(); chat.value=''; payload.value=''; });
+  dialog.addEventListener('close',()=>{ revision++; lookupRevision++; resetEvidence(); result.textContent=''; choices.replaceChildren(); chat.value=''; payload.value=''; });
   const tabs=el('apiCategories'), list=el('apiEndpointList');
   function draw() {
     list.replaceChildren();

@@ -28,12 +28,23 @@ jobs:
       - run: npm test
       - name: Build and verify full macOS packages
         shell: bash
+        env:
+          CHATSHUB_DEVELOPER_ID: ${{ startsWith(github.ref, 'refs/tags/v') && vars.CHATSHUB_DEVELOPER_ID == '1' && '1' || '0' }}
+          CSC_LINK: ${{ startsWith(github.ref, 'refs/tags/v') && vars.CHATSHUB_DEVELOPER_ID == '1' && secrets.CSC_LINK || '' }}
+          CSC_KEY_PASSWORD: ${{ startsWith(github.ref, 'refs/tags/v') && vars.CHATSHUB_DEVELOPER_ID == '1' && secrets.CSC_KEY_PASSWORD || '' }}
+          APPLE_ID: ${{ startsWith(github.ref, 'refs/tags/v') && vars.CHATSHUB_DEVELOPER_ID == '1' && secrets.APPLE_ID || '' }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ startsWith(github.ref, 'refs/tags/v') && vars.CHATSHUB_DEVELOPER_ID == '1' && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ startsWith(github.ref, 'refs/tags/v') && vars.CHATSHUB_DEVELOPER_ID == '1' && secrets.APPLE_TEAM_ID || '' }}
         run: |
           set -euo pipefail
           test "$(uname -m)" = arm64
           version="$(node -p 'require("./package.json").version')"
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then
             test "$GITHUB_REF_NAME" = "v$version"
+          fi
+          if [[ "$CHATSHUB_DEVELOPER_ID" == 1 ]]; then
+            : "${CSC_LINK:?missing certificate}" "${CSC_KEY_PASSWORD:?missing certificate password}"
+            : "${APPLE_ID:?missing Apple ID}" "${APPLE_APP_SPECIFIC_PASSWORD:?missing notarization password}" "${APPLE_TEAM_ID:?missing Apple Team ID}"
           fi
           npm run dist
           mkdir review-packages
@@ -47,12 +58,19 @@ jobs:
           app="$extracted/ChatsHub.app"
           codesign --verify --deep --strict --verbose=2 "$app"
           signature="$(codesign -dv --verbose=4 "$app" 2>&1)"
-          grep -Fxq 'Signature=adhoc' <<< "$signature"
+          if [[ "$CHATSHUB_DEVELOPER_ID" == 1 ]]; then
+            grep -q '^Authority=Developer ID Application:' <<< "$signature"
+            grep -Fxq "TeamIdentifier=$APPLE_TEAM_ID" <<< "$signature"
+            xcrun stapler validate "$app"
+          else
+            grep -Fxq 'Signature=adhoc' <<< "$signature"
+          fi
           for file in libWCDB.dylib libwcdb_api.dylib; do
             cmp "$app/Contents/Resources/wechat-runtime/$file" \
               "dist/mac-arm64/ChatsHub.app/Contents/Resources/wechat-runtime/$file"
           done
           runtime="$app/Contents/Resources/wechat-runtime"
+          test -x "$runtime/update-swap"
           "$runtime/wechat-reader" "$runtime/libwcdb_api.dylib" '' probe '' 0 0 "$runtime" ''
           mv "$zip" "$dmg" review-packages/
           (cd review-packages && shasum -a 256 -- *.zip *.dmg > SHA256SUMS.txt)
@@ -79,5 +97,5 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
             --verify-tag --draft --generate-notes --title "ChatsHub $GITHUB_REF_NAME" \
-            --notes 'Ad-hoc signed macOS arm64 packages with the native WeChat reader. Not Apple-notarized. Review before publishing.' \
+            --notes 'macOS arm64 packages with the native WeChat reader. Verify signing and review the packages before publishing.' \
             review-packages/*

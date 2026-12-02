@@ -83,7 +83,7 @@ const exportTasks = new Map();
 let exportJob;
 let backup;
 let exportHistoryPath;
-const sourceRegistry = createSourceRegistry();
+const sourceRegistry = createSourceRegistry({identityKey:()=>config.readerIdentityKey});
 const videoTokens = createVideoTokens();
 protocol?.registerSchemesAsPrivileged([{ scheme: MEDIA_SCHEME, privileges: { standard: true, stream: true, secure: true, supportFetchAPI: true } }]);
 let wechat;
@@ -209,6 +209,10 @@ function loadConfig() {
     config.token = crypto.randomBytes(32).toString('hex');
     saveConfig();
     console.log('[app] 首次运行，已生成新的 API Token（保存在应用配置中）');
+  }
+  if(!/^[a-f0-9]{64}$/.test(config.readerIdentityKey||'')){
+    config.readerIdentityKey=crypto.randomBytes(32).toString('hex');
+    saveConfig();
   }
   token = config.token;
   savedWaProfile = fs.existsSync(path.join(userData,'.wwebjs_auth','session-whatsapp-api','Default','IndexedDB'));
@@ -537,7 +541,9 @@ function setAutoLaunch(enabled) {
   return app.getLoginItemSettings().openAtLogin;
 }
 
+let discardAppUpdate;
 async function quitApp() {
+  if(isQuitting)return;
   isQuitting = true;
   logLine('[app] 正在退出…');
   await readerGateway?.close();
@@ -554,6 +560,7 @@ async function quitApp() {
     logLine(`[app] 停止服务时出错：${e.message}`);
   }
   await Promise.race([apiAudit?.close().catch(() => {}), new Promise(resolve=>{ const timer=setTimeout(resolve,1200); timer.unref?.(); })]);
+  await discardAppUpdate?.().catch(()=>{});
   app.quit();
 }
 
@@ -625,7 +632,8 @@ async function testApi(input) {
     const kind=res.headers.get('content-type') || '';
     const reader=res.body?.getReader();
     const chunks=[];
-    const max=80 * 1024;
+    const imageMime=res.ok&&input?.id==='image-evidence'&&/^image\/(png|jpeg|gif|webp|avif)$/.test(kind)?kind:null;
+    const max=imageMime?8*1024*1024:80*1024;
     let size=0,truncated=false;
     try {
       if (reader) for (;;) {
@@ -635,9 +643,11 @@ async function testApi(input) {
         if (size > max) { truncated=true; await reader.cancel().catch(()=>{}); break; }
       }
     } finally { reader?.releaseLock(); }
-    let result=Buffer.concat(chunks).toString('utf8');
+    const bytes=Buffer.concat(chunks);
+    const image=imageMime&&!truncated&&bytes.length?`data:${imageMime};base64,${bytes.toString('base64')}`:null;
+    let result=imageMime?`${kind} · ${size.toLocaleString('zh-CN')} B`:bytes.toString('utf8');
     if (!truncated && kind.includes('application/json')) { try { result=JSON.stringify(JSON.parse(result),null,2); } catch {} }
-    return {ok:res.ok,status:res.status,kind,body:result,truncated,elapsed:Math.round(performance.now()-start),nextOffset:res.headers.get('x-chatshub-next-offset'),requestId:res.headers.get('x-chatshub-request-id')};
+    return {ok:res.ok,status:res.status,kind,body:result,image,imageQuality:res.headers.get('x-chatshub-image-quality'),truncated,elapsed:Math.round(performance.now()-start),nextOffset:res.headers.get('x-chatshub-next-offset'),requestId:res.headers.get('x-chatshub-request-id')};
   } catch(error) { return {ok:false,status:0,summary:error.name === 'TimeoutError' ? '本机 API 请求超时。' : error instanceof SyntaxError ? 'JSON 格式不正确。' : error.message}; }
 }
 
@@ -645,26 +655,61 @@ async function testApi(input) {
 function registerIpc() {
   const {createUpdateChecker}=require('./src/shared/release-updates');
   const {createUpdateDownloader}=require('./src/shared/update-download');
-  const updates=createUpdateChecker({version:APP_VERSION,supported:app.isPackaged&&process.platform==='darwin'&&process.arch==='arm64'});
-  const installer=createUpdateDownloader({temp:app.getPath('temp'),openPath:file=>shell.openPath(file),
+  const {createMacUpdateInstaller}=require('./src/shared/update-install');
+  const supported=app.isPackaged&&process.platform==='darwin'&&process.arch==='arm64';
+  const updates=createUpdateChecker({version:APP_VERSION,supported});
+  const resultPath=path.join(app.getPath('userData'),'app-update-result');
+  let restartWarning=null, restarting=false;
+  try{
+    const value=fs.readFileSync(resultPath,'utf8').trim();
+    if(['swap','timeout','launch'].includes(value))restartWarning=value;
+    fs.unlinkSync(resultPath);
+  }catch{}
+  const macInstaller=createMacUpdateInstaller({execPath:process.execPath,resultPath,
+    swapPath:path.join(process.resourcesPath,'wechat-runtime','update-swap')});
+  let offered=null;
+  const autoAttempted=new Set();
+  const installer=createUpdateDownloader({temp:app.getPath('temp'),preflight:macInstaller.preflight,prepare:macInstaller.prepare,
     emit:state=>push('bridge:update-download-state',state)});
+  discardAppUpdate=async()=>{await installer.stop();await macInstaller.discard();};
+  const view=()=>({...updates.state(),update:offered,download:installer.state(),restartWarning});
   const updateRequestAllowed=event=>!!mainWindow&&!mainWindow.isDestroyed()&&event.sender===mainWindow.webContents&&
     !!event.senderFrame&&event.senderFrame===mainWindow.webContents.mainFrame;
-  ipcMain.handle('bridge:update-check',async(event,manual)=>{
-    if(!updateRequestAllowed(event))return null;
-    const state=await updates.check({manual:manual===true});
-    return {...state,download:installer.state()};
-  });
+  async function checkUpdate(manual=false){
+    const state=await updates.check({manual});
+    if(!['downloading','verifying','preparing','ready'].includes(installer.state().status))offered=state.update;
+    const snapshot=view();
+    push('bridge:update-available-state',snapshot);
+    if(state.status==='available'&&offered?.checksumUrl&&!isQuitting&&!autoAttempted.has(offered.version)) {
+      autoAttempted.add(offered.version);
+      void installer.start(offered);
+      return view();
+    }
+    return snapshot;
+  }
+  if(supported){
+    setTimeout(()=>void checkUpdate(),2500).unref();
+    setInterval(()=>void checkUpdate(),15*60*1000).unref();
+    powerMonitor.on('resume',()=>void checkUpdate());
+  }
+  ipcMain.handle('bridge:update-state',event=>updateRequestAllowed(event)?view():null);
+  ipcMain.handle('bridge:update-check',(event,manual)=>updateRequestAllowed(event)?checkUpdate(manual===true):null);
   ipcMain.handle('bridge:update-download',(event,version)=>{
-    const {update}=updates.state();
-    return updateRequestAllowed(event)&&update&&update.version===version?installer.start(update):null;
+    if(!updateRequestAllowed(event)||!offered||offered.version!==version||isQuitting)return null;
+    restartWarning=null;
+    return installer.start(offered);
+  });
+  ipcMain.handle('bridge:update-restart',async(event,version)=>{
+    if(!updateRequestAllowed(event)||restarting||isQuitting||offered?.version!==version||installer.state().status!=='ready')return {ok:false};
+    if(lifecycleBusy||runningTaskCount())return {ok:false,error:'busy'};
+    restarting=true;
+    if(!await macInstaller.restart(version)){restarting=false;return {ok:false,error:'launch'};}
+    setImmediate(()=>void quitApp());
+    return {ok:true};
   });
   ipcMain.handle('bridge:update-open',async(event,kind)=>{
-    if(!updateRequestAllowed(event)||!['release','download','installer'].includes(kind))return false;
-    const {update}=updates.state();
-    if(!update)return false;
-    if(kind==='installer')return installer.open(update.version);
-    try{await shell.openExternal(kind==='download'?update.downloadUrl:update.releaseUrl);return true;}catch{return false;}
+    if(!updateRequestAllowed(event)||!offered||!['release','download'].includes(kind))return false;
+    try{await shell.openExternal(kind==='download'?offered.downloadUrl:offered.releaseUrl);return true;}catch{return false;}
   });
   let summary;
   const runningTaskCount=()=>Number(!!exportJob&&exportJob.task.status!=='choosing')+Number(!!backup?.isRunning())+Number(!!summary?.isRunning());

@@ -25,7 +25,7 @@ async function startReaderGateway({origin,port=READER_GATEWAY_PORT,token,registr
   app.set('case sensitive routing',true);
   if(audit)app.use(createAuditMiddleware(audit,registry,{capture:auditCapture,secret:typeof token==='function'?token:()=>token,proxy:true}));
   app.get('/health',(_req,res)=>res.set('Cache-Control','no-store').json({
-    ok:true,service:'chatshub',apiVersion:2,version,skill:reader.manifest,baseUrl,
+    ok:true,readerReady:registry.list().some(source=>source.ready),service:'chatshub',apiVersion:2,version,skill:reader.manifest,baseUrl,
   }));
   mountSourceRoutes(app,{token,registry,reader:{...reader,baseUrl},version,baseUrl,
     jsonParser:express.json({limit:'16kb'}),access:'vpn_proxy_read_only'});

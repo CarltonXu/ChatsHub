@@ -86,17 +86,20 @@ async function openWebCache(root, account) {
         SELECT * FROM before UNION ALL SELECT * FROM after ORDER BY ts,id;`);
       return rows.map((r) => JSON.parse(r.data));
     },
-    async search(f) {
+    async search(f,page) {
       const where = [`instr(lower(m.body),lower(${literal(f.q)}))>0 OR instr(lower(COALESCE(json_extract(c.data,'$.name'),'')),lower(${literal(f.q)}))>0`];
+      if(f.chatId)where.push(`m.chat=${literal(f.chatId)}`);
       if (f.sender) where.push(`instr(lower(m.sender),lower(${literal(f.sender)}))>0`);
       if (f.from) where.push(`m.ts>=${stamp(f.from)}`);
       if (f.until) where.push(`m.ts<${stamp(f.until)}`);
       if (f.kind !== 'all') where.push(`m.kind=${f.kind === 'group' ? 1 : 0}`);
       if (f.type === 'media') where.push("m.type NOT IN ('chat','image','revoked') AND json_extract(m.data,'$.hasMedia')=1");
       else if (f.type !== 'all') where.push(`m.type=${literal(f.type)}`);
-      const rows = await run(`SELECT c.data chat,m.data message FROM messages m JOIN chats c ON c.id=m.chat WHERE ${where.map((s) => `(${s})`).join(' AND ')} ORDER BY m.ts DESC,m.id DESC LIMIT 101;`);
+      const limit=Number.isInteger(page?.limit)?Math.min(100,Math.max(1,page.limit)):100;
+      const offset=Number.isSafeInteger(page?.offset)&&page.offset>=0?page.offset:0;
+      const rows = await run(`SELECT c.data chat,m.data message FROM messages m JOIN chats c ON c.id=m.chat WHERE ${where.map((s) => `(${s})`).join(' AND ')} ORDER BY m.ts DESC,m.id DESC LIMIT ${limit+1} OFFSET ${offset};`);
       const [coverage] = await run('SELECT COUNT(*) count,MIN(NULLIF(m.ts,0)) first,MAX(NULLIF(m.ts,0)) last FROM messages m JOIN chats c ON c.id=m.chat;');
-      return { coverage, hits: rows.slice(0, 100).map((r) => ({ chat: JSON.parse(r.chat), message: JSON.parse(r.message) })), more: rows.length > 100 };
+      return { coverage, hits: rows.slice(0, limit).map((r) => ({ chat: JSON.parse(r.chat), message: JSON.parse(r.message) })), more: rows.length > limit };
     },
     async stats() {
       const [r] = await run("SELECT (SELECT COUNT(*) FROM chats) chats,(SELECT COUNT(*) FROM messages) messages,(SELECT value FROM meta WHERE key='indexAt') indexAt;");

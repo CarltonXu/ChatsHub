@@ -38,7 +38,7 @@ function createUpdateChecker({version,supported,fetcher=fetch,now=Date.now}){
   async function check({manual=false}={}){
     if(!supported)return state;
     if(pending)return pending;
-    if(now()-lastAttempt<(manual?15000:6*60*60*1000))return state;
+    if(now()-lastAttempt<(manual?15000:state.status==='error'?15*60*1000:6*60*60*1000))return state;
     lastAttempt=now();
     pending=(async()=>{
       try{

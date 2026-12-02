@@ -266,8 +266,8 @@ static int dispatch(void *lib, int64_t handle, sessions list, messages read,
     }
     if (url) release(url);
   }
-  else if (!strcmp(action, "names") || !strcmp(action, "avatars") || !strcmp(action, "group-names")) {
-    const char *symbol = !strcmp(action, "names") ? "wcdb_get_display_names" : !strcmp(action, "avatars") ? "wcdb_get_head_image_buffers" : "wcdb_get_group_nicknames";
+  else if (!strcmp(action, "names") || !strcmp(action, "avatars") || !strcmp(action, "group-names") || !strcmp(action, "group-members")) {
+    const char *symbol = !strcmp(action, "names") ? "wcdb_get_display_names" : !strcmp(action, "avatars") ? "wcdb_get_head_image_buffers" : !strcmp(action, "group-members") ? "wcdb_get_group_members" : "wcdb_get_group_nicknames";
     names read_names = (names)dlsym(lib, symbol);
     rc = read_names ? read_names(handle, id, &json) : -1;
   } else if (extra && *extra && (!strcmp(action, "image-path") || !strcmp(action, "video-path"))) {

@@ -39,19 +39,21 @@ async function readChecksum(response,filename){
   return entries[0][1].toLowerCase();
 }
 
-function createUpdateDownloader({temp,openPath,emit=()=>{},fetcher=fetch}){
-  let task, verified;
+function createUpdateDownloader({temp,preflight=()=>{},prepare,emit=()=>{},fetcher=fetch}){
+  let task, controller;
   let state={status:'idle'};
   const publish=change=>{state={...state,...change};emit(state);};
   async function perform(update){
     const {version,filename,size,downloadUrl,checksumUrl}=update;
     let dir, output;
-    const controller=new AbortController();
+    controller=new AbortController();
     let timeout;
     const touch=()=>{clearTimeout(timeout);timeout=setTimeout(()=>controller.abort(),30000);timeout.unref?.();};
     state={status:'idle',version,received:0,total:size};
     publish({status:'downloading'});
     try{
+      await preflight();
+      if(controller.signal.aborted)throw fail('timeout');
       touch();
       const expected=await readChecksum(await assetResponse(fetcher,checksumUrl,controller.signal),filename);
       dir=await fs.mkdtemp(path.join(temp,'chatshub-update-'));
@@ -77,14 +79,15 @@ function createUpdateDownloader({temp,openPath,emit=()=>{},fetcher=fetch}){
       if(hash.digest('hex')!==expected)throw fail('checksum');
       await output.close();output=null;
       await fs.rename(partial,file);
-      const info=await fs.lstat(file,{bigint:true});
-      verified={file,version,inode:info.ino,device:info.dev,mtime:info.mtimeNs,ctime:info.ctimeNs,size:info.size};dir=null;
+      publish({status:'preparing'});
+      await prepare(file,version);
       publish({status:'ready'});
     }catch(error){
       const code=controller.signal.aborted?'timeout':error.code;
-      publish({status:'error',error:['checksum','size','timeout','disk'].includes(code)?code:['ENOSPC','EACCES','EPERM','EROFS'].includes(code)?'disk':'network'});
+      publish({status:'error',error:['checksum','size','timeout','disk','location','image','signature'].includes(code)?code:['ENOSPC','EACCES','EPERM','EROFS'].includes(code)?'disk':'network'});
     }finally{
       clearTimeout(timeout);
+      controller=null;
       await output?.close().catch(()=>{});
       if(dir)await fs.rm(dir,{recursive:true,force:true}).catch(()=>{});
     }
@@ -97,15 +100,10 @@ function createUpdateDownloader({temp,openPath,emit=()=>{},fetcher=fetch}){
     task=perform(update);
     try{return await task;}finally{task=null;}
   }
-  async function open(version){
-    if(state.status!=='ready'||!verified||verified.version!==version)return false;
-    try{
-      const info=await fs.lstat(verified.file,{bigint:true});
-      if(!info.isFile()||info.ino!==verified.inode||info.dev!==verified.device||info.mtimeNs!==verified.mtime||
-          info.ctimeNs!==verified.ctime||info.size!==verified.size)throw fail('changed');
-    }catch{publish({status:'error',error:'changed'});return false;}
-    try{return await openPath(verified.file)==='';}catch{return false;}
+  async function stop(){
+    if(state.status==='downloading')controller?.abort();
+    await task;
   }
-  return {start,open,state:()=>state};
+  return {start,stop,state:()=>state};
 }
 module.exports={createUpdateDownloader};

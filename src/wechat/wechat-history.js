@@ -33,7 +33,7 @@ function searchQuery(input) {
 
 // Desktop-only search. One result page is kept at a time; the reader stays
 // parked at the exact scan position until the next page is requested.
-async function* searchWechatWorkspace({ chats, readPages, input, signal, progress=()=>{}, pageSize=40, account=true }) {
+async function* searchWechatWorkspace({ chats, readPages, input, signal, progress=()=>{}, pageSize=40, account=true,range={},checkpointMs=0 }) {
   const q=searchQuery(input), hits=[];
   const coverage={totalConversations:chats.length,checkedConversations:0,finishedConversations:0,failedConversations:0,scanned:0,matches:0};
   let lastReport=0;
@@ -44,7 +44,9 @@ async function* searchWechatWorkspace({ chats, readPages, input, signal, progres
     }
   };
   const add=hit=>{hits.push(hit);coverage.matches++;};
-  const page=hasMore=>({ok:true,hits:hits.splice(0),coverage:{...coverage},hasMore});
+  let sliceStart=Date.now(),sliceRows=0;
+  const page=hasMore=>{sliceStart=Date.now();sliceRows=coverage.scanned;return {ok:true,hits:hits.splice(0),coverage:{...coverage},hasMore};};
+  const checkpoint=()=>checkpointMs&&(Date.now()-sliceStart>=checkpointMs||coverage.scanned-sliceRows>=3000);
   report(true);
   for(const chat of chats){
     check();
@@ -59,16 +61,17 @@ async function* searchWechatWorkspace({ chats, readPages, input, signal, progres
         check();
         for(const m of rows){
           coverage.scanned++;
-          if(!m?.id)continue;
+          if(!m?.id||(range.from&&!(m.timestamp>=range.from))||(range.until&&!(m.timestamp>0&&m.timestamp<range.until)))continue;
           const contains=x=>typeof x==='string'&&x.toLowerCase().includes(q);
           const matchedText=[m.body,m.rich?.description,...(m.rich?.articles||[]).flatMap(x=>[x.title,x.description])].find(contains);
           if(!matchedText&&![m.senderName,m.contactName,m.senderId,m.fromMe?'我':''].some(contains))continue;
           const text=matchedText||m.body||'', start=matchedText?Math.max(0,text.toLowerCase().indexOf(q)-64):0;
-          add({kind:'message',conversation,message:{id:m.id,timestamp:m.timestamp,senderId:m.senderId,senderName:m.senderName,fromMe:m.fromMe,
+          add({kind:'message',conversation,message:{id:m.id,timestamp:m.timestamp,senderId:m.senderId,senderName:m.senderName,fromMe:m.fromMe,type:m.type,hasMedia:m.hasMedia,
             body:typeof text==='string'?`${start?'…':''}${text.slice(start,start+320)}${text.length>start+320?'…':''}`:'',label:m.label}});
           if(hits.length>=pageSize){report(true);yield page(true);check();}
         }
         report();
+        if(checkpoint()){yield page(true);check();}
         // Yield even for readers that complete synchronously (fixture and
         // snapshot readers), so search cancellation remains responsive.
         await new Promise(resolve=>setImmediate(resolve));
@@ -80,6 +83,7 @@ async function* searchWechatWorkspace({ chats, readPages, input, signal, progres
       coverage.failedConversations++;
     }
     report();
+    if(checkpoint()){yield page(true);check();}
   }
   check();report(true);yield page(false);
 }

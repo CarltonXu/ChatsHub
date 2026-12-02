@@ -4,6 +4,7 @@ const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 
 module.exports = async ({ electronPlatformName, appOutDir, packager }) => {
+  if (process.env.CHATSHUB_DEVELOPER_ID==='1') return;
   if (electronPlatformName !== 'darwin' || process.platform !== 'darwin') return;
   const app = path.join(appOutDir, `${packager.appInfo.productFilename}.app`);
   const { signAsync } = require('@electron/osx-sign');

@@ -245,10 +245,10 @@ async function createWechatSource({ directory, resources, staging, key, reader, 
       if (!ids.has(id)) return { ok: false, error: 'chat_not_found' };
       return read(async () => {
         const ranged = direct && !!(anchor || range?.from || range?.until);
-        const until = range?.until ? range.until - 1 : 0;
+        const until = range?.until ? Math.min(range.until - 1,2147483647) : 0;
         const end = anchor ? (until ? Math.min(until, anchor.before) : anchor.before) : until;
         const rows = await query(resources, db, key, ranged ? (ascending?'messages-forward':'messages-range') : 'messages', id, limit + 1,
-          anchor ? anchor.skip : offset, account, ranged ? `${range?.from || 0}:${end}` : undefined);
+          anchor ? anchor.skip : offset, account, ranged ? `${Math.min(range?.from||0,2147483647)}:${end}` : undefined);
         const page = rows.slice(0, limit);
         const parsed = page.map((row) => parseWechatMessage(row, id.endsWith('@chatroom'), account));
         const groupNames = await readGroupNames(id);
@@ -290,7 +290,7 @@ async function createWechatSource({ directory, resources, staging, key, reader, 
         return { ok: true, chat: { id, name: names.get(id) || chats.find((c)=>c.id===id)?.name, isGroup:id.endsWith('@chatroom') }, coverage: direct ? 'local_account_page' : 'local_snapshot_page', messages, nextOffset: hasMore ? offset + limit : null, nextAnchor };
       }, interactive);
     };
-    async function* workspaceSearch(input,{chatId,signal,progress}){
+    async function* workspaceSearch(input,{chatId,signal,progress,range={},pageSize,checkpointMs}){
       const check=()=>{signal.throwIfAborted();if(!active)throw new Error('source_changed');};
       check();
       const worker=nativeReader?createWechatReader({resources,db,key,account}):null;
@@ -317,7 +317,7 @@ async function createWechatSource({ directory, resources, staging, key, reader, 
             let anchor=null, offset=0;
             for(;;){
               check();
-              const res=await readMessages(id,64,offset,{anchor});
+              const res=await readMessages(id,64,offset,{anchor,range});
               if(!res.ok)throw new Error('db_read_failed');
               yield [...res.messages].reverse();
               if(res.nextOffset==null)break;
@@ -328,7 +328,7 @@ async function createWechatSource({ directory, resources, staging, key, reader, 
           }
           const grouped=await readGroupNames(id,lookup,searchGroups);
           check();
-          await worker.query('search-open',id,48,0,'0:0');
+          await worker.query('search-open',id,48,0,`${Math.min(range.from||0,2147483647)}:${range.until?Math.min(range.until-1,2147483647):0}`);
           try{
             for(;;){
               check();
@@ -346,22 +346,22 @@ async function createWechatSource({ directory, resources, staging, key, reader, 
           }finally{if(!signal.aborted)await worker.query('archive-close').catch(()=>{});}
         }
         check();
-        yield* searchWechatWorkspace({chats:catalog,readPages,input,signal,progress,account:!chatId});
+        yield* searchWechatWorkspace({chats:catalog,readPages,input,signal,progress,account:!chatId,range,pageSize,checkpointMs});
       }finally{
         signal.removeEventListener('abort',stop);
         if(worker){exportReaders.delete(worker);await worker.stop();}
       }
     }
-    async function messageWindow(chatId,timestamp,id) {
+    async function messageWindow(chatId,timestamp,id,includeAvatars=true) {
       if(!direct||!Number.isSafeInteger(timestamp)||timestamp<1||timestamp>=2147483647)return {ok:false,error:'无法按时间定位这条消息。'};
       if(!ids.has(chatId))await readConversations('all',0,{refresh:true});
       let offset=0, anchor=null, newerSame=[];
       for(;;){
-        const older=await readMessages(chatId,40,offset,{range:{until:timestamp+1},anchor,includeAvatars:true});
+        const older=await readMessages(chatId,40,offset,{range:{until:timestamp+1},anchor,includeAvatars});
         if(!older.ok)return older;
         const present=older.messages.find(m=>m.id===id&&m.timestamp===timestamp);
         if(present){
-          const newer=await readMessages(chatId,24,0,{range:{from:timestamp+1},ascending:true,includeAvatars:true}).catch(()=>null);
+          const newer=await readMessages(chatId,24,0,{range:{from:timestamp+1},ascending:true,includeAvatars}).catch(()=>null);
           const messages=[...new Map([...older.messages,...newerSame,...(newer?.ok?newer.messages:[])].map(m=>[m.id,m])).values()]
             .sort((a,b)=>(a.timestamp||0)-(b.timestamp||0));
           return {ok:true,messages,chat:older.chat,nextAnchor:older.nextAnchor,targetId:id};
@@ -575,6 +575,26 @@ async function createWechatSource({ directory, resources, staging, key, reader, 
         finally { searchingAccount = false; }
       },
       messages: readMessages,
+      rangeMessages:direct?(id,limit,offset,range)=>readMessages(id,limit,offset,{range}):undefined,
+      readerSearch:direct?workspaceSearch:undefined,
+      readerContext:direct?async(chat,id,timestamp)=>(await messageWindow(chat,timestamp,id,false)).messages||[]:undefined,
+      async groupMembers(id){
+        if(!direct)return {ok:false,error:'group_snapshot_unavailable'};
+        if(!ids.has(id))return {ok:false,error:'chat_not_found'};
+        if(!id.endsWith('@chatroom'))return {ok:false,error:'not_a_group'};
+        return read(async()=>{
+          let raw;
+          try{raw=await query(resources,db,key,'group-members',id,0,0,account);}catch{return {ok:false,error:'group_snapshot_unavailable'};}
+          if(!Array.isArray(raw)||raw.length>10000)return {ok:false,error:'group_snapshot_unavailable'};
+          const users=new Map();
+          for(const row of raw){if(!row||typeof row!=='object')continue;const user=value(row,['m_nsUsrName','userName','username','user_name','member_username','wxid','UserName']);if(idOk(user))users.set(user,value(row,['nickname','nickName','m_nsNickName','groupNickname','group_nickname','displayName','display_name']));}
+          if(raw.length&&!users.size)return {ok:false,error:'group_snapshot_unavailable'};
+          const nick=await readGroupNames(id,query,new Map());
+          const contact=new Map();let list=[...users.keys()];
+          for(let i=0;i<list.length;i+=120)await hydrate(list.slice(i,i+120),query,contact);
+          return {ok:true,members:list.map(id=>({id,name:(nick?.get(id)||contact.get(id)||users.get(id)||id).slice(0,256)}))};
+        });
+      },
       openExport, supportsArchive: direct,
       profile: () => read(async () => {
         if (!direct || !account) return { name: null, avatarUrl: null };
@@ -799,7 +819,9 @@ async function createWechatSource({ directory, resources, staging, key, reader, 
           } finally { trial?.aes.fill(0); }
         });
       },
-      async image(id, chatId, original = false) {
+      async image(id, chatId, original = false, timestamp) {
+        if(!images.has(id)&&direct&&ids.has(chatId)&&Number.isInteger(timestamp)&&timestamp>0&&timestamp<2147483647)
+          await readMessages(chatId,100,0,{range:{from:timestamp,until:timestamp+1}});
         const record = images.get(id);
         if (!record || record.chatId !== chatId) throw new Error('image_not_loaded');
         return loadWechatImage(root, record, (digest) => read(() => query(resources, db, key, 'image-path', digest, 0, 0, account, root)),

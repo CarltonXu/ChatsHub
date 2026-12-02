@@ -308,13 +308,13 @@ function createDesktopSource(filename = defaultDesktopPath()) {
       }
       return result({ count: rows.length, total: rows[0]?.total || 0, chats: await chatPayload(rows) });
     },
-    async getMessages(chatId, limit, { offset = 0, apiPage = false, recentOnly = false } = {}) {
+    async getMessages(chatId, limit, { offset = 0, apiPage = false, recentOnly = false, range = {} } = {}) {
       if (!Number.isInteger(offset) || offset < 0 || offset > 100000) throw new Error('invalid_offset');
       const [chat] = await query(`SELECT s.ZCONTACTJID id, s.ZPARTNERNAME name, ${chatAvatar()} FROM ZWACHATSESSION s ${groupInfoJoin()} WHERE ${visible} AND s.ZCONTACTJID=${quote(chatId)} LIMIT 1;`);
       if (!chat) return { ok: false, source: 'desktop', error: 'chat_not_found' };
       const max = limit === 'all' ? 5000 : countLimit(limit, 500);
       const rows = await query(`SELECT s.ZCONTACTJID id, s.ZPARTNERNAME name, ${messageFields()} FROM ZWAMESSAGE m JOIN ZWACHATSESSION s ON s.Z_PK=m.ZCHATSESSION
-        ${mediaJoin()} ${memberJoin()} WHERE s.ZCONTACTJID=${quote(chatId)} ORDER BY m.ZMESSAGEDATE DESC, m.Z_PK DESC LIMIT ${max + 1} OFFSET ${offset};`);
+        ${mediaJoin()} ${memberJoin()} WHERE s.ZCONTACTJID=${quote(chatId)}${Number.isSafeInteger(range.from)&&range.from>0?` AND m.ZMESSAGEDATE>=${range.from-epoch}`:''}${Number.isSafeInteger(range.until)&&range.until>0?` AND m.ZMESSAGEDATE<${range.until-epoch}`:''} ORDER BY m.ZMESSAGEDATE DESC, m.Z_PK DESC LIMIT ${max + 1} OFFSET ${offset};`);
       if (apiPage) return result({ chat: {id:chat.id,name:chat.name,isGroup:chat.id.endsWith('@g.us')}, coverage:'desktop_database',
         nextOffset:rows.length > max ? offset+max : null, complete:rows.length <= max,
         messages:rows.slice(0,max).reverse().map((row)=>message({...row,mediaPath:null})) });
@@ -410,8 +410,9 @@ function createDesktopSource(filename = defaultDesktopPath()) {
         ORDER BY s.ZPARTNERNAME, s.Z_PK LIMIT ${countLimit(limit, 500)};`);
       return result({ count: rows.length, total: rows[0]?.total || 0, scope: 'chat_participants', contacts: rows.map((r) => ({ id: r.id, name: r.name || r.id, number: null, isGroup: r.id.endsWith('@g.us'), isMyContact: null })) });
     },
-    async workspaceSearch(f) {
+    async workspaceSearch(f, page) {
       const where = [visible, `(instr(lower(COALESCE(m.ZTEXT,'')),lower(${quote(f.q)}))>0 OR instr(lower(COALESCE(s.ZPARTNERNAME,'')),lower(${quote(f.q)}))>0 OR ${quote(f.q)}='')`];
+      if (f.chatId) where.push(`s.ZCONTACTJID=${quote(f.chatId)}`);
       if (f.from) where.push(`m.ZMESSAGEDATE>=${f.from - epoch}`);
       if (f.until) where.push(`m.ZMESSAGEDATE<${f.until - epoch}`);
       if (f.kind !== 'all') where.push(`s.ZCONTACTJID ${f.kind === 'group' ? 'LIKE' : 'NOT LIKE'} '%@g.us'`);
@@ -420,15 +421,17 @@ function createDesktopSource(filename = defaultDesktopPath()) {
       else if (f.type === 'chat') where.push(`COALESCE(${mediaType},0)=0`);
       else if (f.type === 'media') where.push(`COALESCE(${mediaType},0) NOT IN (0,1)`);
       else if (f.type !== 'all') return { hits: [], more: false };
+      const limit=page?countLimit(page.limit,100):100;
+      const offset=page&&Number.isInteger(page.offset)&&page.offset>=0?page.offset:0;
       const rows = await query(`SELECT s.ZCONTACTJID id,s.ZPARTNERNAME name,${messageFields()}
         FROM ZWAMESSAGE m JOIN ZWACHATSESSION s ON s.Z_PK=m.ZCHATSESSION ${mediaJoin()} ${memberJoin()}
-        WHERE ${where.join(' AND ')} ORDER BY m.ZMESSAGEDATE DESC,m.Z_PK DESC LIMIT ${f.sender ? 5001 : 101};`);
+        WHERE ${where.join(' AND ')} ORDER BY m.ZMESSAGEDATE DESC,m.Z_PK DESC LIMIT ${f.sender ? 5001 : limit+1} OFFSET ${offset};`);
       const hits = rows.flatMap((row) => {
         const { avatarPath, mediaPath, mediaUrl, ...item } = message(row);
         if (f.sender && !String(item.senderName || item.author || '').toLowerCase().includes(f.sender.toLowerCase())) return [];
         return [{ chat: { id: row.id, name: row.name || row.id, isGroup: row.id.endsWith('@g.us') }, message: item }];
       });
-      return { hits: hits.slice(0, 100), more: hits.length > 100 || (f.sender && rows.length > 5000) };
+      return { hits: hits.slice(0, limit), more: hits.length > limit || (f.sender && rows.length > 5000) };
     },
     async search(q, limit, chatsLimit) {
       const rows = await query(`WITH recent AS (SELECT s.Z_PK FROM ZWACHATSESSION s WHERE ${visible}

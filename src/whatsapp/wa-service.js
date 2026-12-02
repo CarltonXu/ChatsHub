@@ -36,6 +36,7 @@ const { probeWebPage,safePageProbe,webPhase,phaseLabel,diagnosticsLine } = requi
 const { modes, findBrowsers, browserCandidates, startupFailure, browserReadError } = require('./browser-options');
 
 const { createAuditMiddleware } = require('../api/api-audit');
+const {imageMime,MAX_IMAGE}=require('../api/reader-evidence');
 const { createSourceRegistry, mountSourceRoutes } = require('../api/source-registry');
 
 async function startService(opts) {
@@ -610,6 +611,8 @@ async function startService(opts) {
     res.set('Cache-Control', 'no-store').json({
       ok: true,
       ready: !stopping && clientState === 'ready',
+      readerReady: registry.list().some(source=>source.ready),
+      apiVersion: 2,
       service: 'chatshub',
       skill: reader?.manifest,
       baseUrl,
@@ -617,7 +620,7 @@ async function startService(opts) {
       lastReadAt: desktop?.getInfo().lastReadAt,
       version: VERSION,
       state: clientState,
-      readyAt,
+      readyAt:clientState==='ready'?readyAt:null,
       me: null,
       error: lastError ? 'whatsapp_source_unavailable' : null,
       progress: { startedAt: progressStartedAt, message: progressMessage },
@@ -762,8 +765,8 @@ async function startService(opts) {
     revokeSource?.();
     sourceAccount = account;
     sourceReady = ready;
-    revokeSource = registry.register({ provider: 'whatsapp', mode: sourceMode, shared: sourceShared(), adapter: {
-      ready: () => !stopping && clientState === 'ready',
+    revokeSource = registry.register({ provider: 'whatsapp', mode: sourceMode, account, shared: sourceShared(), adapter: {
+      ready: () => !stopping && clientState === 'ready' && (myInfo?.wid||null)===account,
       conversationPagination: true,
       async conversations(limit,offset=0) {
         const result=await readChats('all',undefined,{preferCache:true,metadataOnly:true});
@@ -778,7 +781,39 @@ async function startService(opts) {
       },
       messagePagination: !!desktop,
       messages: (id,limit,offset=0) => desktop ? desktop.getMessages(id,limit,{offset,apiPage:true}) : readMessages(id,limit,{apiPage:true}),
-      supports: (method) => method !== 'searchAccount' || (!!desktop || !!cache),
+      readerImage:desktop?async(id,chatId)=>{
+        const file=await desktop.exportImage(chatId,id);
+        if(!file)return null;
+        const handle=await fs.promises.open(file,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK);
+        try{
+          const stat=await handle.stat();
+          if(!stat.isFile())throw new Error('image_format');
+          if(stat.size>MAX_IMAGE)throw new Error('image_too_large');
+          const bytes=Buffer.alloc(stat.size);
+          let read=0;
+          while(read<bytes.length){const chunk=await handle.read(bytes,read,bytes.length-read,read);if(!chunk.bytesRead)break;read+=chunk.bytesRead;}
+          const mime=imageMime(bytes);
+          if(read!==stat.size||!mime)throw new Error('image_format');
+          return {url:`data:${mime};base64,${bytes.toString('base64')}`};
+        }finally{await handle.close();}
+      }:undefined,
+      readerContext:desktop?async(chat,id)=>(await desktop.messageContext(chat,id)):undefined,
+      rangeMessages:desktop?(id,limit,offset,range)=>desktop.getMessages(id,limit,{offset,range,apiPage:true}):undefined,
+      supports: (method) => !['searchAccount','readerSearch'].includes(method) || (!!desktop || !!cache),
+      async *readerSearch(q,{chatId,signal,range,pageSize}){
+        const captured=cache;
+        const f={q,chatId,kind:'all',type:'all',sender:'',...range};
+        for(let offset=0;;offset+=pageSize){
+          signal.throwIfAborted();
+          if(!desktop&&(!captured||captured!==cache))throw new Error('source_changed');
+          const result=desktop?await desktop.workspaceSearch(f,{limit:pageSize,offset}):await captured.search(f,{limit:pageSize,offset});
+          signal.throwIfAborted();
+          if(!desktop&&captured!==cache)throw new Error('source_changed');
+          yield {hits:result.hits.map(({chat,message})=>({kind:'message',conversation:{id:chat.id,name:chat.name,isGroup:!!chat.isGroup},message})),hasMore:result.more,
+            coverage:{scope:desktop?'desktop_database':'web_cache',sourcePartial:!desktop,...(result.coverage?{availableCachedRows:result.coverage.count}:{}),returnedSoFar:offset+result.hits.length}};
+          if(!result.more)break;
+        }
+      },
       async searchAccount(q) {
         const f = { q, kind: 'all', type: 'all', sender: '', from: 0, until: 0 };
         const captured = cache;

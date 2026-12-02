@@ -21,7 +21,7 @@ const routeRules = routes.map(r => ({ ...r,
 const events = new Set(['share-enabled','share-disabled','token-rotated','listener-changed']);
 const types = new Set(['text','image','video','audio','document','other']);
 const formats = new Set(['json','markdown','html','csv']);
-const errors = new Set(('unauthorized loopback_required invalid_time_range invalid_query invalid_conversation_id source_not_found source_not_ready capability_unavailable source_changed conversation_not_found source_read_failed json_body_required request_too_large invalid_json invalid_target unknown_parameter invalid_page invalid_filter query_busy pagination_unavailable response_too_large invalid_context message_not_in_page invalid_export_format not_a_group empty_export not_found whatsapp_not_ready login_in_browser qr_not_applicable already_authenticated skill_not_found').split(' '));
+const errors = new Set(('unauthorized loopback_required invalid_time_range invalid_query invalid_conversation_id source_not_found source_not_ready capability_unavailable source_changed conversation_not_found source_read_failed json_body_required request_too_large invalid_json invalid_target unknown_parameter invalid_page invalid_filter query_busy pagination_unavailable response_too_large invalid_context message_not_in_page invalid_export_format not_a_group empty_export not_found whatsapp_not_ready login_in_browser qr_not_applicable already_authenticated skill_not_found invalid_voice_references invalid_cursor voice_busy voice_model_not_ready voice_transcribe_permission reference_expired image_missing image_format image_key_required image_too_large group_snapshot_unavailable search_timeout invalid_report_options').split(' '));
 const uaFamilies = [ [/\bcurl\//i,'curl','cli'], [/\bWget\//i,'wget','cli'], [/\bHTTPie\//i,'httpie','cli'],[/\bPostmanRuntime\//i,'postman','app'],[/\bInsomnia\//i,'insomnia','app'],[/\b(?:Mozilla|Chrome|Safari|Firefox)\//i,'browser','app'],[/\b(?:node|undici|python-requests|python-httpx|axios)\b/i,'http-library','app'] ];
 const clientHints = new Set(['codex','claude-code','openclaw','gemini','muse','deepseek','grok','cli','script','other']);
 function matchesClient(row, filter) {
@@ -31,7 +31,7 @@ function matchesClient(row, filter) {
   if (filter==='external-app') return kind==='app' && row.client.confidence!=='verified';
   return kind===filter;
 }
-const knownMime = new Set(['application/json','text/plain','text/html','text/markdown','text/csv','application/octet-stream']);
+const knownMime = new Set(['application/json','text/plain','text/html','text/markdown','text/csv','application/octet-stream','image/jpeg','image/png','image/gif','image/webp','image/avif']);
 const mimeType = (value) => {
   const type=typeof value==='string'&&value.length<=256?value.split(';',1)[0].trim().toLowerCase():null;
   return knownMime.has(type)?type:undefined;
@@ -79,11 +79,11 @@ function auditResult(res, data) {
   if (!state || !data || typeof data !== 'object') return data;
   const coverage = data.coverage || {};
   if (data.ok === false) state.businessFailed = true;
-  const counts = ['messages','hits','conversations','chats','contacts','sources'].find(k => Array.isArray(data[k]));
+  const counts = ['messages','hits','conversations','chats','contacts','sources','items','members'].find(k => Array.isArray(data[k]));
   const result = {
     returned: safeUInt(coverage.returned ?? (counts ? data[counts].length : data.count)),
     scanned: safeUInt(coverage.scanned), pages: safeUInt(coverage.pages),
-    ...(Object.hasOwn(data,'nextOffset') ? { hasMore:data.nextOffset != null } : typeof coverage.more === 'boolean' ? { hasMore:coverage.more } : {}),
+    ...(Object.hasOwn(data,'nextOffset') ? { hasMore:data.nextOffset != null } : Object.hasOwn(data,'nextCursor') ? { hasMore:data.nextCursor != null } : typeof coverage.more === 'boolean' ? { hasMore:coverage.more } : {}),
     ...(errors.has(data.error) && { errorCode:data.error }),
     ...(formats.has(data.format) && { format:data.format }),
     ...(Number.isSafeInteger(data.bytes) && data.bytes >= 0 && { bytes:data.bytes }),

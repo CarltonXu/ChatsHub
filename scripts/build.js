@@ -13,6 +13,7 @@
 
 const { execFileSync } = require('child_process');
 const path = require('path');
+const fs = require('node:fs');
 
 const ROOT = path.join(__dirname, '..');
 const builder = path.join(ROOT, 'node_modules', '.bin', 'electron-builder');
@@ -24,6 +25,11 @@ if (process.platform !== 'darwin') {
 }
 
 try {
+  if(process.platform==='darwin'){
+    const runtime=path.join(ROOT,'build','wechat-runtime');
+    fs.mkdirSync(runtime,{recursive:true});
+    execFileSync('/usr/bin/clang',['-arch','arm64','-Wall','-Wextra','-Werror','-Os',path.join(ROOT,'native','update-swap.c'),'-o',path.join(runtime,'update-swap')],{stdio:'inherit'});
+  }
   if (process.platform === 'darwin' && env.SKIP_WECHAT_RUNTIME !== '1') {
     execFileSync(process.execPath, [path.join(ROOT, 'scripts/prepare-wechat-runtime.js')], { cwd: ROOT, stdio: 'inherit', env });
   } else if (process.platform === 'darwin') {

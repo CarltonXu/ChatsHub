@@ -16,7 +16,7 @@ test('Reader connection uses the effective port and loopback family while Skill 
     assert.deepEqual(apiConnectionInfo(host,7443),{listenAddress,baseUrl});
     const result=renderReaderSkill(template,host,7443);
     assert.equal(result.baseUrl,baseUrl);
-    assert.equal(result.manifest.version,'2.1.0');
+    assert.equal(result.manifest.version,'2.2.0');
     assert.ok(!result.markdown.includes(baseUrl));
     assert.doesNotMatch(result.markdown,/\/Users\/|\/Resources\/|:6132/);
     assert.equal(result.manifest.contentHash,createHash('sha256').update(result.markdown,'utf8').digest('hex'));

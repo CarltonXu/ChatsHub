@@ -13,7 +13,10 @@ const extraResources = [
 if (process.platform === 'darwin' && process.env.SKIP_WECHAT_RUNTIME !== '1') {
   extraResources.push({ from: 'build/wechat-runtime', to: 'wechat-runtime' },
     { from: 'vendor/wechat-runtime/README.md', to: 'wechat-runtime/NOTICE.md' });
+} else if (process.platform==='darwin') {
+  extraResources.push({ from:'build/wechat-runtime/update-swap', to:'wechat-runtime/update-swap' });
 }
+const developerId=process.env.CHATSHUB_DEVELOPER_ID==='1';
 // Linux 交叉构建时只产出 zip（.dmg 需要 macOS 的 hdiutil）；见 scripts/build.js
 const macTargets =
   process.env.BUILD_TARGET_OVERRIDE === 'zip'
@@ -34,14 +37,14 @@ module.exports = {
   extraResources,
   asar: true,
   asarUnpack: ['src/storage/**', 'src/wechat/wechat-voice*.js', 'vendor/silk-wasm/**'],
+  forceCodeSigning:developerId,
   afterPack: './scripts/sign-macos-adhoc.js',
   mac: {
     extendInfo: { NSSpeechRecognitionUsageDescription: '按需在本机将所选微信语音转成文字，不使用麦克风。' },
     target: macTargets,
     category: 'public.app-category.utilities',
     icon: 'build/ChatsHub.icns',
-    identity: null, // 禁用自动选择证书；afterPack 已执行 ad-hoc 签名。
-    hardenedRuntime: false,
+    ...(developerId?{hardenedRuntime:true}:{identity:null,hardenedRuntime:false}),
     gatekeeperAssess: false,
   },
   dmg: {
