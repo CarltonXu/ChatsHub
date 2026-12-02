@@ -7,7 +7,8 @@ CREATE TABLE IF NOT EXISTS prefs(key TEXT PRIMARY KEY,value TEXT);
 CREATE TABLE IF NOT EXISTS chats(scope TEXT NOT NULL,id TEXT NOT NULL,name TEXT NOT NULL,isGroup INTEGER NOT NULL,stamp INTEGER NOT NULL,PRIMARY KEY(scope,id));
 CREATE TABLE IF NOT EXISTS checkpoints(scope TEXT NOT NULL,chat TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(scope,chat));
 CREATE TABLE IF NOT EXISTS items(key INTEGER PRIMARY KEY,scope TEXT NOT NULL,chat TEXT NOT NULL,id TEXT NOT NULL,kind TEXT NOT NULL,ts INTEGER NOT NULL,body TEXT NOT NULL,sender TEXT NOT NULL,file TEXT NOT NULL,details TEXT,UNIQUE(scope,chat,id,kind));
-CREATE INDEX IF NOT EXISTS item_time ON items(scope,kind,ts DESC,key DESC);
+CREATE INDEX IF NOT EXISTS item_time ON items(scope,kind,ts DESC,key DESC);`;
+const ftsSchema=`
 CREATE VIRTUAL TABLE IF NOT EXISTS words USING fts5(body,sender,file,content='items',content_rowid='key',tokenize='trigram');
 CREATE TRIGGER IF NOT EXISTS ix_insert AFTER INSERT ON items BEGIN INSERT INTO words(rowid,body,sender,file) VALUES(new.key,new.body,new.sender,new.file); END;
 CREATE TRIGGER IF NOT EXISTS ix_delete AFTER DELETE ON items BEGIN INSERT INTO words(words,rowid,body,sender,file) VALUES('delete',old.key,old.body,old.sender,old.file); END;
@@ -29,16 +30,37 @@ const text=(v,n)=>typeof v==='string'?v.replaceAll('\0','').slice(0,n):'';
 const stamp=v=>Number.isSafeInteger(v)&&v>0?v:0;
 const cleanId=v=>typeof v==='string'&&v.length>0&&v.length<=512&&!v.includes('\0');
 const upsert=(scope,chat,id,kind,ts,body,sender,file,details)=>`INSERT INTO items(scope,chat,id,kind,ts,body,sender,file,details) VALUES(${[scope,chat,id,kind,stamp(ts),text(body,8192),text(sender,200),text(file,300),details].map(sql).join(',')}) ON CONFLICT(scope,chat,id,kind) DO UPDATE SET ts=excluded.ts,body=excluded.body,sender=excluded.sender,file=excluded.file,details=excluded.details WHERE items.ts<>excluded.ts OR items.body<>excluded.body OR items.sender<>excluded.sender OR items.file<>excluded.file OR items.details IS NOT excluded.details;`;
-async function openSearchIndex(file){
+const featureProbe=`
+CREATE TABLE items(key INTEGER PRIMARY KEY,body TEXT);
+CREATE VIRTUAL TABLE words USING fts5(body,content='items',content_rowid='key',tokenize='trigram');
+CREATE TRIGGER ix AFTER INSERT ON items BEGIN INSERT INTO words(rowid,body) VALUES(new.key,new.body); END;
+INSERT INTO items(body) VALUES('本机全文索引');
+SELECT count(*) AS matches FROM words WHERE words MATCH '全文索';`;
+const removeFTSTriggers=['ix_insert','ix_delete','ix_update'].map(name=>`DROP TRIGGER IF EXISTS ${name};`).join(' ');
+async function openSearchIndex(file,{execute=run}={}){
   if(!await regular(file,true))await (await fs.open(file,'wx',0o600)).close();
   await fs.chmod(file,0o600);
-  await run(file,`.output /dev/null\nPRAGMA journal_mode=WAL;\n.output stdout\n${schema}`);
-  if(!(await run(file,'PRAGMA table_info(items);',true)).some(col=>col.name==='details'))await run(file,'ALTER TABLE items ADD COLUMN details TEXT;');
+  const [probe]=await execute(':memory:',featureProbe).catch(()=>[]);
+  const trigram=probe?.matches===1;
+  await execute(file,`.output /dev/null\nPRAGMA journal_mode=WAL;\n.output stdout\n${schema}`);
+  if(!trigram){
+    // Older macOS builds ship a different SQLite. Drop hooks before modifying
+    // items; leaving any former FTS tables untouched permits a later upgrade.
+    await execute(file,`BEGIN IMMEDIATE; ${removeFTSTriggers} DELETE FROM prefs WHERE key='fts-active'; COMMIT;`);
+  }
+  if(!(await execute(file,'PRAGMA table_info(items);',true)).some(col=>col.name==='details'))await execute(file,'ALTER TABLE items ADD COLUMN details TEXT;');
+  if(trigram){
+    const [active]=await execute(file,"SELECT value FROM prefs WHERE key='fts-active';",true);
+    await execute(file,`BEGIN IMMEDIATE; ${ftsSchema}
+      ${active?.value==='1'?'':"INSERT INTO words(words) VALUES('rebuild'); INSERT OR REPLACE INTO prefs VALUES('fts-active','1');"}
+      COMMIT;`);
+  }
   let tail=Promise.resolve();
-  const write=command=>{const pending=tail.then(()=>run(file,`BEGIN IMMEDIATE;\n${command}\nCOMMIT;`));tail=pending.catch(()=>{});return pending;};
-  const read=statement=>run(file,statement,true);
+  const write=command=>{const pending=tail.then(()=>execute(file,`BEGIN IMMEDIATE;\n${command}\nCOMMIT;`));tail=pending.catch(()=>{});return pending;};
+  const read=statement=>execute(file,statement,true);
   const checkpoint=(scope,chat,data)=>`INSERT OR REPLACE INTO checkpoints VALUES(${[scope,chat,JSON.stringify(data)].map(sql).join(',')});`;
   return {
+    queryBackend:trigram?'fts5_trigram':'sqlite_scan',
     async enabled(){return (await read("SELECT value FROM prefs WHERE key='enabled';"))[0]?.value==='true';},
     enable:value=>write(`INSERT OR REPLACE INTO prefs VALUES('enabled',${sql(value?'true':'false')});`),
     async catalog(scope,chats,{removeAbsent=false}={}){
@@ -72,18 +94,19 @@ async function openSearchIndex(file){
       statements.push(checkpoint(scope,key,state));return write(statements.join('\n'));
     },
     checkpoint:(scope,chat,state)=>write(checkpoint(scope,chat,state)),
-    reset:scope=>write(['items','chats','checkpoints'].map(table=>`DELETE FROM ${table}${scope?` WHERE scope=${sql(scope)}`:''};`).join('\n')+(scope?'':"\nINSERT INTO words(words) VALUES('rebuild');")),
+    reset:scope=>write(['items','chats','checkpoints'].map(table=>`DELETE FROM ${table}${scope?` WHERE scope=${sql(scope)}`:''};`).join('\n')+(!scope&&trigram?"\nINSERT INTO words(words) VALUES('rebuild');":'')),
     clearNamespace:namespace=>{
       if(!['web','volatile'].includes(namespace))throw new Error('Invalid index namespace');
       const filter=`scope GLOB ${sql(namespace+':*')}`;
       return write(['items','chats','checkpoints'].map(table=>`DELETE FROM ${table} WHERE ${filter};`).join('\n'));
     },
-    compact:()=>{const pending=tail.then(()=>run(file,'VACUUM; PRAGMA wal_checkpoint(TRUNCATE);'));tail=pending.catch(()=>{});return pending;},
+    compact:()=>{const pending=tail.then(()=>execute(file,'VACUUM; PRAGMA wal_checkpoint(TRUNCATE);'));tail=pending.catch(()=>{});return pending;},
     async search({q,scopes,kind='all',offset=0,limit=40,chatId,range={},before=null,reader=false}){
       if(!scopes.length)return {hits:[],nextOffset:null};
-      const query=q.trim(), fts=[...query].length>=3;
+      const query=q.trim(), fts=trigram&&[...query].length>=3;
       const phrase=`"${query.replaceAll('"','""')}"`;
       const kinds=kind==='all'?'':kind==='messages'?"AND i.kind IN ('message','attachment')":`AND i.kind=${sql(kind)}`;
+      const queryBackend=fts?'fts5_trigram':'sqlite_scan';
       const conditions=fts?`${reader?'{body sender} : ':''}${phrase}`:null;
       const match=fts?`words MATCH ${sql(conditions)}`:(reader?['i.body','i.sender']:['i.body','i.sender','i.file']).map(field=>`instr(lower(${field}),lower(${sql(query)}))>0`).join(' OR ');
       const filters=[chatId?`i.chat=${sql(chatId)}`:null,range.from?`i.ts>=${sql(range.from)}`:null,range.until?`i.ts>0 AND i.ts<${sql(range.until)}`:null,before?`(i.ts,i.key)<(${sql(before.ts)},${sql(before.key)})`:null].filter(Boolean);
@@ -91,9 +114,9 @@ async function openSearchIndex(file){
       const rows=await read(`SELECT i.key,i.scope,i.chat,i.id,i.kind,i.ts,${reader?'substr(i.body,1,4096)':'substr(i.body,1,440)'} body,i.sender,i.file,c.name,c.isGroup${reader?',i.details':''} FROM ${fts?'words JOIN items i ON i.key=words.rowid':'items i'} JOIN chats c ON c.scope=i.scope AND c.id=i.chat
         WHERE i.scope IN (${scopes.map(sql).join(',')}) AND (${match}) ${kinds} ${filters.map(f=>`AND ${f}`).join(' ')} ORDER BY i.ts DESC,i.key DESC LIMIT ${pageSize+1} OFFSET ${sql(offset)};`);
       const hits=rows.slice(0,pageSize),more=rows.length>pageSize,last=hits.at(-1);
-      return {hits,nextOffset:more?offset+pageSize:null,...(reader?{nextKey:more?{ts:last.ts,key:last.key}:null}:{})};
+      return {hits,queryBackend,nextOffset:more?offset+pageSize:null,...(reader?{nextKey:more?{ts:last.ts,key:last.key}:null}:{})};
     },
     close:()=>tail,
   };
 }
-module.exports={openSearchIndex};
+module.exports={openSearchIndex,run};

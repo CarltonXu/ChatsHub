@@ -6,13 +6,13 @@ const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const scopeFor=s=>`${s.kind==='archive'?'archive':s.kind==='web'?'web':s.volatile?'volatile':s.provider}:${createHash('sha256').update(JSON.stringify([s.provider,s.kind,s.account,s.generation||''])).digest('hex').slice(0,32)}`;
 
 function registerSearchIndex({ipcMain,window,home,discover,busy=()=>false,notify=()=>{}}){
-  let enabled=false,closed=false,working=null,error='',searchGeneration=0,querying=0,maintenance=false;
+  let enabled=false,closed=false,working=null,error='',queryBackend=null,searchGeneration=0,querying=0,maintenance=false;
   const plans=new Map(), invalidations=new Map();let lastPublish=0;
   const db=openSearchIndex(path.join(home,'history-search.sqlite'));
-  const ready=db.then(async db=>{await db.clearNamespace('volatile');enabled=await db.enabled();}).catch(()=>{error='本机全文索引无法打开。';});
+  const ready=db.then(async db=>{await db.clearNamespace('volatile');enabled=await db.enabled();queryBackend=db.queryBackend;}).catch(()=>{error='本机全文索引无法打开。';});
   function progress(){if(Date.now()-lastPublish>=750){lastPublish=Date.now();notify();}}
   const candidates=async()=>{const rows=await discover();return rows.filter(Boolean).map(s=>({...s,scope:scopeFor(s)}));};
-  const state=()=>({enabled,error,running:!!working,scopes:[...plans.values()].map(p=>({scope:p.source.scope,provider:p.source.provider,label:p.source.label,kind:p.source.kind,
+  const state=()=>({enabled,error,queryBackend,running:!!working,scopes:[...plans.values()].map(p=>({scope:p.source.scope,provider:p.source.provider,label:p.source.label,kind:p.source.kind,
     chats:p.chats.length,completed:p.chats.filter(c=>p.records.get(c.id)?.done).length,failed:p.failures.size,
     scanned:p.scanned,pending:p.chats.some(c=>{const x=p.records.get(c.id);return !x||x.delta||(p.source.kind==='archive'?(c.revision||0)>(x.archiveRow||0):(c.lastMessageTime||0)>(x.newest||0));}),refreshing:p.refreshing,partial:p.source.partial===true,available:!p.unavailable}))});
   async function sync(){
@@ -157,7 +157,7 @@ function registerSearchIndex({ipcMain,window,home,discover,busy=()=>false,notify
         });
         returned+=hits.length;before=page.nextKey;
         // Index coverage is a snapshot, not proof of complete live-source history.
-        yield {hits,hasMore:!!before,coverage:{scope:'local_index',engine:'index',sourcePartial:true,deepSearchAvailable:true,
+        yield {hits,hasMore:!!before,coverage:{scope:'local_index',engine:'index',queryBackend:page.queryBackend,sourcePartial:true,deepSearchAvailable:true,
           indexedCatalogComplete:!source.partial&&!plan.refreshing&&!plan.unavailable&&completed===chats.length,completedConversations:completed,totalConversations:chats.length,returnedSoFar:returned}};
       }while(before);
     })();

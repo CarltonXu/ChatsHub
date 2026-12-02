@@ -92,7 +92,7 @@ WhatsApp 和微信共用会话目录、标识解析、消息查询与群成员�
 
 ### 索引查询与原来源核对
 
-`POST /api/v2/query/search` 默认优先使用用户已启用、且覆盖所选已授权来源的本机索引；没有可用索引时仍走原来源搜索。`coverage.engine=index` 表示结果来自索引快照；`coverage.engine=source` 表示直接查询来源。索引不包含外部 Agent 可读权限标记以外的会话来源，**离线归档不通过 Reader 开放**。索引中的结果可能滞后于源端删除或新增，原文可用性以重新定位为准。`coverage.indexedCatalogComplete` 仅描述已知的索引进度，不等于实时全库完整性；索引耗尽仍返回 `partial`。查无结果或需要核对原来源时，可用相同查询参数加 `"mode":"deep"` 新开搜索。不要在游标请求中附加其他参数，也不要认为深查一定能覆盖 WhatsApp 手机完整历史。
+`POST /api/v2/query/search` 默认优先使用用户已启用、且覆盖所选已授权来源的本机索引；没有可用索引时仍走原来源搜索。`coverage.engine=index` 表示结果来自索引快照；`coverage.queryBackend` 区分全文索引 `fts5_trigram` 和较慢的本机 SQLite 匹配 `sqlite_scan`；`coverage.engine=source` 表示直接查询来源。索引不包含外部 Agent 可读权限标记以外的会话来源，**离线归档不通过 Reader 开放**。索引中的结果可能滞后于源端删除或新增，原文可用性以重新定位为准。`coverage.indexedCatalogComplete` 仅描述已知的索引进度，不等于实时全库完整性；索引耗尽仍返回 `partial`。查无结果或需要核对原来源时，可用相同查询参数加 `"mode":"deep"` 新开搜索。不要在游标请求中附加其他参数，也不要认为深查一定能覆盖 WhatsApp 手机完整历史。
 
 ## API 审计
 

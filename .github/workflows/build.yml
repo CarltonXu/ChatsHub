@@ -25,6 +25,15 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - name: Report system SQLite search support
+        shell: bash
+        run: |
+          /usr/bin/sqlite3 -version
+          if /usr/bin/sqlite3 :memory: "CREATE TABLE docs(id INTEGER PRIMARY KEY, text TEXT); CREATE VIRTUAL TABLE words USING fts5(text,content='docs',content_rowid='id',tokenize='trigram'); CREATE TRIGGER add_word AFTER INSERT ON docs BEGIN INSERT INTO words(rowid,text) VALUES(new.id,new.text); END; INSERT INTO docs(text) VALUES('search probe'); SELECT count(*) FROM words WHERE words MATCH 'probe';"; then
+            echo 'FTS5 trigram probe passed.'
+          else
+            echo 'FTS5 trigram unavailable; tests also verify SQLite substring fallback.'
+          fi
       - run: npm test
       - name: Build and verify full macOS packages
         shell: bash

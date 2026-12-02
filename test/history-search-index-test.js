@@ -4,7 +4,7 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs/promises');
 const os=require('node:os');
 const path=require('node:path');
-const {openSearchIndex}=require('../src/search/index-store');
+const {openSearchIndex,run}=require('../src/search/index-store');
 const {registerSearchIndex}=require('../src/search/index-service');
 const sandbox=async t=>{const dir=await fs.mkdtemp(path.join(os.tmpdir(),'chatshub-index-'));t.after(()=>fs.rm(dir,{recursive:true,force:true}));return dir;};
 
@@ -21,7 +21,8 @@ test('FTS matches Chinese substrings, filenames and short terms; checkpoints and
   assert.deepEqual((await store.checkpointRows('wx-a')).get('same').older,{offset:64});
   const hits=await store.search({q:'库连接超时',scopes:['wx-a']});assert.deepEqual(hits.hits.map(({scope,id})=>[scope,id]),[['wx-a','old']]);
   assert.equal((await store.search({q:'超时',scopes:['wx-a'],kind:'attachment'})).hits.length,1);
-  assert.equal((await store.search({q:'E-9387',scopes:['wx-a']})).hits.length,1);
+  const long=await store.search({q:'E-9387',scopes:['wx-a']});
+  assert.equal(long.hits.length,1);assert.equal(long.queryBackend,store.queryBackend);
   assert.equal((await store.search({q:'交付二组',scopes:['wx-a'],kind:'conversation'})).hits.length,1);
   await store.commit('wx-a','same',[{id:'old',timestamp:10,body:'排障已完成'}],{done:true});
   assert.equal((await store.search({q:'库连接超时',scopes:['wx-a']})).hits.length,0);
@@ -43,7 +44,7 @@ test('Index runs only with consent, finds old hits after multiple pages, and exc
   assert.equal((await call('enable',true)).ok,true);
   let page;
   for(let i=0;i<100;i++){
-    page=await call('query',{q:'部署反馈'});if(page.hits?.length)break;
+    page=await call('query',{q:'部署反馈'});assert.equal(page.ok,true,page.error);if(page.hits?.length)break;
     await new Promise(r=>setTimeout(r,100));
   }
   assert.equal(page.hits[0].id,'m1699');assert.ok(reads>20);
@@ -79,6 +80,7 @@ test('Reader HTTP uses the same persistent index, preserves filters and cursor a
   assert.equal((await call('enable',true)).ok,true);
   for(let i=0;i<120;i++){
     const status=await call('state');
+    assert.equal(status.ok,true);assert.ok(!status.error,status.error);
     if(status.scopes?.length===3&&status.scopes.every(s=>s.completed===2))break;
     await new Promise(r=>setTimeout(r,75));
   }
@@ -97,4 +99,33 @@ test('Reader HTTP uses the same persistent index, preserves filters and cursor a
   const again=await (await query(request)).json();assert.ok(again.nextCursor);
   revoke.setShared(false);
   assert.equal((await query({cursor:again.nextCursor})).status,404);
+});
+
+test('an SQLite build without FTS keeps persistent substring search and can later reopen with FTS',async t=>{
+  const home=await sandbox(t),file=path.join(home,'fallback.sqlite');
+  const noFTS=(file,statement,read)=>{
+    if(file===':memory:')return Promise.reject(new Error('no such module: fts5'));
+    assert.doesNotMatch(statement,/CREATE VIRTUAL TABLE|INSERT INTO words|words MATCH/);
+    return run(file,statement,read);
+  };
+  let store=await openSearchIndex(file,{execute:noFTS});
+  assert.equal(store.queryBackend,'sqlite_scan');
+  await store.enable(true);
+  await store.catalog('wechat:current',[{id:'one',name:'交付小组'}]);
+  await store.commit('wechat:current','one',[{id:'a',timestamp:10,body:'部署失败 错误 42'},{id:'b',timestamp:20,body:'部门部署失败'}],{done:true});
+  const opts={q:'部署失败',scopes:['wechat:current'],kind:'messages',chatId:'one',limit:1,reader:true};
+  const first=await store.search(opts);assert.equal(first.queryBackend,'sqlite_scan');assert.equal(first.hits[0].id,'b');assert.ok(first.nextKey);
+  assert.equal((await store.search({...opts,before:first.nextKey})).hits[0].id,'a');
+  assert.equal((await store.search({...opts,range:{from:20,until:21}})).nextKey,null);
+  await store.close();
+  store=await openSearchIndex(file); // If this machine has FTS, activation must rebuild previously written rows.
+  assert.equal(await store.enabled(),true);assert.equal((await store.checkpointRows('wechat:current')).get('one').done,true);
+  assert.equal((await store.search(opts)).hits[0].id,'b');
+  await store.close();
+  store=await openSearchIndex(file,{execute:noFTS});
+  await store.commit('wechat:current','one',[{id:'b',timestamp:20,body:'部署恢复成功'}],{done:true});
+  await store.close();store=await openSearchIndex(file);
+  assert.equal((await store.search(opts)).hits[0].id,'a');
+  assert.equal((await store.search({...opts,q:'恢复成功'})).hits[0].id,'b');
+  await store.reset();await store.compact();assert.equal((await store.search(opts)).hits.length,0);
 });
