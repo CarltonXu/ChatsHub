@@ -100,10 +100,13 @@ function createUpdateDownloader({temp,preflight=()=>{},prepare,emit=()=>{},fetch
     task=perform(update);
     try{return await task;}finally{task=null;}
   }
-  async function stop(){
+  async function stop({ wait = true } = {}){
     if(state.status==='downloading')controller?.abort();
-    await task;
+    if(wait)await task;
   }
-  return {start,stop,state:()=>state};
+  function invalidate(){
+    if(state.status==='ready')publish({status:'error',error:'image'});
+  }
+  return {start,stop,invalidate,state:()=>state};
 }
 module.exports={createUpdateDownloader};

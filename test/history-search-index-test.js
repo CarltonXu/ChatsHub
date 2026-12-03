@@ -129,3 +129,45 @@ test('an SQLite build without FTS keeps persistent substring search and can late
   assert.equal((await store.search({...opts,q:'恢复成功'})).hits[0].id,'b');
   await store.reset();await store.compact();assert.equal((await store.search(opts)).hits.length,0);
 });
+
+test('search returns total count across pages and defaultEnabled respects explicit opt-out across restarts',async t=>{
+  const home=await sandbox(t),sender={mainFrame:{}},event={sender,senderFrame:sender.mainFrame};
+  const makeHandlers=()=>{const h=new Map();return {ipcMain:{handle:(k,f)=>h.set(k,f)},call:(name,input)=>h.get(`bridge:search-index-${name}`)(event,input)};};
+  const rows=Array.from({length:5},(_,i)=>({id:`id-${i}`,timestamp:1000-i,body:`测试条目第 ${i} 条`}));
+  const adapter={provider:'wechat',kind:'local',account:'acc-default',connection:'conn-1',label:'微信',current:()=>true,
+    list:async()=>[{id:'chat-1',name:'测试群',lastMessageTime:1000}],
+    read:async()=>({rows,cursor:null})};
+
+  let first=makeHandlers();
+  let service=registerSearchIndex({ipcMain:first.ipcMain,window:()=>({webContents:sender}),home,discover:async()=>[adapter],defaultEnabled:true,initialDelayMs:0});
+  let state;
+  for(let i=0;i<60;i++){
+    state=await first.call('state');
+    if(state.enabled&&state.scopes?.[0]?.completed===1)break;
+    await new Promise(r=>setTimeout(r,50));
+  }
+  assert.equal(state.enabled,true);
+  assert.ok(state.dbBytes>0);
+
+  const page1=await first.call('query',{q:'测试条目'});
+  assert.equal(page1.total,5);
+  assert.equal(page1.pageSize,40);
+  const store=await openSearchIndex(path.join(home,'history-search.sqlite'));
+  const paged=await store.search({q:'测试条目',scopes:[state.scopes[0].scope],limit:2,offset:0});
+  assert.equal(paged.hits.length,2);
+  assert.equal(paged.total,5);
+  assert.equal(paged.nextOffset,2);
+  const tail=await store.search({q:'测试条目',scopes:[state.scopes[0].scope],limit:2,offset:10});
+  assert.equal(tail.hits.length,0);
+  assert.equal(tail.total,5);
+  await store.close();
+
+  assert.equal((await first.call('enable',false)).enabled,false);
+  await service.stop();
+
+  const second=makeHandlers();
+  service=registerSearchIndex({ipcMain:second.ipcMain,window:()=>({webContents:sender}),home,discover:async()=>[adapter],defaultEnabled:true,initialDelayMs:0});
+  t.after(()=>service.stop());
+  const reopened=await second.call('state');
+  assert.equal(reopened.enabled,false);
+});

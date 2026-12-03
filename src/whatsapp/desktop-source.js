@@ -131,10 +131,18 @@ function createDesktopSource(filename = defaultDesktopPath()) {
     const paths = [...new Set(targets.map((entry) => entry.avatarPath).filter(Boolean).reverse())].slice(0, 40);
     for (let i = 0; i < paths.length; i += 8) {
       await Promise.all(paths.slice(i, i + 8).map(async (image) => {
-        if (!avatarCache.has(image)) {
-          if (avatarCache.size >= 80) avatarCache.delete(avatarCache.keys().next().value);
-          avatarCache.set(image, readAvatar(image));
+        if (avatarCache.has(image)) {
+          const existing = avatarCache.get(image);
+          avatarCache.delete(image);
+          avatarCache.set(image, existing);
+          return;
         }
+        if (avatarCache.size >= 80) avatarCache.delete(avatarCache.keys().next().value);
+        const pending = readAvatar(image).then((url) => {
+          if (!url && avatarCache.get(image) === pending) avatarCache.delete(image);
+          return url;
+        });
+        avatarCache.set(image, pending);
       }));
     }
     const found = new Map(await Promise.all(paths.map(async (image) => [image, await avatarCache.get(image)])));
@@ -150,10 +158,12 @@ function createDesktopSource(filename = defaultDesktopPath()) {
   async function query(sql) {
     const { stdout } = await run('/usr/bin/sqlite3', ['-batch', '-bail', '-readonly', '-json', '-init', '/dev/null', filename, `PRAGMA query_only=ON; ${sql}`], {
       timeout: 12000, maxBuffer: 16 * 1024 * 1024,
-    }).catch(async()=>{
-      try{const handle=await fs.open(filename,'r');await handle.close();}
-      catch(e){if(['EACCES','EPERM'].includes(e.code))throw permissionError();}
-      throw new Error('SQLite 读取失败：请检查数据库访问权限、文件是否可用，或稍后重试。');
+    }).catch(async (err) => {
+      try { const handle = await fs.open(filename, 'r'); await handle.close(); }
+      catch (e) { if (['EACCES', 'EPERM'].includes(e.code)) throw permissionError(); }
+      const detail = err?.killed ? '查询超时' : (err?.stderr?.trim() || err?.message || '未知错误');
+      console.warn?.(`[desktop-source] SQLite query failed: ${detail}`);
+      throw new Error(err?.killed ? 'SQLite 读取超时：请稍后重试。' : 'SQLite 读取失败：请检查数据库访问权限、文件是否可用，或稍后重试。');
     });
     return stdout.trim() ? JSON.parse(stdout) : [];
   }
@@ -229,15 +239,24 @@ function createDesktopSource(filename = defaultDesktopPath()) {
         if (e.code === 'EACCES' || e.code === 'EPERM') throw permissionError();
         throw new Error('未找到可用的 ChatStorage.sqlite。请先登录 WhatsApp Desktop，或手动选择数据库副本。');
       }
-      columns = new Set((await query('PRAGMA table_info(ZWAMESSAGE);')).map((r) => r.name));
-      sessions = new Set((await query('PRAGMA table_info(ZWACHATSESSION);')).map((r) => r.name));
-      mediaColumns = new Set((await query('PRAGMA table_info(ZWAMEDIAITEM);')).map((r) => r.name));
-      groupInfoColumns = new Set((await query('PRAGMA table_info(ZWAGROUPINFO);')).map((r) => r.name));
+      const tableCols = new Map();
+      try {
+        const schemaRows = await query("SELECT m.name AS tbl, p.name AS col FROM sqlite_master m JOIN pragma_table_info(m.name) p WHERE m.type='table' AND m.name NOT LIKE 'sqlite_%';");
+        for (const row of schemaRows) {
+          if (!tableCols.has(row.tbl)) tableCols.set(row.tbl, new Set());
+          tableCols.get(row.tbl).add(row.col);
+        }
+      } catch { /* fallback below if pragma_table_info join is unavailable */ }
+      const colsOf = async (table) => tableCols.get(table) || new Set((await query(`PRAGMA table_info(${table});`)).map((r) => r.name));
+      columns = await colsOf('ZWAMESSAGE');
+      sessions = await colsOf('ZWACHATSESSION');
+      mediaColumns = await colsOf('ZWAMEDIAITEM');
+      groupInfoColumns = await colsOf('ZWAGROUPINFO');
       if (!['Z_PK', 'ZCHATSESSION', 'ZTEXT', 'ZMESSAGEDATE'].every((x) => columns.has(x)) ||
           !['Z_PK', 'ZCONTACTJID', 'ZPARTNERNAME'].every((x) => sessions.has(x))) {
         throw new Error('此数据库的结构与当前支持的 WhatsApp Desktop 版本不兼容。');
       }
-      members = new Set((await query('PRAGMA table_info(ZWAGROUPMEMBER);')).map((r) => r.name));
+      members = await colsOf('ZWAGROUPMEMBER');
       people = new Map();contactNames=new Map();
       account = null;
       avatarCache = new Map();
@@ -251,11 +270,11 @@ function createDesktopSource(filename = defaultDesktopPath()) {
       ];
       // Table names differ between Desktop releases. Add every table that
       // exposes both an identifier and a human-name-like column.
-      const allTables = (await query("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%';")).map((row) => row.name);
+      const allTables = tableCols.size ? [...tableCols.keys()] : (await query("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%';")).map((row) => row.name);
       for (const table of allTables) {
         if (identityTables.some(([known]) => known === table)) continue;
         try {
-          const cols = new Set((await query(`PRAGMA table_info(${table});`)).map((r) => r.name));
+          const cols = await colsOf(table);
           const id = pick(cols, ['ZJID', 'ZCONTACTJID', 'ZMEMBERJID', 'ZFROMJID', 'ZPARTNERJID', 'ZIDENTIFIER', 'ZID']);
           const name = pick(cols, ['ZCONTACTNAME', 'ZFULLNAME', 'ZDISPLAYNAME', 'ZPUSHNAME', 'ZPARTNERNAME', 'ZNAME', 'ZSHORTNAME', 'ZNICKNAME']);
           if (id && name) identityTables.push([table, [id]]);
@@ -263,7 +282,7 @@ function createDesktopSource(filename = defaultDesktopPath()) {
       }
       for (const [table, ids] of identityTables) {
         try {
-          const cols = new Set((await query(`PRAGMA table_info(${table});`)).map((r) => r.name));
+          const cols = await colsOf(table);
           const id = pick(cols, ids);
           if (!id) continue;
           const name = pick(cols, ['ZCONTACTNAME', 'ZFULLNAME', 'ZDISPLAYNAME', 'ZNAME', 'ZPARTNERNAME', 'ZPUSHNAME']);
@@ -469,6 +488,11 @@ function createDesktopSource(filename = defaultDesktopPath()) {
       if (f.kind !== 'all') where.push(`s.ZCONTACTJID ${f.kind === 'group' ? 'LIKE' : 'NOT LIKE'} '%@g.us'`);
       const mediaType = ref('m', pick(columns, ['ZMESSAGETYPE']));
       if (f.type === 'image') where.push(`${mediaType}=1`);
+      else if (f.type === 'video') where.push(`${mediaType}=2`);
+      else if (f.type === 'image_video') where.push(`${mediaType} IN (1,2)`);
+      else if (f.type === 'audio') where.push(`${mediaType}=3`);
+      else if (f.type === 'document') where.push(`${mediaType}=8`);
+      else if (f.type === 'link') where.push(`(COALESCE(${mediaType},0)=7 OR instr(lower(COALESCE(m.ZTEXT,'')),'http://')>0 OR instr(lower(COALESCE(m.ZTEXT,'')),'https://')>0)`);
       else if (f.type === 'chat') where.push(`COALESCE(${mediaType},0)=0`);
       else if (f.type === 'media') where.push(`COALESCE(${mediaType},0) NOT IN (0,1)`);
       else if (f.type !== 'all') return { hits: [], more: false };

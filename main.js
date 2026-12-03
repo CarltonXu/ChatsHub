@@ -15,6 +15,7 @@ const fs = require('fs');
 const crypto = require('crypto');
 const os = require('os');
 const net = require('net');
+const { pathToFileURL } = require('url');
 const { createLogBuffer } = require('./src/shared/log-buffer');
 const { startService } = require('./src/whatsapp/wa-service');
 const { modes: browserModes, findBrowsers, publicBrowserChoices, browserReadError } = require('./src/whatsapp/browser-options');
@@ -27,12 +28,10 @@ const { SCHEME: MEDIA_SCHEME, createVideoTokens } = require('./src/wechat/wechat
 const { createWechatStickerService } = require('./src/wechat/wechat-sticker');
 const { openWechatMediaCredentials } = require('./src/wechat/wechat-media-credentials');
 const { openWechatCredentials } = require('./src/wechat/wechat-credentials');
-const { filters, archiveFileStem } = require('./src/shared/workspace-tools');
-const { describeMediaReason, exportOptions, planExport, saveConversationExport, saveBatchConversationExport, imageFromData, webMediaAsset } = require('./src/archive/conversation-archive');
-const { saveStreamConversationArchive } = require('./src/archive/stream-conversation-archive');
+const { filters } = require('./src/shared/workspace-tools');
+const { registerExportIpc } = require('./src/archive/export-ipc');
 const {registerSearchIndex}=require('./src/search/index-service');
 const { registerBackup } = require('./src/backup/service');
-const { MAX_EXPORT_TASKS, readExportTasks, writeExportTasks, exportRetryOptions } = require('./src/archive/export-task-history');
 const { openModelStore, connectionRoute } = require('./src/summary/summary-models');
 const { registerSummary } = require('./src/summary/summary-workflow');
 const { createSummaryHistory } = require('./src/summary/summary-history');
@@ -80,16 +79,15 @@ let statusRevision = 0;
 let logRevision = 0;
 let chatsJob = null;
 let lifecycleBusy = false;
-const exportTasks = new Map();
-let exportJob;
+let exportController;
 let backup, searchIndex;
-let exportHistoryPath;
 const sourceRegistry = createSourceRegistry({identityKey:()=>config.readerIdentityKey,indexedSearch:(scope,opts)=>searchIndex?.readerSearch(scope,opts)});
 const videoTokens = createVideoTokens();
 protocol?.registerSchemesAsPrivileged([{ scheme: MEDIA_SCHEME, privileges: { standard: true, stream: true, secure: true, supportFetchAPI: true } }]);
 let wechat;
 let wechatStorage;
-let readerGateway, readerGatewayBusy=false, readerGatewayError='';
+let summary;
+let readerGateway, readerGatewayBusy=false, readerGatewayError='', gatewayStartup=null;
 const readerGatewayStatus=()=>({ok:true,origin:config.readerVpnOrigin||'',active:!!readerGateway,
   target:`http://127.0.0.1:${READER_GATEWAY_PORT}`,error:readerGatewayError});
 async function applyReaderGateway(value){
@@ -98,6 +96,7 @@ async function applyReaderGateway(value){
   if(origin===null)return {...readerGatewayStatus(),ok:false,error:'请输入 HTTPS 域名，可含端口，但不能包含路径、参数或凭据。'};
   readerGatewayBusy=true;
   const previous=config.readerVpnOrigin;
+  const hadPrevious=!!readerGateway&&previous&&previous!==origin;
   try{
     if(readerGateway?.origin!==origin){
       const old=readerGateway;readerGateway=null;
@@ -109,7 +108,13 @@ async function applyReaderGateway(value){
     return readerGatewayStatus();
   }catch(e){
     config.readerVpnOrigin=previous;
-    await readerGateway?.close();readerGateway=null;
+    await readerGateway?.close().catch(()=>{});readerGateway=null;
+    if(hadPrevious&&!isQuitting){
+      try{
+        readerGateway=await startReaderGateway({origin:previous,registry:sourceRegistry,
+          token:()=>token,reader:readerTemplate,version:APP_VERSION,audit:apiAudit,auditCapture:()=>config.apiAuditCapture===true});
+      }catch{}
+    }
     readerGatewayError=e.code==='EADDRINUSE'?`本机端口 ${READER_GATEWAY_PORT} 已占用。`:'无法启动或保存私有代理入口。';
     return {...readerGatewayStatus(),ok:false};
   }finally{readerGatewayBusy=false;}
@@ -179,15 +184,29 @@ function timestamp() {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
 }
 
+const LOG_MAX_BYTES = 5 * 1024 * 1024;
+let logWriteQueue = Promise.resolve();
+
+function enqueueLogWrite(line) {
+  if (!logPath) return;
+  logWriteQueue = logWriteQueue.then(async () => {
+    try {
+      const stat = await fs.promises.stat(logPath).catch(() => null);
+      if (stat && stat.size >= LOG_MAX_BYTES) {
+        await fs.promises.rename(logPath, `${logPath}.1`).catch(() => {});
+      }
+      await fs.promises.appendFile(logPath, line + '\n', { mode: 0o600 });
+    } catch {
+      // 日志写盘失败不阻塞运行
+    }
+  });
+}
+
 function logLine(msg, {detail=false}={}) {
   const line = `[${timestamp()}] ${detail ? '[诊断] ' : ''}${msg}`;
   if (!logBuffer.append(line,{detail,key:msg})) return;
   publishLogs();
-  try {
-    fs.appendFileSync(logPath, line + '\n');
-  } catch (e) {
-    // 日志写盘失败不阻塞运行
-  }
+  enqueueLogWrite(line);
   console.log(line);
 }
 
@@ -217,22 +236,25 @@ function loadConfig() {
   }
   token = config.token;
   savedWaProfile = fs.existsSync(path.join(userData,'.wwebjs_auth','session-whatsapp-api','Default','IndexedDB'));
-  exportHistoryPath = path.join(userData, 'export-tasks.json');
-  try {
-    for (const task of readExportTasks(exportHistoryPath)) exportTasks.set(task.id, task);
-    if ([...exportTasks.values()].some((task) => task.status === 'interrupted')) persistExportTasks();
-  } catch { logLine('[export] 无法读取本机导出任务记录'); }
-}
-
-function persistExportTasks() {
-  try { writeExportTasks(exportHistoryPath, exportTasks.values()); return true; }
-  catch { logLine('[export] 无法保存本机导出任务记录'); return false; }
 }
 
 function saveConfig(strict = false) {
+  const payload = JSON.stringify(config, null, 2);
+  if (typeof fs.renameSync !== 'function') {
+    try {
+      fs.writeFileSync(configPath, payload, { mode: 0o600 });
+    } catch (e) {
+      console.error('保存配置失败：', e.message);
+      if (strict) throw e;
+    }
+    return;
+  }
+  const tmpPath = `${configPath}.${process.pid}.tmp`;
   try {
-    fs.writeFileSync(configPath, JSON.stringify(config, null, 2), { mode: 0o600 });
+    fs.writeFileSync(tmpPath, payload, { mode: 0o600 });
+    fs.renameSync(tmpPath, configPath);
   } catch (e) {
+    try { fs.rmSync?.(tmpPath, { force: true }); } catch {}
     console.error('保存配置失败：', e.message);
     if (strict) throw e;
   }
@@ -253,11 +275,12 @@ function validApiHost(value) {
   return apiHostCandidates().some((item) => item.address === host) || host === '::1' || host === '::';
 }
 async function testApiHost(host, port) {
-  if (!validApiHost(host)) return { ok: false, error: '该地址不是本机可用的监听地址。' };
+  const addressKey = typeof host === 'string' ? host.trim() : '';
+  if (!validApiHost(addressKey)) return { ok: false, error: '该地址不是本机可用的监听地址。' };
   if (!validApiPort(port)) return { ok: false, error: '请输入 1–65535 之间的整数端口。' };
   // The running service can occupy the same port during an address change.
-  if (liveInfo?.startedAt && port === liveInfo.listenPort) return { ok: true, deferred: host !== liveInfo.listenHost };
-  const hosts = ['127.0.0.1', '0.0.0.0', '::1', '::'].includes(host) ? [host] : [host, '127.0.0.1'];
+  if (liveInfo?.startedAt && port === liveInfo.listenPort) return { ok: true, deferred: addressKey !== liveInfo.listenHost };
+  const hosts = ['127.0.0.1', '0.0.0.0', '::1', '::'].includes(addressKey) ? [addressKey] : [addressKey, '127.0.0.1'];
   for (const address of hosts) {
     const failure = await new Promise((resolve) => {
       const probe = net.createServer();
@@ -312,10 +335,18 @@ function createWindow() {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
     },
   });
-  mainWindow.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  const entryFile = path.join(__dirname, 'renderer', 'index.html');
+  mainWindow.loadFile(entryFile);
+  if (mainWindow.webContents) {
+    const allowedPrefix = pathToFileURL(entryFile).href.split('#')[0];
+    mainWindow.webContents.setWindowOpenHandler?.(() => ({ action: 'deny' }));
+    mainWindow.webContents.on?.('will-navigate', (event, targetUrl) => {
+      if (String(targetUrl || '').split('#')[0] !== allowedPrefix) event.preventDefault();
+    });
+  }
   mainWindow.on('close', (event) => {
     // 点关闭按钮时收到托盘继续后台运行；真正退出走托盘菜单或界面上的退出按钮
     if (!isQuitting) {
@@ -531,50 +562,78 @@ async function switchDataSource(source, filename) {
         return { ok: false, error: `${reason} 已保留原数据来源设置，但服务尚未恢复。` };
       }
     }
-    saveConfig();
+    try {
+      saveConfig(true);
+    } catch (saveError) {
+      logLine(`[app] 保存数据源配置失败：${saveError.message}`);
+      return { ok: false, error: '切换已生效，但写入配置文件失败。' };
+    }
     return { ok: true };
   });
 }
 
 function setAutoLaunch(enabled) {
-  app.setLoginItemSettings({ openAtLogin: enabled, openAsHidden: true });
+  const previous = config.autoLaunch;
   config.autoLaunch = enabled;
-  saveConfig();
+  try {
+    saveConfig(true);
+  } catch (e) {
+    config.autoLaunch = previous;
+    throw e;
+  }
+  app.setLoginItemSettings({ openAtLogin: enabled, openAsHidden: true });
   logLine(`[app] 开机自启：${enabled ? '已开启' : '已关闭'}`);
   refreshTray();
   return app.getLoginItemSettings().openAtLogin;
 }
 
 let discardAppUpdate;
+const withTimeout = (promise, ms = 3000) => Promise.race([
+  Promise.resolve(promise).catch(() => {}),
+  new Promise((resolve) => { const timer = setTimeout(resolve, ms); timer.unref?.(); }),
+]);
 async function quitApp() {
   if(isQuitting)return;
   isQuitting = true;
   logLine('[app] 正在退出…');
-  await readerGateway?.close();
-  await searchIndex?.stop().catch(()=>{});
-  await backup?.stop().catch(() => {});
-  const job = exportJob;
-  if (job && job.task.status !== 'choosing') {
-    job.controller.abort();
-    await job.finished;
-  }
-  await wechat?.stop().catch(() => {});
+  const safely = async (step, ms) => {
+    try { await withTimeout(typeof step === 'function' ? step() : step, ms); }
+    catch { /* Cleanup failures must not block remaining shutdown steps or app.quit(). */ }
+  };
   try {
-    if (service) await service.stop();
-  } catch (e) {
-    logLine(`[app] 停止服务时出错：${e.message}`);
+    await safely(gatewayStartup, 1500);
+    await safely(() => readerGateway?.close(), 1500);
+    await safely(() => searchIndex?.stop(), 3000);
+    await safely(() => backup?.stop(), 3000);
+    await safely(() => exportController?.stop(), 3000);
+    try { wechatStorage?.revoke?.(); } catch {}
+    try { summary?.invalidate?.(); } catch {}
+    await safely(() => wechat?.stop(), 3000);
+    try {
+      if (service) await withTimeout(Promise.resolve().then(() => service.stop()), 4000);
+    } catch (e) {
+      logLine(`[app] 停止服务时出错：${e.message}`);
+    }
+    await safely(() => apiAudit?.close(), 1200);
+    await safely(logWriteQueue, 500);
+    await safely(() => discardAppUpdate?.(), 2000);
+  } finally {
+    app.quit();
   }
-  await Promise.race([apiAudit?.close().catch(() => {}), new Promise(resolve=>{ const timer=setTimeout(resolve,1200); timer.unref?.(); })]);
-  await discardAppUpdate?.().catch(()=>{});
-  app.quit();
 }
 
 // ---- Token 重新生成：换 Token 后重启服务，让新 Token 立即生效 --------------
 async function regenerateToken() {
+  const previous = config.token;
   const newToken = crypto.randomBytes(32).toString('hex');
   config.token = newToken;
+  try {
+    saveConfig(true);
+  } catch (e) {
+    config.token = previous;
+    return { ok: false, error: `未能保存新 Token：${e.message}` };
+  }
   token = newToken;
-  saveConfig();
   logLine('[app] API Token 已重新生成，正在重启服务以生效…');
   try {
     if (service) await service.stop();
@@ -675,10 +734,12 @@ function registerIpc() {
   let offered=null;
   const installer=createUpdateDownloader({temp:app.getPath('temp'),preflight:macInstaller.preflight,prepare:macInstaller.prepare,
     emit:state=>push('bridge:update-download-state',state)});
-  discardAppUpdate=async()=>{await installer.stop();await macInstaller.discard();};
+  discardAppUpdate=async()=>{await installer.stop({wait:false});await macInstaller.discard();};
   const view=()=>({...updates.state(),update:offered,download:installer.state(),restartWarning});
-  const updateRequestAllowed=event=>!!mainWindow&&!mainWindow.isDestroyed()&&event.sender===mainWindow.webContents&&
-    !!event.senderFrame&&event.senderFrame===mainWindow.webContents.mainFrame;
+  const isMainRendererFrame=event=>!!mainWindow&&!mainWindow.isDestroyed()&&event?.sender===mainWindow.webContents&&
+    !!event?.senderFrame&&event.senderFrame===mainWindow.webContents.mainFrame;
+  const handleMain=(channel,fn,fallback=null)=>ipcMain.handle(channel,(event,...args)=>isMainRendererFrame(event)?fn(event,...args):(typeof fallback==='function'?fallback():fallback));
+  const updateRequestAllowed=isMainRendererFrame;
   async function checkUpdate(options){
     if(isQuitting)return view();
     const state=await updates.check(options);
@@ -706,7 +767,7 @@ function registerIpc() {
     if(!updateRequestAllowed(event)||restarting||isQuitting||offered?.version!==version||installer.state().status!=='ready')return {ok:false};
     if(lifecycleBusy||runningTaskCount())return {ok:false,error:'busy'};
     restarting=true;
-    if(!await macInstaller.restart(version)){restarting=false;return {ok:false,error:'launch'};}
+    if(!await macInstaller.restart(version)){restarting=false;installer.invalidate();return {ok:false,error:'launch'};}
     setImmediate(()=>void quitApp());
     return {ok:true};
   });
@@ -714,8 +775,7 @@ function registerIpc() {
     if(!updateRequestAllowed(event)||!offered||!['release','download'].includes(kind))return false;
     try{await shell.openExternal(kind==='download'?offered.downloadUrl:offered.releaseUrl);return true;}catch{return false;}
   });
-  let summary;
-  const runningTaskCount=()=>Number(!!exportJob&&exportJob.task.status!=='choosing')+Number(!!backup?.isRunning())+Number(!!summary?.isRunning());
+  const runningTaskCount=()=>Number(!!exportController?.isActive())+Number(!!backup?.isRunning())+Number(!!summary?.isRunning())+Number(!!wechatStorage?.isBusy?.());
   let lastTaskCount;
   function publishTaskCount(){
     const count=runningTaskCount();
@@ -731,7 +791,7 @@ function registerIpc() {
     configGet:()=>config.storageIntelligence,configSave:(next)=>{const before=config.storageIntelligence;config.storageIntelligence=next;
       try{saveConfig(true);}catch(error){config.storageIntelligence=before;throw error;}}});
   ipcMain.handle('bridge:storage-ai-settings',(event,input)=>{
-    if(!event.senderFrame||event.sender!==mainWindow?.webContents||event.senderFrame!==event.sender.mainFrame)return {ok:false};
+    if(!isMainRendererFrame(event))return {ok:false};
     try{return {ok:true,config:input?intelligence.save(input):intelligence.config(),models:store.list().models.filter(m=>m.tested)};}
     catch{return {ok:false,error:'未能保存 AI 能力设置，请先测试模型连接。'};}
   });
@@ -781,12 +841,12 @@ function registerIpc() {
       })};
   };
   backup=registerBackup({ipcMain,window:()=>mainWindow,dialog,shell,home:app.getPath('userData'),sourceFor:archiveSource,
-    foregroundBusy:()=>!!exportJob,notify:()=>{push('bridge:backup-change',{});publishTaskCount();},isBlockedPath:dir=>{
+    foregroundBusy:()=>!!exportController?.isBusy(),notify:()=>{push('bridge:backup-change',{});publishTaskCount();},isBlockedPath:dir=>{
       const roots=[wechat.current().service?.mediaAccount?.(),service?.backupDesktop?.()?.mediaRoot?.(),path.join(app.getPath('home'),'Library','Containers'),path.join(app.getPath('home'),'Library','Group Containers')].filter(Boolean);
       return roots.some(root=>{const rel=path.relative(root,dir);return !rel||(!path.isAbsolute(rel)&&rel!=='..'&&!rel.startsWith('..'+path.sep));});
     }});
   const knownWechatIndexes=new WeakSet();
-  searchIndex=registerSearchIndex({ipcMain,window:()=>mainWindow,home:app.getPath('userData'),busy:()=>!!exportJob||backup?.isRunning(),
+  searchIndex=registerSearchIndex({ipcMain,window:()=>mainWindow,home:app.getPath('userData'),defaultEnabled:true,busy:()=>!!exportController?.isBusy()||backup?.isRunning(),
     notify:()=>push('bridge:search-index-state',{}),discover:async()=>{
       const rows=[];
       const {service:wx,account,readyAt}=wechat.current();
@@ -836,25 +896,25 @@ function registerIpc() {
       push('bridge:wx-storage-progress',event);
     }});
   ipcMain.handle('bridge:get-status', statusSnapshot);
-  ipcMain.handle('bridge:set-source', (_event, source) => switchDataSource(source));
-  ipcMain.handle('bridge:choose-desktop-db', async () => {
+  handleMain('bridge:set-source', (_event, source) => switchDataSource(source), { ok: false });
+  handleMain('bridge:choose-desktop-db', async () => {
     const selection = await dialog.showOpenDialog(mainWindow, {
       title: '选择你有权读取的 WhatsApp 数据库', properties: ['openFile'],
       filters: [{ name: 'SQLite', extensions: ['sqlite', 'sqlite3', 'db'] }],
     });
     if (selection.canceled || !selection.filePaths[0]) return { canceled: true };
     return switchDataSource('desktop', selection.filePaths[0]);
-  });
-  ipcMain.handle('bridge:use-default-desktop-db', () => switchDataSource('desktop', defaultDesktopPath()));
+  }, { canceled: true });
+  handleMain('bridge:use-default-desktop-db', () => switchDataSource('desktop', defaultDesktopPath()), { ok: false });
   ipcMain.handle('bridge:probe-desktop', async () => {
     if (!service?.probeDesktop) return { ok: false, error: '当前不是 Desktop 数据源' };
     return service.probeDesktop();
   });
-  ipcMain.handle('bridge:open-full-disk-access', async () => {
+  handleMain('bridge:open-full-disk-access', async () => {
     const url = 'x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles';
     try{await shell.openExternal(url);return {ok:true};}
     catch{return {ok:false,error:'请手动打开「系统设置 → 隐私与安全性 → 完全磁盘访问权限」。'};}
-  });
+  }, { ok: false });
   ipcMain.handle('bridge:api-sources', async () => {
     const localAccess = () => {
       const wx = wechat.status(), wa = statusSnapshot();
@@ -874,37 +934,40 @@ function registerIpc() {
     return { ok: true, ...renderReaderSkill(readerTemplate, currentApiHost(), currentApiPort()),
       listenAddress:apiConnectionInfo(currentApiHost(),currentApiPort()).listenAddress };
   });
-  const readerRequestAllowed=event=>mainWindow&&!mainWindow.isDestroyed()&&event.sender===mainWindow.webContents&&
-    !!event.senderFrame&&event.senderFrame===mainWindow.webContents.mainFrame;
+  const readerRequestAllowed=isMainRendererFrame;
   ipcMain.handle('bridge:reader-vpn-status',event=>readerRequestAllowed(event)?readerGatewayStatus():null);
   ipcMain.handle('bridge:reader-vpn-save',(event,value)=>readerRequestAllowed(event)?applyReaderGateway(value):null);
   ipcMain.handle('bridge:api-host-options', () => ({
     ok: true, host: config.apiHost || '127.0.0.1', port: configuredApiPort(), candidates: apiHostCandidates(),
   }));
-  ipcMain.handle('bridge:test-api-host', (_event, host, port) => testApiHost(host, port));
-  ipcMain.handle('bridge:set-api-host', async (_event, host, port) => {
+  handleMain('bridge:test-api-host', (_event, host, port) => testApiHost(host, port), { ok: false });
+  handleMain('bridge:set-api-host', async (_event, host, port) => {
     const result=await changeApiListener(host,port);
     if (!result.unchanged) auditEvent(apiAudit,'listener-changed',{host,port,ok:result.ok});
     return result;
-  });
-  ipcMain.handle('bridge:set-whatsapp-api-access', (_event, enabled) => {
+  }, { ok: false });
+  handleMain('bridge:set-whatsapp-api-access', (_event, enabled) => {
     const mode = config.source === 'desktop' ? 'desktop' : 'web';
     config.apiAccess ||= { whatsapp: {} };
     config.apiAccess.whatsapp ||= {};
     const previous = config.apiAccess.whatsapp[mode] === true;
     config.apiAccess.whatsapp[mode] = enabled === true;
-    saveConfig();
+    try { saveConfig(true); }
+    catch {
+      config.apiAccess.whatsapp[mode] = previous;
+      return { ok: false, error: '保存共享设置失败，请重试。' };
+    }
     service?.setApiAccess?.(enabled === true);
     if (previous !== (enabled===true)) auditEvent(apiAudit,enabled===true?'share-enabled':'share-disabled',{provider:'whatsapp',mode});
     publishStatus();
     return { ok: true, shared: enabled === true, mode };
-  });
+  }, { ok: false });
 
   ipcMain.handle('bridge:get-chats', async (_event, refresh, live) => {
     if (!service || serviceState !== 'ready') return { ok: false, error: 'whatsapp_not_ready' };
     const source = service;
     const readyAt = liveInfo?.readyAt;
-    if (chatsJob?.source === source && chatsJob.readyAt === readyAt) {
+    while (chatsJob?.source === source && chatsJob.readyAt === readyAt) {
       if (!refresh || chatsJob.refresh) return chatsJob.promise;
       await chatsJob.promise;
       if (service !== source || liveInfo?.readyAt !== readyAt) return { ok: false, error: 'source_changed' };
@@ -951,7 +1014,12 @@ function registerIpc() {
       return { ok: false, error: '当前来源未就绪，或已发生切换。' };
     } catch { return { ok: false, error: '读取搜索索引失败，请稍后重试。' }; }
   });
-  summary = registerSummary({ ipcMain, store, history:createSummaryHistory(path.join(app.getPath('userData'),'summary-history.bin'),safeStorage),
+  ipcMain.handle('bridge:wa-group-members', async (_event, chatId) => {
+    if (typeof chatId !== 'string' || !chatId || chatId.length > 512) return { ok: false, error: '无效会话。' };
+    if (serviceState !== 'ready' || !service?.groupMembers) return { ok: false, error: '当前来源未就绪。' };
+    try { return await service.groupMembers(chatId); } catch { return { ok: false, error: '暂时无法读取群成员列表。' }; }
+  });
+  summary = registerSummary({ ipcMain, window: () => mainWindow, store, history:createSummaryHistory(path.join(app.getPath('userData'),'summary-history.bin'),safeStorage),
     currentSource: (provider) => provider === 'wechat' ? wechat.current() : ({ service: serviceState === 'ready' ? service : null, readyAt: liveInfo?.readyAt, account: liveInfo?.me?.wid, mode:liveInfo?.source }),
     notify: (event) => { push('bridge:summary-progress',event);publishTaskCount(); },
     confirm: async ({ model, scope }) => {
@@ -986,249 +1054,50 @@ function registerIpc() {
     const url = await s.readImage(chat, id);
     return url ? { ok: true, url } : { ok: false, error: '图片已不可用或超出预览大小。' };
   }, '图片暂未取到，请稍后重试。'));
-  ipcMain.handle('bridge:web-cache', (_event, action) => {
+  handleMain('bridge:web-cache', (_event, action) => {
     if (!['enable', 'disable', 'clear'].includes(action)) return { ok: false, error: '无效操作' };
     return manageService(async () => {
       if (action === 'clear' && (!service || config.source === 'desktop')) {
         // The Desktop provider cannot hold a Web cache handle.
         await fs.promises.rm(path.join(app.getPath('userData'), 'web-cache'), { recursive: true, force: true });
       } else await service?.setWebCache(action === 'enable', action === 'clear');
+      const previous = config.webCache;
       config.webCache = action === 'enable';
-      saveConfig();
+      try { saveConfig(true); }
+      catch (e) { config.webCache = previous; return { ok: false, error: `缓存设置未保存：${e.message}` }; }
       if(action==='clear')await searchIndex?.clearWeb();
       publishStatus();
       return { ok: true };
     });
+  }, { ok: false });
+  exportController = registerExportIpc({
+    ipcMain, dialog, shell, window: () => mainWindow,
+    historyPath: path.join(app.getPath('userData'), 'export-tasks.json'),
+    getSource: (provider, readyOnly = false) => provider === 'wechat'
+      ? wechat.current()
+      : { service: !readyOnly || serviceState === 'ready' ? service : null, readyAt: liveInfo?.readyAt, mode: config.source },
+    getAccountId: (provider, current) => provider === 'wechat' ? current.service?.mediaAccount?.() : liveInfo?.me?.wid,
+    stickers, logLine, push, onTaskCountChange: publishTaskCount,
   });
-  const exportTaskView = (task) => ({
-    id: task.id, provider: task.provider, chatId: task.chatId, title: task.title || '会话档案',
-    format: task.format, zip: task.zip === true, destination: task.destination || null,
-    range: Number.isSafeInteger(task.from) && Number.isSafeInteger(task.until) ? { from: task.from, until: task.until } : task.retry ? { from: task.retry.from, until: task.retry.until } : null,
-    status: task.status, stage: task.stage || 'reading', phase: task.phase || 'reading', detail: task.detail || '',
-    done: task.processed || 0, processed: task.processed || 0, total: task.total || 0, percent: task.percent || 0,
-    startedAt: task.startedAt, updatedAt: task.updatedAt, finishedAt: task.finishedAt || null,
-    count: task.count || 0, included: task.included || 0, missing: task.missing || 0,
-    error: task.error || null, canRetry: !!task.retry, indeterminate: task.indeterminate === true, written: task.written || 0,
-    runStartedAt: task.runStartedAt || null, durationMs: task.durationMs ?? null,
-    phasePercent: task.phasePercent ?? null, remainingMs: task.remainingMs ?? null,
-    stagedBytes: task.stagedBytes ?? null, archiveBytes: task.archiveBytes ?? null, outputBytes: task.outputBytes ?? null,
-    estimatedBytes: task.estimatedBytes ?? null, estimatePartial: task.estimatePartial === true,
-  });
-  const publishExportTask = (task, event = {}) => {
-    const phase = event.phase || ({ messages: 'reading', parse: 'parsing', media: 'media', document: 'writing', compress: 'compressing', complete: 'completed' }[event.stage] || event.stage);
-    task.stage = event.stage || phase;
-    task.phase = phase;
-    task.processed = Number.isFinite(event.processed) ? event.processed : (event.done || 0);
-    task.total = Number.isFinite(event.total) ? event.total : (event.total || 0);
-    task.indeterminate = event.indeterminate === true;
-    if (Number.isSafeInteger(event.written)) task.written = event.written;
-    if (Number.isFinite(event.percent)) task.percent = Math.max(0, Math.min(100, event.percent));
-    task.detail = event.detail || task.detail;
-    task.phasePercent = event.phasePercent ?? null; task.remainingMs = event.remainingMs ?? null;
-    for (const key of ['stagedBytes','archiveBytes','outputBytes','estimatedBytes','estimatePartial']) {
-      if (Object.hasOwn(event,key)) task[key] = event[key];
-    }
-    task.updatedAt = new Date().toISOString();
-    push('bridge:export-progress', { id: task.id, runStartedAt:task.runStartedAt, zip:task.zip, ...event });
-  };
-  function exportAccountKey(provider, current) {
-    const id = provider === 'wechat' ? current.service?.mediaAccount?.() : liveInfo?.me?.wid;
-    return id ? crypto.createHash('sha256').update(JSON.stringify([provider, current.mode || '', id])).digest('hex') : null;
-  }
-  async function exportThread(input) {
-    if (exportJob) return { ok: false, error: '已有导出正在运行。' };
-    if (!input || !['wechat','whatsapp'].includes(input.provider) || typeof input.chatId !== 'string' || !input.chatId || input.chatId.length > 512 || !/^[a-f0-9-]{36}$/i.test(input.jobId || '')) return { ok: false, error: '导出参数有误，请重新打开会话。' };
-    const wx = input.provider === 'wechat', snapshot = wx ? wechat.current() : { service, readyAt: liveInfo?.readyAt, mode: config.source };
-    const current = () => {
-      const now = wx ? wechat.current() : { service: serviceState === 'ready' ? service : null, readyAt: liveInfo?.readyAt, mode: config.source };
-      return !!now.service && now.service === snapshot.service && now.readyAt === snapshot.readyAt && now.mode === snapshot.mode;
-    };
-    if (!input.readyAt || snapshot.readyAt !== input.readyAt || !current()) return { ok: false, error: '来源已切换，请重新选择会话。' };
-    if (![input.from ?? 0, input.until ?? 0].every((v) => Number.isSafeInteger(v) && v >= 0 && v <= 2147483647) || (input.from && input.until && input.from >= input.until)) return {ok:false,error:'导出日期范围无效。'};
-    let options;
-    try { options = exportOptions(input, wx ? '微信本机' : snapshot.mode === 'desktop' ? 'WhatsApp Desktop' : 'WhatsApp Web'); }
-    catch { return {ok:false,error:'导出格式或筛选条件无效。'}; }
-    const controller = new AbortController();
-    const task = {
-      retry: exportRetryOptions({ ...input, accountKey: exportAccountKey(input.provider, snapshot) }),
-      id: input.jobId, provider: input.provider, chatId: input.chatId, title: input.title,
-      format: options.format, zip: options.zip, status: 'choosing',
-      from: input.from ?? 0, until: input.until ?? 0,
-      stage: 'prepare', startedAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
-    };
-    exportTasks.set(task.id, task);
-    let finishJob;
-    const finished = new Promise((resolve) => { finishJob = resolve; });
-    exportJob = { id: input.jobId, controller, task, finished };
-    const progress = (event) => publishExportTask(task, event);
-    try {
-      // Ask for the destination before doing the potentially long full-history
-      // read. The user should never have to wait for database pagination before
-      // seeing the native save dialog, and cancelling the dialog must not leave
-      // a background export job behind.
-      const requestedExt = options.zip ? 'zip' : options.format;
-      const choice = await dialog.showSaveDialog(mainWindow, {
-        title: '选择会话档案保存位置',
-        defaultPath: `${archiveFileStem(input.name)}.${requestedExt}`,
-        filters: [{ name: requestedExt.toUpperCase(), extensions: [requestedExt] }],
-      });
-      if (choice.canceled || !choice.filePath || controller.signal.aborted) {
-        task.status = 'canceled'; task.finishedAt = new Date().toISOString(); task.detail = '未选择保存位置';
-        return { canceled: true };
-      }
-      task.status = 'running'; task.destination = choice.filePath; task.runStartedAt = new Date().toISOString();
-      publishTaskCount();
-      while (exportTasks.size > MAX_EXPORT_TASKS) exportTasks.delete(exportTasks.keys().next().value);
-      persistExportTasks();
-      let result;
-      if (wx && input.loadAll !== false) {
-        const scan = snapshot.service.openExport(input.chatId,{...options,signal:controller.signal});
-        try {
-          result = await saveStreamConversationArchive(options,choice.filePath,{
-            pages:scan.pages, avatarsFor: options.format === 'html' ? scan.avatarsFor : undefined,
-            resolveAsset: (row)=>scan.media(row,stickers), checkCoverage:stats=>scan.checkCoverage(stats),
-            isCurrent:current, signal:controller.signal,progress,
-          });
-          const readerMetrics = await scan.metrics();
-          logLine(`[export] 微信导出耗时与内存：${JSON.stringify({...result.metrics,...readerMetrics})}`,{detail:true});
-        } finally { await scan.close(); }
-      } else {
-        // Keep the bounded preview and WhatsApp adapters on their existing path.
-        let exportInput = input, coverage = { complete: false, reason: '仅导出当前窗口已加载的消息。' };
-        if (input.loadAll !== false) {
-          progress({ stage: 'messages', phase: 'reading', processed: 0, total: 0, percent: 0, detail: '正在读取消息' });
-          const result = typeof snapshot.service.readMessagesForExport === 'function'
-            ? await snapshot.service.readMessagesForExport(input.chatId, { from: input.from || 0, until: input.until || 0 })
-            : await snapshot.service.readMessages(input.chatId, 'all');
-          if (controller.signal.aborted) throw Object.assign(new Error('export_canceled'), { code: 'export_canceled' });
-          if (!result?.ok) throw Object.assign(new Error(result?.error || '无法读取全部消息'), { code: result?.code || 'read_failed' });
-          const messages = result.messages || [];
-          const fromReached = input.from && messages.some((row) => row.timestamp > 0 && row.timestamp <= input.from);
-          const complete = !!fromReached || (snapshot.mode === 'desktop' && result.complete === true);
-          coverage = { complete, reason: complete ? '' : snapshot.mode === 'desktop' ? '未读到请求范围的起点，可能缺少更早记录。' : '仅覆盖 WhatsApp Web 当前可读取的记录，无法确认手机上的完整历史。' };
-          progress({ stage: 'messages', phase: 'reading', processed: messages.length, total: messages.length, percent: 10, detail: `已读取 ${messages.length.toLocaleString('zh-CN')} 条消息` });
-          progress({ stage: 'messages', phase: 'reading', processed: messages.length, total: messages.length, percent: 10, detail: `读取完成，共 ${messages.length.toLocaleString('zh-CN')} 条消息` });
-          progress({ stage: 'parse', phase: 'parsing', processed: 0, total: messages.length, percent: 12, detail: '正在解析消息内容' });
-          exportInput = { ...input, messages, scope: input.from || input.until ? 'selected_time_range' : 'all_available_messages' };
-        }
-        const plan = planExport({ ...exportInput, scope: exportInput.scope || 'loaded_messages', coverage }, wx ? '微信本机' : snapshot.mode === 'desktop' ? 'WhatsApp Desktop' : 'WhatsApp Web');
-        progress({ stage: 'parse', phase: 'parsing', processed: plan.rows.length, total: plan.rows.length, percent: 15,
-          detail: input.from || input.until ? `时间范围筛选完成，导出 ${plan.rows.length.toLocaleString('zh-CN')} 条` : `消息解析完成，共 ${plan.rows.length.toLocaleString('zh-CN')} 条` });
-        result = await saveConversationExport(plan, choice.filePath, { isCurrent: current, signal: controller.signal, progress,
-          resolveAsset: async (row) => {
-            if (!row.sourceMessageId) return null;
-            if (wx && row.category === 'document') return snapshot.service.document(row.sourceMessageId,input.chatId);
-            if (wx && row.type === 'sticker') return imageFromData(await stickers.resolve(snapshot.service.mediaAccount(), snapshot.service.sticker(row.sourceMessageId,input.chatId)));
-            if (wx && row.category === 'video') {
-              const v = await snapshot.service.video(row.sourceMessageId, input.chatId);
-              return { file:v.file, ext:'mp4', mime:'video/mp4' };
-            }
-            if (!wx && snapshot.mode !== 'desktop') {
-              const media = await snapshot.service.exportWebMedia(input.chatId,row.sourceMessageId,row.category);
-              return media ? webMediaAsset(row.category,media) : null;
-            }
-            if (row.category !== 'image') return null;
-            if (!wx && snapshot.mode === 'desktop') {
-              const file = await snapshot.service.exportDesktopImage(input.chatId,row.sourceMessageId);
-              return file ? { file } : null;
-            }
-            const url = await snapshot.service.image(row.sourceMessageId,input.chatId);
-            return imageFromData(url);
-          },
-        });
-      }
-      const receipt = result.coverage.complete ? '导出完成' : '已保存 · 仅覆盖部分或无法确认完整范围';
-      result.mediaFailureSummary = Object.entries(result.mediaFailures || {}).sort((a,b)=>b[1]-a[1]).slice(0,3).map(([reason,n])=>`${describeMediaReason(reason)} ${n.toLocaleString('zh-CN')} 个`).join('；');
-      result.outputBytes ??= (await fs.promises.stat(choice.filePath).catch(()=>null))?.size ?? null;
-      result.durationMs = Math.max(0,Date.now()-Date.parse(task.runStartedAt));
-      task.durationMs = result.durationMs;
-      progress({ stage: 'complete', phase: 'completed', processed: result.count, total: result.count, percent: 100, detail: receipt,outputBytes:result.outputBytes,durationMs:result.durationMs });
-      logLine(`[export] ${receipt}：${result.count.toLocaleString('zh-CN')} 条消息${input.includeMedia ? `，附件 ${result.included} 个已包含、${result.missing} 个未包含` : ''}；用时 ${Math.round(result.durationMs/1000)} 秒。`);
-      task.status = 'done'; task.finishedAt = new Date().toISOString(); task.count = result.count; task.included = result.included; task.missing = result.missing; task.percent = 100; task.detail = `${receipt}${input.includeMedia ? ` · ${result.included} 个附件已包含、${result.missing} 个未包含${result.mediaFailureSummary ? `（${result.mediaFailureSummary}）` : ''}` : ''}`;
-      return result;
-    } catch (error) {
-      if (controller.signal.aborted || error.code === 'export_canceled') {
-        progress({ stage: 'cancelled', phase: 'cancelled', processed: task.processed || 0, total: task.total || 0, percent: task.percent || 5, detail: '任务已取消' });
-        logLine('[export] 导出已取消，未保存档案。');
-        task.status = 'canceled'; task.finishedAt = new Date().toISOString(); task.detail = '任务已取消';
-        return { canceled: true };
-      }
-      const errors = { empty_export:'选定范围内没有可导出的消息。', ENOSPC:'目标磁盘空间不足，未替换原档案。请释放空间或换一个位置。', EDQUOT:'目标磁盘的空间配额不足，未替换原档案。', export_sort_failed:'未能在目标磁盘整理消息顺序，未替换原档案。请检查保存位置和可用空间后重试。', db_read_failed:'本机消息读取失败，未生成档案。请检查微信连接后重试。', reader_timeout:'读取本机消息超时，未生成档案。请按原设置重试。', text_limit:'消息文本过大，暂时无法生成单个档案。', read_limit:'微信历史超过单次读取上限，未写入不完整档案。', source_changed:'来源已切换，未写入档案。' };
-      const message = errors[error.code] || error.message || '导出失败';
-      progress({ stage: 'failed', phase: 'failed', processed: task.processed || 0, total: task.total || 0, percent: 100, error: message, detail: message });
-      logLine(`[export] 导出失败：${message}`);
-      task.status = 'failed'; task.finishedAt = new Date().toISOString(); task.error = message; task.detail = task.error;
-      return { ok: false, error: message };
-    } finally {
-      exportJob = null;
-      publishTaskCount();
-      if (task.runStartedAt && task.durationMs == null) task.durationMs = Math.max(0,Date.now()-Date.parse(task.runStartedAt));
-      if (task.destination) {
-        task.updatedAt = new Date().toISOString();
-        if (!persistExportTasks()) push('bridge:export-progress', { id: task.id, historySaveFailed: true });
-      } else exportTasks.delete(task.id);
-      finishJob();
-    }
-  }
-  ipcMain.handle('bridge:export-thread', (_event, input) => exportThread(input));
-  ipcMain.handle('bridge:retry-export-task', (_event, id) => {
-    const task = exportTasks.get(id);
-    if (!['failed','interrupted'].includes(task?.status) || !task.retry) return {ok:false,error:'该任务没有可重用的导出设置。'};
-    const snapshot = task.provider === 'wechat' ? wechat.current() : {service: serviceState === 'ready' ? service : null, readyAt: liveInfo?.readyAt, mode: config.source};
-    if (!snapshot.service || !snapshot.readyAt || exportAccountKey(task.provider, snapshot) !== task.retry.accountKey) return {ok:false,error:'请先连接当时导出的同一数据源和账号。'};
-    return exportThread({ ...task.retry, readyAt:snapshot.readyAt, jobId:crypto.randomUUID(), loadAll:true });
-  });
-  ipcMain.handle('bridge:export-tasks', () => ({ ok: true, tasks: [...exportTasks.values()].map(exportTaskView).reverse() }));
-  ipcMain.handle('bridge:show-export-task', (_event, id) => {
-    const task = exportTasks.get(id);
-    if (task?.status !== 'done' || !task.destination) return { ok: false, error: '该任务还没有生成文件。' };
-    if (!fs.existsSync(task.destination)) return { ok: false, error: '档案文件已移动或删除。' };
-    shell.showItemInFolder(task.destination);
-    return { ok: true };
-  });
-  ipcMain.handle('bridge:open-export-task', async (_event, id) => {
-    const task = exportTasks.get(id);
-    if (task?.status !== 'done' || !task.destination) return { ok: false, error: '该任务还没有生成文件。' };
-    if (!fs.existsSync(task.destination)) return { ok: false, error: '档案文件已移动或删除。' };
-    const error = await shell.openPath(task.destination);
-    return error ? { ok: false, error } : { ok: true };
-  });
-  ipcMain.handle('bridge:remove-export-task', (_event, id) => {
-    const task = exportTasks.get(id);
-    if (!task || exportJob?.id === id) return { ok: false, error: '运行中的任务不能移除，请先取消。' };
-    exportTasks.delete(id);
-    if (!persistExportTasks()) {
-      exportTasks.set(id, task);
-      return { ok: false, error: '无法保存任务记录，请重试。' };
-    }
-    return { ok: true };
-  });
-  ipcMain.handle('bridge:cancel-export', (_event, id) => {
-    if (!exportJob || !id || exportJob.id !== id) return { ok: false, error: '没有正在运行的导出任务。' };
-    exportJob.task.status = 'canceling';
-    exportJob.task.detail = '正在取消任务';
-    exportJob.controller.abort();
-    return { ok: true };
-  });
-  ipcMain.handle('bridge:wx-db-reveal', () => {
+  handleMain('bridge:wx-db-reveal', () => {
     try {
       const value = openWechatCredentials(path.join(app.getPath('userData'), 'wechat-connection.json'), safeStorage).read();
       return {ok:true,key:value.key};
     } catch { return {ok:false,error:'没有可读取的已保存数据库密钥。'}; }
-  });
-  ipcMain.handle('bridge:wx-db-copy', () => {
+  }, { ok: false });
+  handleMain('bridge:wx-db-copy', () => {
     try {
       const value = openWechatCredentials(path.join(app.getPath('userData'), 'wechat-connection.json'), safeStorage).read();
       clipboard.writeText(value.key); return {ok:true};
     } catch { return {ok:false,error:'没有可复制的已保存数据库密钥。'}; }
-  });
-  ipcMain.handle('bridge:copy-token', () => {
+  }, { ok: false });
+  handleMain('bridge:copy-token', () => {
     clipboard.writeText(token);
     return { ok: true };
-  });
+  }, { ok: false });
 
   ipcMain.handle('bridge:wa-browser-options', () => ({preference:browserPreference(),choices:publicBrowserChoices(findBrowsers())}));
-  ipcMain.handle('bridge:wa-set-browser', (_event, preference) => manageService(async () => {
+  handleMain('bridge:wa-set-browser', (_event, preference) => manageService(async () => {
     if (!browserModes.has(preference) || !publicBrowserChoices(findBrowsers()).some((option)=>option.mode===preference && option.available)) {
       return {ok:false,error:'所选浏览器不可用，请重新选择。'};
     }
@@ -1250,47 +1119,48 @@ function registerIpc() {
       }
       return {ok:false,error:`浏览器设置未保存：${error.message}`};
     }
-  }));
+  }), { ok: false });
 
-  ipcMain.handle('bridge:wa-open-login', () => manageService(async () => {
+  handleMain('bridge:wa-open-login', () => manageService(async () => {
     if (config.source === 'desktop') return {ok:false,error:'请先切换到 WhatsApp Web。'};
     if (!service) await startBridgeService();
     return service.openWebLogin();
-  }));
+  }), { ok: false });
   ipcMain.handle('bridge:wa-focus-login', async () => {
     try { return {ok: !!await service?.focusLoginBrowser?.()}; }
     catch { return {ok:false}; }
   });
-  ipcMain.handle('bridge:restart-service', async () => manageService(restartService));
+  handleMain('bridge:restart-service', async () => manageService(restartService), { ok: false });
 
-  ipcMain.handle('bridge:open-logs', () => {
-    shell.openPath(logPath);
+  handleMain('bridge:open-logs', async () => {
+    const error = await shell.openPath(logPath);
+    if (error) return { ok: false, error };
     return { ok: true, path: logPath };
-  });
+  }, { ok: false });
 
-  ipcMain.handle('bridge:clear-logs', () => {
+  handleMain('bridge:clear-logs', () => {
     logBuffer.clear();
     publishLogs();
     return { ok: true };
-  });
+  }, { ok: false });
 
-  ipcMain.handle('bridge:copy-text', (_event, text) => {
+  handleMain('bridge:copy-text', (_event, text) => {
     clipboard.writeText(String(text || ''));
     return { ok: true };
-  });
+  }, { ok: false });
 
   // 显示 Token：仅在用户主动点击“显示”时才把明文交给渲染进程展示
-  ipcMain.handle('bridge:reveal-token', () => ({ token }));
+  handleMain('bridge:reveal-token', () => ({ token }));
 
-  ipcMain.handle('bridge:regenerate-token', async () => {
+  handleMain('bridge:regenerate-token', async () => {
     const result=await manageService(regenerateToken);
     auditEvent(apiAudit,'token-rotated',{ok:result.ok});
     return result;
-  });
+  }, { ok: false });
 
-  ipcMain.handle('bridge:test-api', async (_event, pathName) => testApi(pathName));
+  handleMain('bridge:test-api', async (_event, pathName) => testApi(pathName), { ok: false });
 
-  ipcMain.handle('bridge:logout', async () => manageService(logoutAndClearSession));
+  handleMain('bridge:logout', async () => manageService(logoutAndClearSession), { ok: false });
 
   ipcMain.handle('bridge:get-logs', logSnapshot);
   ipcMain.handle('bridge:api-audit', async (event, options) => readerRequestAllowed(event)
@@ -1326,11 +1196,12 @@ function registerIpc() {
     autoLaunch: app.getLoginItemSettings().openAtLogin,
   }));
 
-  ipcMain.handle('bridge:set-auto-launch', (_event, enabled) => ({
-    autoLaunch: setAutoLaunch(!!enabled),
-  }));
+  handleMain('bridge:set-auto-launch', (_event, enabled) => {
+    try { return { ok: true, autoLaunch: setAutoLaunch(!!enabled) }; }
+    catch (e) { return { ok: false, autoLaunch: app.getLoginItemSettings().openAtLogin, error: e.message }; }
+  }, { ok: false });
 
-  ipcMain.handle('bridge:quit', async () => { await quitApp(); return { ok: true }; });
+  handleMain('bridge:quit', async () => { await quitApp(); return { ok: true }; }, { ok: false });
 }
 
 // ---- 启动 --------------------------------------------------------------------
@@ -1354,7 +1225,7 @@ else app.whenReady().then(async () => {
   }
   protocol.handle(MEDIA_SCHEME, (request) => videoTokens.serve(request));
   registerIpc();
-  if(config.readerVpnOrigin)void applyReaderGateway(config.readerVpnOrigin);
+  if(config.readerVpnOrigin)gatewayStartup=applyReaderGateway(config.readerVpnOrigin);
   createWindow();
   createTray();
   void wechat.restore();

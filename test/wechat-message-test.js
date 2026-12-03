@@ -87,3 +87,13 @@ const latest={...notice,id:'latest-notice',timestamp:30};
 assert.deepEqual(resolveWechatRecalls([target,notice],[resend,latest]),{remove:['original','notice'],rows:[resend,latest]});
 assert.deepEqual(resolveWechatRecalls([latest],[target,resend]),{remove:[],rows:[resend]});
 assert.deepEqual(resolveWechatRecalls([target],[{id:'no-target',type:'revoked'}]).remove,[]);
+
+const musicMsg = parseWechatMessage({ local_type: 49, content: '<appmsg><type>3</type><title>晴天</title><des>周杰伦</des><url>https://music.example.test/1</url><sourcedisplayname>QQ音乐</sourcedisplayname></appmsg>' }, false);
+assert.equal(musicMsg.rich.kind, 'music');
+assert.equal(musicMsg.rich.label, '音乐');
+assert.equal(musicMsg.rich.title, '晴天');
+
+const channelMsg = parseWechatMessage({ local_type: 49, content: '<appmsg><type>51</type><finderFeed><nickname>官方频道</nickname><desc>新品演示</desc></finderFeed></appmsg>' }, true);
+assert.equal(channelMsg.rich.kind, 'channel');
+assert.equal(channelMsg.rich.label, '视频号');
+assert.equal(channelMsg.rich.publisher, '官方频道');

@@ -2,15 +2,54 @@
 const PAGE = 150;
 const VISIT_CAP = 3000;
 
-function searchQuery(input) {
-  if (typeof input !== 'string' || !input.trim() || input.length > 200) throw new Error('请输入 1 至 200 字的搜索词。');
+const WX_CATEGORIES = new Set(['all', 'files', 'media', 'links', 'music', 'miniPrograms', 'channels']);
+
+function searchQuery(input, hasFilters = false) {
+  if (typeof input !== 'string' || input.length > 200 || (!input.trim() && !hasFilters)) {
+    throw new Error('请输入 1 至 200 字的搜索词。');
+  }
   return input.trim().toLowerCase();
+}
+
+function matchesWechatCategory(m, category) {
+  if (!category || category === 'all') return true;
+  if (category === 'files') return m.type === 'document' || !!m.attachment;
+  if (category === 'media') return m.type === 'image' || m.type === 'video';
+  if (category === 'links') {
+    return m.rich?.kind === 'share'
+      || (!m.rich && !m.attachment && m.type === 'chat' && typeof m.body === 'string' && /https?:\/\/\S+/i.test(m.body));
+  }
+  if (category === 'music') return m.rich?.kind === 'music' || m.label === '音乐';
+  if (category === 'miniPrograms') return m.rich?.kind === 'miniProgram' || m.label === '小程序';
+  if (category === 'channels') return m.rich?.kind === 'channel' || m.label === '视频号';
+  return true;
+}
+
+function matchesWechatMember(m, filters = {}) {
+  const memberId = typeof filters.memberId === 'string' ? filters.memberId : '';
+  const memberName = typeof filters.memberName === 'string' ? filters.memberName.trim().toLowerCase() : '';
+  if (filters.memberMe && !memberId) return !!m.fromMe;
+  if (!memberId && !memberName) return true;
+  if (memberId) {
+    if (memberId === '__me__') return !!m.fromMe;
+    if (m.senderId && m.senderId === memberId) return true;
+    if (filters.memberMe && m.fromMe) return true;
+  }
+  if (memberName) {
+    const names = [m.senderName, m.contactName, m.fromMe ? '我' : '']
+      .filter((v) => typeof v === 'string' && v.trim())
+      .map((v) => v.toLowerCase());
+    if (names.some((name) => name.includes(memberName))) return true;
+  }
+  return false;
 }
 
 // Shared desktop and Reader search. One result page is kept at a time; the reader stays
 // parked at the exact scan position until the next page is requested.
-async function* searchWechatWorkspace({ chats, readPages, input, signal, progress=()=>{}, pageSize=40, account=true,range={},checkpointMs=0 }) {
-  const q=searchQuery(input), hits=[];
+async function* searchWechatWorkspace({ chats, readPages, input, signal, progress=()=>{}, pageSize=40, account=true, range={}, filters={}, checkpointMs=0 }) {
+  const category = WX_CATEGORIES.has(filters?.category) ? filters.category : 'all';
+  const hasFilters = Boolean(category !== 'all' || filters?.memberId || filters?.memberName || filters?.memberMe || range?.from || range?.until);
+  const q=searchQuery(input, hasFilters), hits=[];
   const coverage={totalConversations:chats.length,checkedConversations:0,finishedConversations:0,failedConversations:0,scanned:0,matches:0};
   let lastReport=0;
   const check=()=>signal?.throwIfAborted();
@@ -28,7 +67,7 @@ async function* searchWechatWorkspace({ chats, readPages, input, signal, progres
     check();
     coverage.checkedConversations++;
     const conversation={id:chat.id,name:chat.name||chat.id,isGroup:!!chat.isGroup};
-    if(account&&[conversation.name,conversation.id].some(x=>x.toLowerCase().includes(q))){
+    if(q&&account&&!hasFilters&&[conversation.name,conversation.id].some(x=>x.toLowerCase().includes(q))){
       add({kind:'conversation',conversation});
       if(hits.length>=pageSize){report(true);yield page(true);check();}
     }
@@ -38,11 +77,21 @@ async function* searchWechatWorkspace({ chats, readPages, input, signal, progres
         for(const m of rows){
           coverage.scanned++;
           if(!m?.id||(range.from&&!(m.timestamp>=range.from))||(range.until&&!(m.timestamp>0&&m.timestamp<range.until)))continue;
-          const contains=x=>typeof x==='string'&&x.toLowerCase().includes(q);
-          const matchedText=[m.body,m.rich?.description,...(m.rich?.articles||[]).flatMap(x=>[x.title,x.description])].find(contains);
-          if(!matchedText&&![m.senderName,m.contactName,m.senderId,m.fromMe?'我':''].some(contains))continue;
-          const text=matchedText||m.body||'', start=matchedText?Math.max(0,text.toLowerCase().indexOf(q)-64):0;
+          if(!matchesWechatCategory(m, category))continue;
+          if(!matchesWechatMember(m, filters))continue;
+          let text=m.body||m.attachment?.name||m.rich?.title||'';
+          let start=0;
+          if(q){
+            const contains=x=>typeof x==='string'&&x.toLowerCase().includes(q);
+            const matchedText=[m.body,m.attachment?.name,m.rich?.title,m.rich?.description,m.rich?.publisher,...(m.rich?.articles||[]).flatMap(x=>[x.title,x.description])].find(contains);
+            if(!matchedText&&![m.senderName,m.contactName,m.senderId,m.fromMe?'我':''].some(contains))continue;
+            text=matchedText||text;
+            start=matchedText?Math.max(0,text.toLowerCase().indexOf(q)-64):0;
+          }
+          const richMeta=m.rich?{kind:m.rich.kind,label:m.rich.label,title:m.rich.title,description:m.rich.description,publisher:m.rich.publisher,
+            ...(m.rich.url||m.rich.articles?.[0]?.url?{url:m.rich.url||m.rich.articles[0].url}:{})}:null;
           add({kind:'message',conversation,message:{id:m.id,timestamp:m.timestamp,senderId:m.senderId,senderName:m.senderName,fromMe:m.fromMe,type:m.type,hasMedia:m.hasMedia,
+            ...(m.attachment?{attachment:m.attachment}:{}),...(richMeta?{rich:richMeta}:{}),
             body:typeof text==='string'?`${start?'…':''}${text.slice(start,start+320)}${text.length>start+320?'…':''}`:'',label:m.label}});
           if(hits.length>=pageSize){report(true);yield page(true);check();}
         }

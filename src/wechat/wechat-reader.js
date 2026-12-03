@@ -20,6 +20,7 @@ function parseReaderJSON(text) {
 // discarded; the next request can reopen the account without reconnecting UI.
 function createWechatReader({ resources, db, key, account = '', spawnWorker = spawn }) {
   let worker, stopJob, stopped = false;
+  const workers = new Set();
   function fail(state, error, kill = false) {
     if (worker === state) worker = undefined;
     state.finish(error);
@@ -30,6 +31,7 @@ function createWechatReader({ resources, db, key, account = '', spawnWorker = sp
       stdio: ['pipe', 'pipe', 'ignore'], cwd: resources, env: { PATH: '/usr/bin:/bin', LANG: 'en_US.UTF-8' },
     });
     const state = worker = { child, request: null, closed: false };
+    workers.add(state);
     state.finish = (error, value) => {
       const request = state.request;
       if (!request) return;
@@ -40,6 +42,7 @@ function createWechatReader({ resources, db, key, account = '', spawnWorker = sp
     };
     state.done = new Promise((resolve) => child.once('close', (code) => {
       state.closed = true;
+      workers.delete(state);
       fail(state, ({ 65: 'reader_unavailable', 66: 'db_open_failed' })[code] || 'db_read_failed');
       resolve();
     }));
@@ -67,8 +70,8 @@ function createWechatReader({ resources, db, key, account = '', spawnWorker = sp
         if (r.action === 'archive-next' && typeof rows?.more === 'boolean' && Array.isArray(rows.rows) && rows.rows.every((row)=>row && typeof row === 'object' && !Array.isArray(row))) state.finish(null, rows);
         else if (metadata.has(r.action) && rows && typeof rows === 'object' && !Array.isArray(rows)) state.finish(null, rows);
         else if (Array.isArray(rows)) state.finish(null, rows.filter((row) => row && typeof row === 'object' && !Array.isArray(row)));
-        else state.finish('db_read_failed');
-      } catch { state.finish('db_read_failed'); }
+        else fail(state, 'db_read_failed', true);
+      } catch { fail(state, 'db_read_failed', true); }
     });
     child.stdin.write(`${key}\n`);
     return state;
@@ -86,6 +89,7 @@ function createWechatReader({ resources, db, key, account = '', spawnWorker = sp
       try {
         const result = await new Promise((resolve, reject) => {
           const timer = setTimeout(() => fail(state, 'reader_timeout', true), warm && metadata.has(action) ? 3500 : 20000);
+          timer.unref?.();
           state.request = { action, resolve, reject, timer, header: '', chunks: [], bytes: 0 };
           state.child.stdin.write(`${fields.join('\0')}\0`);
         });
@@ -100,12 +104,15 @@ function createWechatReader({ resources, db, key, account = '', spawnWorker = sp
       if (stopJob) return stopJob;
       stopped = true;
       key = '';
-      const state = worker;
-      if (!state) return Promise.resolve();
-      fail(state, 'source_changed');
-      state.child.stdin.end();
-      const timer = setTimeout(() => { if (!state.closed) state.child.kill('SIGKILL'); }, 500);
-      stopJob = state.done.finally(() => clearTimeout(timer));
+      if (!workers.size) return Promise.resolve();
+      const pending = [...workers].map((state) => {
+        fail(state, 'source_changed');
+        try { state.child.stdin.end(); } catch {}
+        const timer = setTimeout(() => { if (!state.closed) state.child.kill('SIGKILL'); }, 500);
+        timer.unref?.();
+        return state.done.finally(() => clearTimeout(timer));
+      });
+      stopJob = Promise.all(pending).then(() => {});
       return stopJob;
     },
   };

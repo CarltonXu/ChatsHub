@@ -33,9 +33,10 @@ async function main() {
     await fs.mkdir(path.dirname(db), { recursive: true });
     await fs.writeFile(db, 'test file, not a real database');
     const routes = new Map();
+    const frame = {}, webContents = { mainFrame: frame }, event = { sender: webContents, senderFrame: frame };
     const instance = registerWechat({ ipcMain: { handle: (name, fn) => routes.set(name, fn) },
-      dialog: { showOpenDialog: async () => ({ filePaths: [directory] }) }, window: () => null, resources: root });
-    const invoke = (operation, ...args) => routes.get(`bridge:wx-${operation}`)(null, ...args);
+      dialog: { showOpenDialog: async () => ({ filePaths: [directory] }) }, window: () => ({ webContents }), resources: root });
+    const invoke = (operation, ...args) => routes.get(`bridge:wx-${operation}`)(event, ...args);
     assert.equal((await invoke('check-permission', 0)).ok, false);
     assert.deepEqual((await invoke('select')).accounts, ['sample_account']);
     assert.deepEqual(await invoke('check-permission', 0), { ok: true });

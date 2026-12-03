@@ -50,12 +50,13 @@ async function main() {
     credentials.remember(dir,dbKey);
     const create=()=>{
       const handlers=new Map(),registry=createSourceRegistry();
+      const frame={}, webContents={mainFrame:frame}, event={sender:webContents,senderFrame:frame};
       const app=registerWechat({ipcMain:{handle:(name,fn)=>handlers.set(name,fn)},resources:root,credentials,mediaCredentials:media,registry,
         validateMediaSample:(url)=>url===dataUrl,openSource:async(opts)=>{
           if(opts.key!==dbKey) throw new Error('db_open_failed');
           return createWechatSource({...opts,reader});
-        }, dialog:{},window:()=>null});
-      return { app,registry,call:(name,...args)=>handlers.get('bridge:wx-'+name)(null,...args) };
+        }, dialog:{},window:()=>({webContents})});
+      return { app,registry,call:(name,...args)=>handlers.get('bridge:wx-'+name)(event,...args) };
     };
     const {app,call,registry}=create(); await app.restore();
     try {

@@ -82,7 +82,12 @@ async function startService(opts) {
   const releasedClients = new WeakSet();
   let webStart;
 
-  const mediaJobs=new Map();
+  const clientJobs = new WeakMap();
+  const jobsFor = (target) => {
+    let state = clientJobs.get(target);
+    if (!state) { state = { mediaJobs: new Map(), deltaJobs: Promise.resolve() }; clientJobs.set(target, state); }
+    return state;
+  };
   let startedAt = null;
   const cacheRoot = path.join(userDataPath, 'web-cache');
   let cacheEnabled = !desktop && opts.webCache === true;
@@ -94,7 +99,6 @@ async function startService(opts) {
   const pendingCacheClose = new Set();
   let reconcileTimer = null;
   let reconciliation = null;
-  let deltaJobs = Promise.resolve();
   let deltaRevision = 0;
   let lastCacheSync = null;
   const detachCache = () => {
@@ -106,7 +110,11 @@ async function startService(opts) {
     cacheEpoch++; cache = null; cacheStats = null; cacheError = false; lastCacheSync = null;
   };
   const drainCache = () => Promise.allSettled([...pendingCacheOpen, ...pendingCacheClose]);
-  function cacheFailed() { cacheError = true; publish(); }
+  function cacheFailed(error) {
+    if (error) log(`[wa] Web 缓存异常：${error.message || error}`, { detail: true });
+    cacheError = true;
+    publish();
+  }
   async function updateCacheStats(store) {
     if (cache !== store) return;
     const info = await store.stats();
@@ -122,7 +130,7 @@ async function startService(opts) {
       if (epoch !== cacheEpoch || source !== client || stopping) return;
       cache = store;
       await updateCacheStats(store);
-    } catch { if (epoch === cacheEpoch) cacheFailed(); }
+    } catch (e) { if (epoch === cacheEpoch) cacheFailed(e); }
     finally { pendingCacheOpen.delete(opening); }
   }
   async function reconcile() {
@@ -133,9 +141,9 @@ async function startService(opts) {
     try {
       const result = await job;
       if (cache === store && !stopping && result.ok) onChatsChanged({ reason: 'cache-reconciled', indexOnly: true });
-      else if (cache === store && !result.ok) cacheFailed();
+      else if (cache === store && !result.ok) cacheFailed(new Error(result.error || 'reconcile_failed'));
       if (cache === store && result.ok) await reconcileThreads(store, client);
-    } catch { if (cache === store) cacheFailed(); }
+    } catch (e) { if (cache === store) cacheFailed(e); }
     finally { if (reconciliation === job) reconciliation = null; }
   }
   async function reconcileThreads(store, source) {
@@ -381,15 +389,19 @@ async function startService(opts) {
       if(!chatId||!id){announceChatsChanged('message',chatId);return;}
       const store=cache;
       deltaRevision++;
-      // A message event is already a valid source update. Render it without
-      // waiting for contact lookups, the chat index, or SQLite writes.
-      void messageSummary(message,new Map(),c,false,false).then(item=>{
+      const cState = jobsFor(c);
+      // Enqueue persistence immediately to preserve delta ordering while keeping live UI fast.
+      const summaryTask = messageSummary(message,new Map(),c,false,false);
+      void summaryTask.then(item=>{
         if(stopping||c!==client||clientState!=='ready')return;
         if(revoked)Object.assign(item,{body:'消息已撤回',type:'revoked',hasMedia:false,mentions:[]});
         announceChatsChanged('message',chatId,false,{chatId,item,removedId});
-        if(!store||store!==cache)return;
-        deltaJobs=deltaJobs.then(async()=>{
+      }).catch(()=>announceChatsChanged('message',chatId));
+      if(store&&store===cache){
+        cState.deltaJobs=cState.deltaJobs.then(async()=>{
+          let item = await summaryTask;
           if(store!==cache||stopping||c!==client)return;
+          if(revoked)item={...item,body:'消息已撤回',type:'revoked',hasMedia:false,mentions:[]};
           const chat=await c.getChatById(chatId);
           const summary=await chatSummary(chat,new Map(),c,false);
           if(store!==cache||stopping||c!==client)return;
@@ -405,8 +417,8 @@ async function startService(opts) {
           await store.record(summary,item,removedId);
           if(cache===store)lastCacheSync=new Date().toISOString();
           await updateCacheStats(store);
-        }).catch(()=>{if(cache===store)cacheFailed();});
-      }).catch(()=>announceChatsChanged('message',chatId));
+        }).catch((e)=>{if(cache===store)cacheFailed(e);});
+      }
     }
 
     // For legacy login layouts the library may still notify us, but we
@@ -443,12 +455,13 @@ async function startService(opts) {
       const store = cache, id = chat?.id?._serialized;
       if (!store || !id) return announceChatsChanged('chat_removed', id);
       deltaRevision++;
-      deltaJobs = deltaJobs.then(async () => {
+      const cState = jobsFor(c);
+      cState.deltaJobs = cState.deltaJobs.then(async () => {
         if (store !== cache || stopping || c !== client) return;
         await store.removeChat(id);
         await updateCacheStats(store);
         announceChatsChanged('chat_removed', id);
-      }).catch(() => { if (cache === store) cacheFailed(); });
+      }).catch((e) => { if (cache === store) cacheFailed(e); });
     });
     c.on('chat_archived', () => {
       if (stopping || c !== client) return;
@@ -675,13 +688,14 @@ async function startService(opts) {
               return { ok: true, count: chats.length, total: items.length, chats, cached: true };
             }
           }
-        } catch { if (store === cache) cacheFailed(); }
+        } catch (e) { if (store === cache) cacheFailed(e); }
       }
       update('reading', limit === 'all' ? '：向 Web 客户端读取全部可用会话' : `：向 Web 客户端读取（最多显示 ${limit} 项）`);
       const chats = await Promise.race([
         source.getChats(),
         new Promise((_, reject) => {const ms=options.readerDirectory?8000:30000;timer=setTimeout(()=>reject(new Error(`Web 客户端 ${ms/1000} 秒内未返回会话`)),ms);}),
       ]);
+      if (source !== client || stopping) return { ok: false, error: 'source_changed' };
       update('formatting', `：收到 ${chats.length} 项，按最近消息排序并整理摘要`, { total: chats.length });
       const contactCache = new Map();
       const sorted = [...chats].sort((a, b) =>
@@ -709,8 +723,9 @@ async function startService(opts) {
       }
       if (store && store === cache && source === client && !stopping && limit === 'all' && startRevision === deltaRevision) {
         try { await store.replaceChats(out); if (cache === store) lastCacheSync = new Date().toISOString(); await updateCacheStats(store); }
-        catch { if (store === cache) cacheFailed(); }
+        catch (e) { if (store === cache) cacheFailed(e); }
       }
+      if (source !== client || stopping) return { ok: false, error: 'source_changed' };
       update('complete', `：已返回 ${out.length} / ${chats.length} 项`, { count: out.length, total: chats.length });
       return { ok: true, count: out.length, total: chats.length, chats: out };
     } catch (e) {
@@ -737,7 +752,7 @@ async function startService(opts) {
     if(!chat||chat.id?._serialized!==chatId)return {ok:false,error:'chat_not_found'};
     const historyEnd = historyOffset == null ? null : Math.min(5001, historyOffset + limit + 1);
     let messages=await (apiPage?boundedWeb(()=>chat.fetchMessages({limit:historyEnd??limit})):chat.fetchMessages({limit:historyEnd??limit}));
-    if(apiPage&&(source!==client||stopping))throw new Error('source_changed');
+    if (source !== client || stopping) throw new Error('source_changed');
     const historyLimited = historyEnd === 5001 && messages.length === 5001;
     const historyComplete = historyEnd == null ? null : messages.length <= historyOffset + limit && !historyLimited;
     if (historyEnd != null) messages = messages.slice(Math.max(0, messages.length - historyOffset - limit), Math.max(0, messages.length - historyOffset));
@@ -754,7 +769,7 @@ async function startService(opts) {
     items.reverse();
     if (!apiPage && !recentOnly && store && store === cache && source === client && !stopping && revision === deltaRevision) {
       try { await store.writeMessages(chatId, items); await updateCacheStats(store); }
-      catch { if (store === cache) cacheFailed(); }
+      catch (e) { if (store === cache) cacheFailed(e); }
     }
     return { ok: true, chat: (apiPage || recentOnly) ? {id:chatId,name:chat.name,isGroup:!!chat.isGroup} : await chatSummary(chat, contactCache, source), count: items.length,
       requestedLimit: rawLimit === 'all' ? 'all' : limit, historyLimited, complete: historyComplete ?? (rawLimit === 'all' || items.length < limit), messages: items };
@@ -771,16 +786,17 @@ async function startService(opts) {
 
   const voiceRuntime=process.platform==='darwin'&&!!opts.voiceResources&&fs.existsSync(path.join(opts.voiceResources,'wechat-speech'));
   const webGroupMembers=createWebGroupReader({currentClient:()=>!stopping&&clientState==='ready'?client:null});
-  let revokeSource, sourceAccount, sourceReady;
+  let revokeSource, sourceAccount, sourceReady, sourceGeneration = 0, registeredGeneration;
   const sourceShared = () => opts.apiAccess?.() === true;
   function updateRegisteredSource() {
     const account = myInfo?.wid || null;
     if (stopping) return;
     const ready = clientState === 'ready';
-    if (revokeSource && sourceAccount === account && sourceReady === ready) return;
+    if (revokeSource && sourceAccount === account && sourceReady === ready && registeredGeneration === sourceGeneration) return;
     revokeSource?.();
     sourceAccount = account;
     sourceReady = ready;
+    registeredGeneration = sourceGeneration;
     revokeSource = registry.register({ provider: 'whatsapp', mode: sourceMode, account, indexConnection:readyAt, shared: sourceShared(), adapter: {
       ready: () => !stopping && clientState === 'ready' && (myInfo?.wid||null)===account,
       async readerConversations(){
@@ -791,6 +807,16 @@ async function startService(opts) {
       },
       groupMembers:desktop?id=>desktop.groupMembers(id):webGroupMembers,
       async conversationInfo(id) {
+        if (!desktop && client && clientState === 'ready') {
+          try {
+            const chat = await boundedWeb(() => client.getChatById(id));
+            if (chat?.id?._serialized === id) {
+              const lastTs = chat.lastMessage?.timestamp || (Number.isFinite(chat.timestamp) && chat.timestamp > 0 ? chat.timestamp : null);
+              return { ok: true, conversation: { id, name: chat.name || null, isGroup: !!chat.isGroup, lastMessageTime: lastTs } };
+            }
+            return { ok: false, error: 'chat_not_found' };
+          } catch { /* fall back to cached directory if live lookup fails */ }
+        }
         const data=await readChats('all',undefined,{preferCache:true,metadataOnly:true});
         if (!data.ok) return data;
         const conversation=data.chats.find((row)=>row.id===id);
@@ -1015,6 +1041,7 @@ async function startService(opts) {
     if (!source || stopping || clientState !== 'ready') throw new Error('not_ready');
     const types = { image:['image'], video:['video'], audio:['audio','ptt'], document:['document'] };
     if (!Object.hasOwn(types,category)) return null;
+    const mediaJobs = jobsFor(source).mediaJobs;
     const key = JSON.stringify([chatId,id,category]);
     if (!mediaJobs.has(key)) {
       if (mediaJobs.size >= 2) throw new Error('source_busy');
@@ -1154,10 +1181,11 @@ async function startService(opts) {
     exportWebMedia: (chatId,id,category) => readWebMedia(chatId,id,category),
     async workspaceSearch(filters) {
       if (stopping || clientState !== 'ready') return { ok: false, error: '请先连接当前数据来源。' };
-      if (desktop) return { ok: true, scope: 'desktop', ...await desktop.workspaceSearch(filters) };
+      const page = Number.isSafeInteger(filters?.offset) && filters.offset > 0 ? { limit: 60, offset: filters.offset } : undefined;
+      if (desktop) return { ok: true, scope: 'desktop', ...await desktop.workspaceSearch(filters, page) };
       const store = cache;
       if (!store) return { ok: false, error: '启用 Web 本机缓存后才能搜索跨会话记录。' };
-      const result = await store.search(filters);
+      const result = await store.search(filters, page);
       return store === cache && !stopping ? { ok: true, scope: 'cache', ...result } : { ok: false, error: '数据来源已经变化。' };
     },
     async setWebCache(enabled, clear = false) {
@@ -1166,7 +1194,9 @@ async function startService(opts) {
       detachCache();
       await drainCache();
       if (clear) await fs.promises.rm(cacheRoot, { recursive: true, force: true });
+      sourceGeneration++;
       if (clientState === 'ready' && cacheEnabled) await attachCache(myInfo?.wid, client);
+      updateRegisteredSource();
       scheduleReconciliation(true);
       publish();
     },

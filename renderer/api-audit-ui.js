@@ -15,7 +15,7 @@ function bindApiAudit() {
   const outcomes = { ok:'成功', error:'失败', aborted:'提前关闭' };
   const requestLabels = { limit:'条数限制', offset:'分页偏移', hasKeyword:'使用关键词', format:'导出格式', from:'开始时间', until:'结束时间（不含）', maxPages:'页数上限', direction:'消息方向', messageTypes:'消息类型', before:'前文条数', after:'后文条数', chats:'会话范围上限' };
   const resultLabels = { returned:'返回条数', scanned:'扫描条数', hasMore:'还有下一页', pages:'处理页数', format:'导出格式', bytes:'响应大小', errorCode:'业务错误码' };
-  const catalog = new Map((window.bridge.apiCatalog || []).map(x=>[x.id,x]));
+  const catalog = new Map(((window.bridge?.apiCatalog || window.chatshubShared?.catalog) || []).map(x=>[x.id,x]));
   let routeMap = new Map(), request = 0, cursor = null, back = [], loadedNext = null, activeOptions = {};
   let selectedId=null, detailRun=0, captureBusy=false, captureAvailable=false, captureEnabled=false, payloadLimit=128*1024;
   const make=(tag,text,cls)=>{const n=document.createElement(tag); if(text!==undefined)n.textContent=text; if(cls)n.className=cls;return n;};
@@ -137,7 +137,7 @@ function bindApiAudit() {
   }
   capture.onchange=async()=>{
     const enabled=capture.checked;
-    if(enabled&&!window.confirm('开启后，新请求的正文和响应（可能含聊天内容）会保存在这台 Mac 的审计文件中。只应在你有权留存这些内容时开启。是否继续？')){updateCapture();return;}
+    if(enabled&&!await confirmAction({title:'留存请求与响应正文',message:'开启后，新请求的正文和响应（可能含聊天内容）会保存在这台 Mac 的审计文件中。',detail:'只应在你有权留存这些内容时开启。是否继续？',confirmText:'确认开启'})){updateCapture();return;}
     captureBusy=true;capture.disabled=true;
     try{
       const result=await window.bridge.setApiAuditCapture(enabled);

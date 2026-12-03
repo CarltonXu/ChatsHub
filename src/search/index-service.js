@@ -5,17 +5,28 @@ const {openSearchIndex}=require('./index-store');
 const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const scopeFor=s=>`${s.kind==='archive'?'archive':s.kind==='web'?'web':s.volatile?'volatile':s.provider}:${createHash('sha256').update(JSON.stringify([s.provider,s.kind,s.account,s.generation||''])).digest('hex').slice(0,32)}`;
 
-function registerSearchIndex({ipcMain,window,home,discover,busy=()=>false,notify=()=>{}}){
-  let enabled=false,closed=false,working=null,error='',queryBackend=null,searchGeneration=0,querying=0,maintenance=false;
+function registerSearchIndex({ipcMain,window,home,discover,busy=()=>false,notify=()=>{},defaultEnabled=false,initialDelayMs=defaultEnabled?2500:0}){
+  let enabled=false,closed=false,working=null,error='',queryBackend=null,searchGeneration=0,webGeneration=0,querying=0,maintenance=false,dbBytes=0,startTimer=null;
+  let webCleared=false;
   const plans=new Map(), invalidations=new Map();let lastPublish=0;
   const db=openSearchIndex(path.join(home,'history-search.sqlite'));
-  const ready=db.then(async db=>{await db.clearNamespace('volatile');enabled=await db.enabled();queryBackend=db.queryBackend;}).catch(()=>{error='本机全文索引无法打开。';});
+  const refreshBytes=async store=>{if(!closed&&store)dbBytes=await store.fileSize().catch(()=>dbBytes);};
+  const ready=db.then(async db=>{
+    await db.clearNamespace('volatile');
+    const saved=await db.enabledState?.();
+    if(saved==null&&defaultEnabled){await db.enable(true);enabled=true;}
+    else enabled=saved==null?await db.enabled():saved;
+    queryBackend=db.queryBackend;
+    await refreshBytes(db);
+    notify();
+  }).catch(()=>{error='本机全文索引无法打开。';});
   function progress(){if(Date.now()-lastPublish>=750){lastPublish=Date.now();notify();}}
   const candidates=async()=>{const rows=await discover();return rows.filter(Boolean).map(s=>({...s,scope:scopeFor(s)}));};
-  const state=()=>({enabled,error,queryBackend,running:!!working,scopes:[...plans.values()].map(p=>({scope:p.source.scope,provider:p.source.provider,label:p.source.label,kind:p.source.kind,
+  const state=()=>({enabled,error,queryBackend,dbBytes,running:!!working,scopes:[...plans.values()].map(p=>({scope:p.source.scope,provider:p.source.provider,label:p.source.label,kind:p.source.kind,
     chats:p.chats.length,completed:p.chats.filter(c=>p.records.get(c.id)?.done).length,failed:p.failures.size,
     scanned:p.scanned,pending:p.chats.some(c=>{const x=p.records.get(c.id);return !x||x.delta||(p.source.kind==='archive'?(c.revision||0)>(x.archiveRow||0):(c.lastMessageTime||0)>(x.newest||0));}),refreshing:p.refreshing,partial:p.source.partial===true,available:!p.unavailable}))});
   async function sync(){
+    const webEpoch=webGeneration;webCleared=false;
     const store=await db;
     const sources=await candidates(), visible=new Set(sources.map(s=>s.scope));
     for(const key of plans.keys())if(!visible.has(key))plans.delete(key);
@@ -70,7 +81,7 @@ function registerSearchIndex({ipcMain,window,home,discover,busy=()=>false,notify
           const from=delta&&source.kind!=='archive'?Math.max(0,(old.newest||0)-2):0;
           const until=source.kind!=='archive'&&target?target+1:0;
           const page=await source.read(chat.id,{cursor,from,until,incremental:delta,old});
-          if(closed||!enabled||!source.current())return;
+          if(closed||!enabled||webCleared||!source.current())return;
           if(page.cursor&&JSON.stringify(page.cursor)===JSON.stringify(cursor))throw new Error('stalled cursor');
           // Persist rows and their continuation together. An interrupted page is replayed safely.
           next.scanned+=page.rows.length;
@@ -82,45 +93,48 @@ function registerSearchIndex({ipcMain,window,home,discover,busy=()=>false,notify
             next.newest=Math.max(old?.newest||0,target,...page.rows.map(r=>r.timestamp||0));next.changedAt??=changedAt;
           }
           if(source.kind==='archive'){next.archiveGeneration=page.archiveGeneration;next.archiveRow=old?.archiveGeneration===page.archiveGeneration?Math.max(old?.archiveRow||0,page.highWater||0):page.highWater||0;}
+          if(source.kind==='web'&&webEpoch!==webGeneration)return;
           await store.commit(source.scope,chat.id,page.rows,next);
           p.records.set(chat.id,next);p.scanned+=page.rows.length;p.failures.delete(chat.id);
           progress();await wait(15);
-        }catch{p.failures.set(chat.id,now+60000);progress();}
+        }catch(err){p.failures.set(chat.id,now+60000);console.warn?.(`[search-index] chat sync failed (${chat.id}): ${err?.message||err}`);progress();}
       }
     }
   }
   function tick(){
     if(closed||!enabled||maintenance||working||busy())return;
-    working=sync().then(()=>{error='';},()=>{error='索引同步暂未完成，将自动重试。';}).finally(()=>{working=null;progress();});
+    working=sync().then(async()=>{error='';await refreshBytes(await db.catch(()=>null));},(err)=>{console.warn?.(`[search-index] sync failed: ${err?.message||err}`);error='索引同步暂未完成，将自动重试。';}).finally(()=>{working=null;progress();});
   }
-  const interval=setInterval(tick,900);interval.unref?.();void ready.then(tick);
+  const interval=setInterval(tick,900);interval.unref?.();
+  void ready.then(()=>{if(closed||!enabled)return;if(initialDelayMs>0){startTimer=setTimeout(()=>{startTimer=null;tick();},initialDelayMs);startTimer.unref?.();}else tick();});
   function handle(name,fn){ipcMain.handle(`bridge:search-index-${name}`,async(event,input)=>{
     const win=window();if(!win||event.sender!==win.webContents||event.senderFrame!==event.sender.mainFrame)return {ok:false,error:'无法操作索引。'};
     await ready;
     try{return {ok:true,...await fn(input)};}catch(e){return {ok:false,error:e.message};}
   });}
-  handle('state',state);
-  handle('enable',async value=>{if(maintenance||typeof value!=='boolean')throw new Error('无效设置');await (await db).enable(value);enabled=value;searchGeneration++;notify();if(value)tick();return state();});
+  handle('state',async()=>{await refreshBytes(await db.catch(()=>null));return state();});
+  handle('enable',async value=>{if(maintenance||typeof value!=='boolean')throw new Error('无效设置');const store=await db;await store.enable(value);enabled=value;if(!value)error='';searchGeneration++;await refreshBytes(store);notify();if(value){clearTimeout(startTimer);startTimer=null;tick();}return state();});
   handle('reset',async()=>{
-    if(maintenance)throw new Error('正在清除索引。');maintenance=true;enabled=false;searchGeneration++;
-    try{await working;const store=await db;await store.enable(false);await store.reset();await store.compact();plans.clear();invalidations.clear();}
+    if(maintenance)throw new Error('正在清除索引。');maintenance=true;enabled=false;error='';searchGeneration++;clearTimeout(startTimer);startTimer=null;
+    try{await working;const store=await db;await store.enable(false);await store.reset();await store.compact();plans.clear();invalidations.clear();await refreshBytes(store);}
     finally{maintenance=false;notify();}
     return state();
   });
   handle('query',async input=>{
-    if(!enabled)return {...state(),hits:[],nextOffset:null};
+    if(!enabled)return {...state(),hits:[],total:0,pageSize:40,offset:0,nextOffset:null};
     const q=typeof input?.q==='string'?input.q.trim():'';
-    const {kind='all',source='all',offset=0}=input||{};
-    if(!q||q.length>200||q.includes('\0')||!['all','messages','conversation','attachment'].includes(kind)||!['all','wechat','whatsapp','archive'].includes(source)||!Number.isInteger(offset)||offset<0||offset>100000)throw new Error('请检查关键词和筛选条件。');
+    const {kind='all',source='all',offset=0,chatId=null}=input||{};
+    const validChatId=chatId===null||(typeof chatId==='string'&&chatId.length>0&&chatId.length<=512&&!chatId.includes('\0'));
+    if(!q||q.length>200||q.includes('\0')||!['all','messages','conversation','attachment'].includes(kind)||!['all','wechat','whatsapp','archive'].includes(source)||!Number.isInteger(offset)||offset<0||offset>100000||!validChatId)throw new Error('请检查关键词和筛选条件。');
     if(querying>=2)throw new Error('查询正在执行，请稍候。');querying++;
     try{
       const generation=searchGeneration;
       const sources=(await candidates()).filter(s=>source==='all'||(s.kind==='archive'?source==='archive':s.provider===source));
       const scopeIds=sources.map(s=>s.scope), byScope=new Map(sources.map(s=>[s.scope,s]));
-      const page=await (await db).search({q,scopes:scopeIds,kind,offset});
+      const page=await (await db).search({q,scopes:scopeIds,kind,offset,...(chatId?{chatId}:{})});
       if(!enabled||generation!==searchGeneration)throw new Error('索引设置已变化，请重新搜索。');
       const hits=page.hits.flatMap(r=>{const s=byScope.get(r.scope);return s?.current()?[{...r,provider:s.provider,sourceKind:s.kind,sourceLabel:s.label,planId:s.planId,connection:s.connection}]:[];});
-      return {...state(),...page,hits};
+      return {...state(),...page,offset,hits};
     }finally{querying--;}
   });
   async function readerSearch({provider,kind,connection},{q,chatId,range,pageSize,signal}){
@@ -141,7 +155,7 @@ function registerSearchIndex({ipcMain,window,home,discover,busy=()=>false,notify
       };
       do{
         current();
-        const page=await store.search({q,scopes:[source.scope],kind:'messages',limit:pageSize,chatId,range,before,reader:true});
+        const page=await store.search({q,scopes:[source.scope],kind:'messages',limit:pageSize,chatId,range,before,reader:true,signal});
         current();
         const chats=chatId?plan.chats.filter(c=>c.id===chatId):plan.chats;
         const changed=invalidations.get(provider);
@@ -166,10 +180,11 @@ function registerSearchIndex({ipcMain,window,home,discover,busy=()=>false,notify
     async clearWeb(){
       await ready;
       const store=await db.catch(()=>null);if(!store)return;
-      searchGeneration++;
+      searchGeneration++;webGeneration++;webCleared=true;
+      await working;
       for(const key of plans.keys())if(key.startsWith('web:'))plans.delete(key);
       await store.clearNamespace('web');notify();
     },invalidate(provider,id){if(!id)return;let map=invalidations.get(provider);if(!map)invalidations.set(provider,map=new Map());map.set(id,Date.now());if(map.size>5000)map.delete(map.keys().next().value);},
-    async stop(){closed=true;clearInterval(interval);await ready;await working;await db.then(db=>db.close()).catch(()=>{});}};
+    async stop(){closed=true;clearTimeout(startTimer);startTimer=null;clearInterval(interval);await ready;await working;await db.then(db=>db.close()).catch(()=>{});}};
 }
 module.exports={registerSearchIndex};

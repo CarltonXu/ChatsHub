@@ -22,9 +22,10 @@ async function main() {
       },messageWindow:async(chatId,timestamp,id)=>({ok:true,chatId,timestamp,targetId:id}) };
     const attach = (openSource, account = credentials) => {
       const calls = new Map(), updates = [], registry = createSourceRegistry();
-      const app = registerWechat({ipcMain:{handle:(key,fn)=>calls.set(key,fn)},dialog:{showMessageBox:async()=>({response:1})},window:()=>null,registry,credentials:account,
+      const frame = {}, webContents = { mainFrame: frame }, event = { sender: webContents, senderFrame: frame };
+      const app = registerWechat({ipcMain:{handle:(key,fn)=>calls.set(key,fn)},dialog:{showMessageBox:async()=>({response:1})},window:()=>({webContents}),registry,credentials:account,
         resources:directory,openSource,onStatus:(status)=>updates.push(status)});
-      return {app,updates,registry, invoke:(name,...args)=>calls.get(`bridge:wx-${name}`)(null,...args)};
+      return {app,updates,registry, invoke:(name,...args)=>calls.get(`bridge:wx-${name}`)(event,...args)};
     };
     const skipped=attach(()=>assert.fail('unsaved account must not be opened'));
     await skipped.app.restore();

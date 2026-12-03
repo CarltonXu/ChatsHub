@@ -47,11 +47,15 @@ function createWechatStickerService(cacheRoot) {
       const request = https.get(url, { signal, headers: { 'User-Agent':'Mozilla/5.0 MicroMessenger ChatsHub', Referer:'https://weixin.qq.com/' } }, (response) => {
         if ([301,302,303,307,308].includes(response.statusCode) && response.headers.location) {
           response.resume();
-          return download(new URL(response.headers.location,url).toString(),redirects + 1, signal).then(resolve,reject);
+          let nextUrl;
+          try { nextUrl = new URL(response.headers.location, url).toString(); }
+          catch { return reject(new Error('sticker_url')); }
+          return download(nextUrl, redirects + 1, signal).then(resolve, reject);
         }
         if (response.statusCode !== 200) { response.resume(); return reject(new Error('sticker_http')); }
         const chunks = [];
         let size = 0;
+        response.on('error', reject);
         response.on('data',(chunk) => { size += chunk.length; if (size > 8 * 1024 * 1024) request.destroy(new Error('sticker_size')); else chunks.push(chunk); });
         response.on('end',() => {
           const buffer = Buffer.concat(chunks), ext = imageExtension(buffer);

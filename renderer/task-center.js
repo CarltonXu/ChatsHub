@@ -24,15 +24,20 @@ function archiveProgress(done,total){
   return {done,total,percent:Math.floor(done/total*100)};
 }
 
-function selectTaskPage(rows,type,filter,query,page) {
+function filterAndSortTasks(rows, type, filter, query) {
   const counts = {all:rows.length,active:0,done:0,problem:0,other:0};
   for (const row of rows) counts[taskGroup(type,row)]++;
   const needle=query.trim().toLocaleLowerCase();
   const filtered=rows.filter(row=>(filter==='all'||taskGroup(type,row)===filter)&&taskTitle(row).toLocaleLowerCase().includes(needle))
     .sort((a,b)=>Number(taskIsActive(type,b))-Number(taskIsActive(type,a))||taskTime(b)-taskTime(a));
+  return {counts,total:filtered.length,filtered};
+}
+
+function selectTaskPage(rows,type,filter,query,page) {
+  const {counts,total,filtered}=filterAndSortTasks(rows,type,filter,query);
   const pages=Math.max(1,Math.ceil(filtered.length/taskPageSize));
   const index=Math.max(0,Math.min(page,pages-1));
-  return {counts,total:filtered.length,pages,index,rows:filtered.slice(index*taskPageSize,(index+1)*taskPageSize)};
+  return {counts,total,pages,index,rows:filtered.slice(index*taskPageSize,(index+1)*taskPageSize)};
 }
 
 function bindTaskCount(bridge,badge){
@@ -121,39 +126,121 @@ function bindTaskCenter() {
     })();
     return request;
   }
+  const headingIcons = {
+    stats: 'M4 19h16M7 15v-4m5 4V7m5 8v-6',
+    info: 'M6 3h9l4 4v14H6zM15 3v4h4M9 12h6M9 16h4',
+    schedule: 'M8 3v3m8-3v3M4 9h16M5 6h14a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1z',
+    chats: 'M4 7h16M4 12h16M4 17h10',
+    preview: 'M12 3l1.6 3.9L17.5 8.5l-3.9 1.6L12 14l-1.6-3.9L6.5 8.5l3.9-1.6zM5 18h14',
+  };
+  function headingIcon(key) {
+    const d = headingIcons[key];
+    if (!d || typeof document.createElementNS !== 'function') return null;
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('class', 'task-heading-icon');
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', d);
+    svg.appendChild(path);
+    return svg;
+  }
+  function taskCard(heading, cls = '', iconKey = '') {
+    const card = node('section', null, cls ? `task-card ${cls}` : 'task-card');
+    if (heading) {
+      const svg = headingIcon(iconKey);
+      const h4 = node('h4', svg ? null : heading);
+      if (svg) h4.append(svg, node('span', heading));
+      card.append(h4);
+    }
+    return card;
+  }
+  function emptyDetailCard() {
+    const card = node('div', null, 'task-empty-card');
+    if (typeof document.createElementNS === 'function') {
+      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      svg.setAttribute('viewBox', '0 0 24 24');
+      svg.setAttribute('aria-hidden', 'true');
+      const r = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+      r.setAttribute('x', '5'); r.setAttribute('y', '4'); r.setAttribute('width', '14'); r.setAttribute('height', '16'); r.setAttribute('rx', '2');
+      const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      p.setAttribute('d', 'M9 9h6M9 13h6M9 17h4');
+      svg.append(r, p);
+      card.append(svg);
+    }
+    const labelMap = {
+      export: ['选择一条导出任务查看详情', '在会话顶栏点击「导出」后，任务进度与输出位置会显示在这里。'],
+      backup: ['选择一条归档任务查看详情', '可在「设置 → 自动归档」创建定时计划并查看离线档案进度。'],
+      summary: ['选择一条摘要任务查看详情', '在会话阅读页生成「AI 摘要」后，结论与待办会归档在这里。'],
+    };
+    const [headline, desc] = labelMap[type] || labelMap.export;
+    card.append(node('strong', headline), node('p', desc, 'hint'));
+    if (type === 'backup' && typeof switchPage === 'function') {
+      card.append(button('前往设置自动归档', () => {
+        switchPage('settings');
+        document.querySelector?.('[data-setting="backup"]')?.click?.();
+      }, 'quiet'));
+    }
+    return card;
+  }
+  function metricGrid(entries) {
+    const grid = node('div', null, 'archive-metrics');
+    for (const [title, value, meta, clock] of entries) {
+      const metric = node('div', null, 'archive-metric'), number = node('strong', value ?? '—');
+      if (clock != null) number.dataset.exportClock = String(clock);
+      metric.append(node('span', title, 'hint'), number);
+      if (meta) metric.append(node('small', meta, 'hint'));
+      grid.append(metric);
+    }
+    return grid;
+  }
   function renderDetail(row) {
     const key=row?`${type}:${row.id}`:'';
     const priorKey=detailKey, y=priorKey===key?detail.scrollTop:0;
     const focusedAction=priorKey===key&&actions.contains(document.activeElement)?document.activeElement.textContent:null;
     const scopeWasOpen=priorKey===key?detail.querySelector('.backup-task-scope')?.open:undefined;
     detailKey=key;detail.replaceChildren();actions.replaceChildren();actions.hidden=true;
-    if(!row){ detail.append(node('p','选择一条任务查看详情','empty-note hint'));return; }
-    const head=node('header',null,'task-detail-header');head.append(node('h3',taskTitle(row)),chip(type,row));detail.append(head);
+    if(!row){ detail.append(emptyDetailCard());return; }
+    const hero=taskCard(null,'task-hero-card');
+    const head=node('header',null,'task-detail-header');head.append(node('h3',taskTitle(row)),chip(type,row));hero.append(head);
     const plainFormat=row.format?.toUpperCase()||'档案';
     const format=type==='backup'?'本地自动归档':type==='export'?`${plainFormat}${row.zip?' + ZIP':''}`:row.model||'会话摘要';
-    detail.append(node('p',`${source(row)} · ${format}`,'task-detail-meta hint'));
+    hero.append(node('p',`${source(row)} · ${format}`,'task-detail-meta hint'));
     if(type!=='backup'&&taskIsActive(type,row)&&row.status!=='waiting'){
-      const block=node('section',null,'task-detail-progress');block.append(node('strong',`当前阶段：${stage(type,row)}`));
-      if(type==='export'){
-        const percent=pct(row), meter=node('progress');meter.max=100;meter.setAttribute('aria-label','当前阶段进度');
-        if(percent!=null&&!row.indeterminate)meter.value=percent;
-        if(row.status!=='choosing')block.append(meter);
-        const progress=[percent!=null&&!row.indeterminate?`${percent}%（本阶段）`:'',row.total?`已处理 ${count(row.done||0)} / ${count(row.total)}${row.phase==='media'?' 个附件':''}`:''].filter(Boolean).join(' · ');
+      const block=node('section',null,'task-detail-progress');
+      const percent=type==='export'&&!row.indeterminate?pct(row):null;
+      const pHead=node('div',null,'task-progress-head');
+      pHead.append(node('strong',`当前阶段：${stage(type,row)}`));
+      if(percent!=null)pHead.append(node('span',`${percent}%`,'task-progress-percent'));
+      block.append(pHead);
+      if(type==='export'&&row.status!=='choosing'){
+        block.append(archiveMeter('当前阶段进度',percent!=null?{done:percent,total:100,percent}:null));
+        const progress=[row.total?`已处理 ${count(row.done||0)} / ${count(row.total)}${row.phase==='media'?' 个附件':''}`:''].filter(Boolean).join(' · ');
         if(progress)block.append(node('p',progress,'hint'));
       }
-      detail.append(block);
+      hero.append(block);
     }
-    if(row.error||(type!=='backup'&&row.warning))detail.append(node('p',row.error||row.warning,row.error?'task-detail-error err-text':'hint'));
+    if(row.error||(type!=='backup'&&row.warning))hero.append(node('p',row.error||row.warning,row.error?'task-detail-error err-text':'hint'));
     if(type==='export'){
-      if(row.detail&&row.detail!==row.error)detail.append(node('p',row.detail,'hint task-detail-note'));
+      if(row.detail&&row.detail!==row.error)hero.append(node('p',row.detail,'hint task-detail-note'));
+      detail.append(hero);
       const m=exportMetricRows(row), live=taskIsActive(type,row);
-      detail.append(fieldList([
+      const kpis=[];
+      if(row.count||row.status==='done')kpis.push(['消息数量',`${count(row.count||0)} 条`]);
+      if(row.status==='done')kpis.push(['附件情况',`${count(row.included||0)} 已包含`,`${count(row.missing||0)} 未包含`]);
+      for(const [i,entry] of m.entries()){
+        const [label,val,clock]=entry;
+        if(i===0&&val!=='—')kpis.push([label,val,null,clock]);
+        else if(i===2&&val!=='—')kpis.push([label,val,null,clock]);
+        else if((i===1||i===3)&&live&&val!=='暂不可估算')kpis.push([label,val,null,clock]);
+      }
+      if(kpis.length){const metricCard=taskCard('运行统计','','stats');metricCard.append(metricGrid(kpis));detail.append(metricCard);}
+      const infoCard=taskCard('导出信息','','info');
+      infoCard.append(fieldList([
         ['导出范围',range(row.range)],['开始时间',row.startedAt?fmtTime(row.startedAt):null],
-        ...(row.count||row.status==='done'?[['消息数量',`${count(row.count||0)} 条`]]:[]),
-        ...(row.status==='done'?[['附件',`${count(row.included||0)} 已包含 · ${count(row.missing||0)} 未包含`]]:[]),
-        ...m.filter(([label,value],i)=>i===0?value!=='—':i===2?value!=='—':live&&value!=='暂不可估算'),
         ['保存位置',row.destination],
       ]));
+      detail.append(infoCard);
       if(live)actions.append(action(type,row,row.status==='canceling'?'正在取消':'取消任务',()=>window.bridge.cancelExport(row.id),{refresh:true,disabled:row.status==='canceling'}));
       else {
         if(row.status==='done'&&row.destination)actions.append(action(type,row,'打开文件',()=>window.bridge.openExportTask(row.id),{primary:true}),action(type,row,'在 Finder 中显示',()=>window.bridge.showExportTask(row.id)));
@@ -182,43 +269,44 @@ function bindTaskCenter() {
           if(scan||row.phase==='reading'&&current.total!==0)secondary.append(archiveMeter('当前会话消息扫描',scan));
           progress.append(secondary);
         }
-        detail.append(progress);
+        hero.append(progress);
       }
-      if(row.detail)detail.append(node('p',row.detail,'hint task-detail-note'));
-      if(row.recoveryNote&&row.recoveryNote!==row.detail)detail.append(node('p',row.recoveryNote,'hint task-detail-note'));
-      if(row.warning||row.publishError)detail.append(node('p',row.publishError||row.warning,'task-detail-error err-text'));
+      if(row.detail)hero.append(node('p',row.detail,'hint task-detail-note'));
+      if(row.recoveryNote&&row.recoveryNote!==row.detail)hero.append(node('p',row.recoveryNote,'hint task-detail-note'));
+      if(row.warning||row.publishError)hero.append(node('p',row.publishError||row.warning,'task-detail-error err-text'));
+      detail.append(hero);
       if(row.startedAt){
         const started=Date.parse(row.startedAt), ended=row.finishedAt?Date.parse(row.finishedAt):Date.now();
-        const metrics=node('div',null,'archive-metrics');
-        for(const [title,value,meta,clock] of [
+        const metricCard=taskCard('归档统计','','stats');
+        metricCard.append(metricGrid([
           ['已用时间',formatArchiveDuration(ended-started),null,row.status==='running'?started:null],
           ['已扫描消息',`${count(total('read'))} 条`,`新增 ${count(total('added'))} · 更新 ${count(total('updated'))}`],
           ['已保存附件',`${count(total('attachments'))} 项`,`待处理 ${count(total('attachmentQueued'))} · 已核对 ${count(total('attachmentChecked'))} · 未保存 ${count(total('attachmentFailed'))}`],
           ['附件写入量',formatArchiveBytes(total('bytes'))],
-        ]){
-          const metric=node('div',null,'archive-metric'), number=node('strong',value);
-          if(clock!=null)number.dataset.exportClock=String(clock);
-          metric.append(node('span',title,'hint'),number);
-          if(meta)metric.append(node('small',meta,'hint'));
-          metrics.append(metric);
+        ]));
+        detail.append(metricCard);
+      }
+      if(row.startedAt||row.range){
+        const infoCard=taskCard('计划与时间','','schedule');
+        if(row.startedAt){
+          infoCard.append(fieldList([
+            ['开始时间',fmtTime(row.startedAt)],
+            ...(row.publishedAt?[['最近可浏览版本',fmtTime(row.publishedAt)]]:[]),
+          ]));
         }
-        detail.append(metrics);
-        detail.append(fieldList([
-          ['开始时间',fmtTime(row.startedAt)],
-          ...(row.publishedAt?[['最近可浏览版本',fmtTime(row.publishedAt)]]:[]),
-        ]));
+        if(row.range){
+          const typeNames={text:'文字',image:'图片',video:'视频',audio:'语音',document:'文档',other:'其他（含表情）'};
+          const scope=node('details',null,'backup-task-scope');scope.open=scopeWasOpen??row.status!=='running';scope.append(node('summary',`归档范围 · ${row.range.chats.length} 个会话`),fieldList([
+            ['计划起点',row.range.from?fmtTime(row.range.from*1000):'全部本机可读历史'],
+            ['本轮截止',row.range.until?fmtTime((row.range.until-1)*1000):'—'],
+            ['消息类型',row.range.types.map(type=>typeNames[type]||type).join('、')],
+            ['附件原件',row.range.media?'保存可读取的原件':'关闭'],
+          ]));
+          const names=node('ul');for(const chat of row.range.chats)names.append(node('li',chat.name));scope.append(names);infoCard.append(scope);
+        }
+        detail.append(infoCard);
       }
-      if(row.range){
-        const typeNames={text:'文字',image:'图片',video:'视频',audio:'语音',document:'文档',other:'其他（含表情）'};
-        const scope=node('details',null,'backup-task-scope');scope.open=scopeWasOpen??row.status!=='running';scope.append(node('summary',`归档范围 · ${row.range.chats.length} 个会话`),fieldList([
-          ['计划起点',row.range.from?fmtTime(row.range.from*1000):'全部本机可读历史'],
-          ['本轮截止',row.range.until?fmtTime((row.range.until-1)*1000):'—'],
-          ['消息类型',row.range.types.map(type=>typeNames[type]||type).join('、')],
-          ['附件原件',row.range.media?'保存可读取的原件':'关闭'],
-        ]));
-        const names=node('ul');for(const chat of row.range.chats)names.append(node('li',chat.name));scope.append(names);detail.append(scope);
-      }
-      const group=node('section',null,'backup-children');group.append(node('h4','会话运行明细'));
+      const group=taskCard('会话运行明细','backup-children','chats');
       for(const c of children){
         const item=node('section',null,'backup-child');
         const label=({done:'已核对',partial:'覆盖待确认',failed:'失败',waiting:'等待来源',running:'处理中'})[c.status]||c.status;
@@ -240,10 +328,13 @@ function bindTaskCenter() {
         if(row.canOpen||row.published)actions.append(action(type,row,'打开离线档案',()=>window.bridge.backupOpen({id:row.planId}),{primary:true}));
         actions.append(action(type,row,'在 Finder 中打开',()=>window.bridge.backupOpen({id:row.planId,folder:true})));}
     } else {
+      detail.append(hero);
       const duration=taskIsActive(type,row)||!row.createdAt||!row.updatedAt?null:formatArchiveDuration(taskTime(row)-new Date(row.createdAt).getTime());
-      detail.append(fieldList([['摘要范围',range(row.range)],['使用模型',row.model],['更新时间',row.updatedAt?fmtTime(row.updatedAt):null],...(duration?[['任务耗时',duration]]:[])]));
+      const infoCard=taskCard('摘要信息','','info');
+      infoCard.append(fieldList([['摘要范围',range(row.range)],['使用模型',row.model],['更新时间',row.updatedAt?fmtTime(row.updatedAt):null],...(duration?[['任务耗时',duration]]:[])]));
+      detail.append(infoCard);
       if(row.status==='done'){
-        const data=getPreview(row), block=node('section',null,'task-summary-preview');block.append(node('h4','摘要预览'));
+        const data=getPreview(row), block=taskCard('摘要预览','task-summary-preview','preview');
         if(!data.result){block.append(node('p',data.error||'正在读取摘要…','hint'));if(data.error)block.append(button('重试预览',()=>{dropPreview();render();}));}
         else for(const [label,items] of [['结论',data.result.conclusions],['待办',data.result.todos]]){
           block.append(node('strong',label));if(!items?.length){block.append(node('p','无','hint'));continue;}
@@ -257,27 +348,29 @@ function bindTaskCenter() {
     if(focusedAction)[...actions.children].find(b=>b.textContent===focusedAction&&!b.disabled)?.focus({preventScroll:true});
   }
   function render() {
-    const view=views[type], result=selectTaskPage(view.rows,type,view.filter,view.query,view.page);
-    view.page=result.index;
-    const row=view.rows.find(r=>r.id===view.selected)||result.rows[0];
+    const view=views[type], result=filterAndSortTasks(view.rows,type,view.filter,view.query);
+    const rows=result.filtered;
+    const row=view.rows.find(r=>r.id===view.selected)||rows[0];
     if((row?.id??null)!==view.selected){view.selected=row?.id??null;if(type==='summary')dropPreview();}
     center.dataset.taskType=type;
     if(!row)center.classList.remove('is-showing-detail');
     for(const b of navigation)b.setAttribute('aria-pressed',String(b.dataset.taskType===type));
     for(const b of filters){b.setAttribute('aria-pressed',String(b.dataset.taskFilter===view.filter));b.querySelector('span').textContent=count(result.counts[b.dataset.taskFilter]);}
     const clear=$('btnClearExportTasks');clear.hidden=type!=='export';clear.disabled=!views.export.rows.some(r=>!taskIsActive('export',r))||pending.has('clear');
-    $('taskPrev').disabled=!result.index;$('taskNext').disabled=result.index+1>=result.pages;
-    $('taskPage').textContent=`${result.index+1} / ${result.pages} 页 · ${count(result.total)} 条`;
+    $('taskPage').textContent=`共 ${count(result.total)} 条`;
     $('taskListNotice').textContent=view.error?'读取失败，可刷新重试。':type==='summary'?'只显示当前连接账号的摘要任务。':'';
     const y=list.scrollTop, focus=list.contains(document.activeElement)?document.activeElement.dataset.taskId:null;
     const now=new Date();
-    const elements=result.rows.map(r=>{
+    const elements=rows.map(r=>{
       const b=button(null,()=>{
         if(view.selected!==r.id)dropPreview();view.selected=r.id;center.classList.add('is-showing-detail');render();
         if(narrow.matches)detail.focus({preventScroll:true});
       },'task-row');b.dataset.taskId=r.id;b.setAttribute('aria-pressed',String(r.id===view.selected));
       const top=node('span',null,'task-row-line'), sub=node('span',null,'task-row-line task-row-meta');
-      const title=node('strong',taskTitle(r));title.title=taskTitle(r);top.append(title,chip(type,r));
+      const titleWrap=node('span',null,'task-row-title-wrap'), dot=node('span',null,'task-provider-dot');
+      dot.dataset.provider=r.provider==='wechat'?'wechat':'whatsapp';dot.setAttribute('aria-hidden','true');
+      const title=node('strong',taskTitle(r));title.title=taskTitle(r);
+      titleWrap.append(dot,title);top.append(titleWrap,chip(type,r));
       let desc='';
       if(taskIsActive(type,r)){
         const phase=stage(type,r), percent=type==='export'&&!r.indeterminate?pct(r):null;
@@ -302,17 +395,27 @@ function bindTaskCenter() {
 
     if(type===kind)render();
   }
+  function setSearchExpanded(expanded){
+    const cl=$('taskPaneTopRow')?.classList;
+    if(!cl)return;
+    if(expanded)cl.add('is-search-expanded');else cl.remove('is-search-expanded');
+  }
   function resetList(clearSelection=false){list.scrollTop=0;center.classList.remove('is-showing-detail');if(clearSelection){views[type].selected=null;dropPreview();}}
-  function select(kind){if(type===kind)return;type=kind;dropPreview();$('taskSearch').value=views[type].query;resetList();render();void load(type);}
+  function select(kind){if(type===kind)return;type=kind;dropPreview();const q=views[type].query;$('taskSearch').value=q;setSearchExpanded(Boolean(q)||document.activeElement===$('taskSearch'));resetList();render();void load(type);}
   for(const b of navigation)b.onclick=()=>select(b.dataset.taskType);
   for(const b of filters)b.onclick=()=>{const view=views[type];view.filter=b.dataset.taskFilter;view.page=0;resetList(true);render();};
-  $('taskSearch').oninput=()=>{const view=views[type];view.query=$('taskSearch').value;view.page=0;resetList(true);render();};
-  $('taskPrev').onclick=()=>{views[type].page--;resetList(true);render();};
-  $('taskNext').onclick=()=>{views[type].page++;resetList(true);render();};
+  const searchInput=$('taskSearch'), searchBox=$('taskSearchBox');
+  if(searchBox)searchBox.onclick=()=>{setSearchExpanded(true);searchInput.focus();};
+  searchInput.onfocus=()=>setSearchExpanded(true);
+  searchInput.onblur=()=>{if(!searchInput.value)setSearchExpanded(false);};
+  searchInput.onkeydown=e=>{if(e.key==='Escape'&&!searchInput.value){searchInput.blur();setSearchExpanded(false);}};
+  searchInput.oninput=()=>{const view=views[type];view.query=searchInput.value;setSearchExpanded(Boolean(view.query)||document.activeElement===searchInput);view.page=0;resetList(true);render();};
+  if ($('taskPrev')) $('taskPrev').onclick=()=>{views[type].page--;resetList(true);render();};
+  if ($('taskNext')) $('taskNext').onclick=()=>{views[type].page++;resetList(true);render();};
   $('taskDetailBack').onclick=()=>{center.classList.remove('is-showing-detail');list.querySelector('[aria-pressed="true"]')?.focus();};
   $('btnRefreshExportTasks').onclick=()=>{dropPreview();void load('export');void load('summary');void load('backup');};
   $('btnClearExportTasks').onclick=async()=>{
-    if(!confirm('移除所有已结束的导出任务记录？不会删除导出文件。'))return;
+    if(!await confirmAction({title:'清理已结束任务',message:'移除所有已结束的导出任务记录？',detail:'不会删除已导出的文件。',confirmText:'清理记录',danger:true}))return;
     pending.add('clear');render();let failures=0;
     try{
       const reply=await window.bridge.exportTasks(true);

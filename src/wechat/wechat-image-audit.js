@@ -4,6 +4,7 @@ const { constants } = require('node:fs');
 const path = require('node:path');
 const { createHash, createDecipheriv } = require('node:crypto');
 const { decodeImage } = require('./wechat-image');
+const { readExact } = require('../shared/read-exact');
 const V4 = Buffer.from('070856320807', 'hex');
 const CAP = 8 * 1024 * 1024;
 const failure = (code) => Object.assign(new Error(code), { code });
@@ -84,12 +85,12 @@ async function samplesAt(root, dirs) {
       handle = await fs.open(canonical, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
       const st = await handle.stat();
       if (!st.isFile() || st.size < 31 || st.size > CAP || bytes + st.size > 16 * 1024 ** 2) continue;
-      const header = Buffer.alloc(15);
-      if ((await handle.read(header,0,15,0)).bytesRead !== 15 || !header.subarray(0,6).equals(V4)) continue;
+      const header = await readExact(handle, 15);
+      if (!header || !header.subarray(0, 6).equals(V4)) continue;
       const aes = header.readUInt32LE(6), xor = header.readUInt32LE(10);
       if (aes < 8 || 15 + aes + 16 - (aes % 16) + xor > st.size) continue;
-      const data = Buffer.alloc(st.size);
-      if ((await handle.read(data,0,data.length,0)).bytesRead !== st.size) continue;
+      const data = await readExact(handle, st.size);
+      if (!data) continue;
       bytes += data.length; samples.push(data);
     } catch { /* Try the next sample. */ }
     finally { await handle?.close().catch(()=>{}); }

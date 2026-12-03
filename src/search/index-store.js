@@ -2,6 +2,7 @@
 const fs=require('node:fs/promises');
 const {spawn}=require('node:child_process');
 const {sql,regular}=require('../backup/store');
+const {createSqliteSession}=require('../shared/sqlite-worker');
 const schema=`
 CREATE TABLE IF NOT EXISTS prefs(key TEXT PRIMARY KEY,value TEXT);
 CREATE TABLE IF NOT EXISTS chats(scope TEXT NOT NULL,id TEXT NOT NULL,name TEXT NOT NULL,isGroup INTEGER NOT NULL,stamp INTEGER NOT NULL,PRIMARY KEY(scope,id));
@@ -37,9 +38,12 @@ CREATE TRIGGER ix AFTER INSERT ON items BEGIN INSERT INTO words(rowid,body) VALU
 INSERT INTO items(body) VALUES('本机全文索引');
 SELECT count(*) AS matches FROM words WHERE words MATCH '全文索';`;
 const removeFTSTriggers=['ix_insert','ix_delete','ix_update'].map(name=>`DROP TRIGGER IF EXISTS ${name};`).join(' ');
-async function openSearchIndex(file,{execute=run}={}){
+async function openSearchIndex(file,{execute:customExecute}={}){
   if(!await regular(file,true))await (await fs.open(file,'wx',0o600)).close();
   await fs.chmod(file,0o600);
+  const rwSession=customExecute?null:createSqliteSession(file,{readonly:false});
+  const roSession=customExecute?null:createSqliteSession(file,{readonly:true});
+  const execute=customExecute||((target,statement,readonly=false,options)=>target===':memory:'?run(target,statement,readonly):(readonly?roSession:rwSession).execute(statement,options));
   const [probe]=await execute(':memory:',featureProbe).catch(()=>[]);
   const trigram=probe?.matches===1;
   await execute(file,`.output /dev/null\nPRAGMA journal_mode=WAL;\n.output stdout\n${schema}`);
@@ -55,12 +59,15 @@ async function openSearchIndex(file,{execute=run}={}){
       ${active?.value==='1'?'':"INSERT INTO words(words) VALUES('rebuild'); INSERT OR REPLACE INTO prefs VALUES('fts-active','1');"}
       COMMIT;`);
   }
-  let tail=Promise.resolve();
+  let tail=Promise.resolve(), compactBarrier=Promise.resolve();
   const write=command=>{const pending=tail.then(()=>execute(file,`BEGIN IMMEDIATE;\n${command}\nCOMMIT;`));tail=pending.catch(()=>{});return pending;};
-  const read=statement=>execute(file,statement,true);
+  const read=async(statement,options)=>{await compactBarrier;return execute(file,statement,true,options);};
   const checkpoint=(scope,chat,data)=>`INSERT OR REPLACE INTO checkpoints VALUES(${[scope,chat,JSON.stringify(data)].map(sql).join(',')});`;
+  const statSize=async target=>(await fs.stat(target).catch(()=>null))?.size||0;
   return {
     queryBackend:trigram?'fts5_trigram':'sqlite_scan',
+    async fileSize(){return (await statSize(file))+(await statSize(`${file}-wal`));},
+    async enabledState(){const [row]=await read("SELECT value FROM prefs WHERE key='enabled';");return row?row.value==='true':null;},
     async enabled(){return (await read("SELECT value FROM prefs WHERE key='enabled';"))[0]?.value==='true';},
     enable:value=>write(`INSERT OR REPLACE INTO prefs VALUES('enabled',${sql(value?'true':'false')});`),
     async catalog(scope,chats,{removeAbsent=false}={}){
@@ -100,9 +107,9 @@ async function openSearchIndex(file,{execute=run}={}){
       const filter=`scope GLOB ${sql(namespace+':*')}`;
       return write(['items','chats','checkpoints'].map(table=>`DELETE FROM ${table} WHERE ${filter};`).join('\n'));
     },
-    compact:()=>{const pending=tail.then(()=>execute(file,'VACUUM; PRAGMA wal_checkpoint(TRUNCATE);'));tail=pending.catch(()=>{});return pending;},
-    async search({q,scopes,kind='all',offset=0,limit=40,chatId,range={},before=null,reader=false}){
-      if(!scopes.length)return {hits:[],nextOffset:null};
+    compact:()=>{let releaseBarrier;const barrier=new Promise(r=>{releaseBarrier=r;});const prev=compactBarrier;compactBarrier=prev.then(()=>barrier);const pending=tail.then(async()=>{await prev;await roSession?.close({markClosed:false});return execute(file,'VACUUM; PRAGMA wal_checkpoint(TRUNCATE);');}).finally(()=>releaseBarrier());tail=pending.catch(()=>{});return pending;},
+    async search({q,scopes,kind='all',offset=0,limit=40,chatId,range={},before=null,reader=false,includeTotal=!reader,signal}){
+      if(!scopes.length)return {hits:[],...(includeTotal?{total:0,pageSize:Math.max(1,Math.min(100,Number.isInteger(limit)?limit:40))}:{}),nextOffset:null};
       const query=q.trim(), fts=trigram&&[...query].length>=3;
       const phrase=`"${query.replaceAll('"','""')}"`;
       const kinds=kind==='all'?'':kind==='messages'?"AND i.kind IN ('message','attachment')":`AND i.kind=${sql(kind)}`;
@@ -111,12 +118,14 @@ async function openSearchIndex(file,{execute=run}={}){
       const match=fts?`words MATCH ${sql(conditions)}`:(reader?['i.body','i.sender']:['i.body','i.sender','i.file']).map(field=>`instr(lower(${field}),lower(${sql(query)}))>0`).join(' OR ');
       const filters=[chatId?`i.chat=${sql(chatId)}`:null,range.from?`i.ts>=${sql(range.from)}`:null,range.until?`i.ts>0 AND i.ts<${sql(range.until)}`:null,before?`(i.ts,i.key)<(${sql(before.ts)},${sql(before.key)})`:null].filter(Boolean);
       const pageSize=Math.max(1,Math.min(100,Number.isInteger(limit)?limit:40));
-      const rows=await read(`SELECT i.key,i.scope,i.chat,i.id,i.kind,i.ts,${reader?'substr(i.body,1,4096)':'substr(i.body,1,440)'} body,i.sender,i.file,c.name,c.isGroup${reader?',i.details':''} FROM ${fts?'words JOIN items i ON i.key=words.rowid':'items i'} JOIN chats c ON c.scope=i.scope AND c.id=i.chat
-        WHERE i.scope IN (${scopes.map(sql).join(',')}) AND (${match}) ${kinds} ${filters.map(f=>`AND ${f}`).join(' ')} ORDER BY i.ts DESC,i.key DESC LIMIT ${pageSize+1} OFFSET ${sql(offset)};`);
+      const fromClause=`FROM ${fts?'words JOIN items i ON i.key=words.rowid':'items i'} JOIN chats c ON c.scope=i.scope AND c.id=i.chat
+        WHERE i.scope IN (${scopes.map(sql).join(',')}) AND (${match}) ${kinds} ${filters.map(f=>`AND ${f}`).join(' ')}`;
+      const rows=await read(`SELECT i.key,i.scope,i.chat,i.id,i.kind,i.ts,${reader?'substr(i.body,1,4096)':'substr(i.body,1,440)'} body,i.sender,i.file,c.name,c.isGroup${reader?',i.details':''} ${fromClause} ORDER BY i.ts DESC,i.key DESC LIMIT ${pageSize+1} OFFSET ${sql(offset)};`,{signal});
+      const total=includeTotal?Number((await read(`SELECT count(*) AS total ${fromClause};`,{signal}))[0]?.total||0):null;
       const hits=rows.slice(0,pageSize),more=rows.length>pageSize,last=hits.at(-1);
-      return {hits,queryBackend,nextOffset:more?offset+pageSize:null,...(reader?{nextKey:more?{ts:last.ts,key:last.key}:null}:{})};
+      return {hits,queryBackend,...(includeTotal?{total,pageSize}:{}),nextOffset:more?offset+pageSize:null,...(reader?{nextKey:more?{ts:last.ts,key:last.key}:null}:{})};
     },
-    close:()=>tail,
+    close:async()=>{await tail;await Promise.all([rwSession?.close(),roSession?.close()]);},
   };
 }
 module.exports={openSearchIndex,run};

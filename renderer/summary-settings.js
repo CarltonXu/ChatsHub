@@ -1,6 +1,14 @@
 'use strict';
 
-let modelEditorRecord = null, modelSettingsBusy = false;
+let modelEditorRecord = null, modelSettingsBusy = false, latestModelResult = null;
+
+function highlightEditingModelRow() {
+  const list = $('summaryModelList');
+  if (!list?.children) return;
+  for (const item of list.children) {
+    item.classList?.toggle?.('is-editing', !!modelEditorRecord?.id && item.dataset?.modelId === modelEditorRecord.id);
+  }
+}
 
 function syncModelEditor() {
   const type = $('modelType').value;
@@ -38,31 +46,64 @@ function editSummaryModel(record = null) {
   $('modelCatalog').replaceChildren();
   $('modelEditorNote').textContent = '';
   syncModelEditor();
+  highlightEditingModelRow();
   form.hidden = false;
+  form.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
   $('modelName').focus();
 }
 
 function renderModelSettings(result) {
+  latestModelResult = result;
   const list = $('summaryModelList'), note = $('modelListNote');
   list.replaceChildren();
   if (!result.ok) { note.textContent = result.error || '无法读取模型配置。'; return; }
-  note.textContent = result.models.length ? '' : '尚未配置模型。新增连接并通过测试后，即可用于会话摘要。';
+  note.textContent = result.models.length ? '' : '尚未配置模型。点击上方「新增连接」并通过测试后，即可用于会话摘要。';
+  const badge = (text, tone) => {
+    const el = document.createElement('span');
+    el.className = 'model-badge';
+    if (tone) el.dataset.tone = tone;
+    el.textContent = text;
+    return el;
+  };
   for (const record of result.models) {
-    const item = document.createElement('li'), info = document.createElement('div'), actions = document.createElement('div');
-    const name = document.createElement('strong'), meta = document.createElement('p');
+    const item = document.createElement('li');
+    item.dataset.modelId = record.id;
+    item.classList?.toggle?.('is-editing', !!modelEditorRecord?.id && modelEditorRecord.id === record.id);
+    const info = document.createElement('div'), heading = document.createElement('div'), meta = document.createElement('p'), actions = document.createElement('div');
+    info.className = 'model-record-info';
+    heading.className = 'model-record-head';
+    const name = document.createElement('strong');
     name.textContent = record.name;
-    meta.className = 'hint';
-    meta.textContent = [record.model, record.remote ? record.protocol : null, record.remote ? new URL(record.base).host : '本机', record.tested ? '测试通过' : '未测试', record.id === result.defaultId ? '默认模型' : null].filter(Boolean).join(' · ');
-    info.append(name, meta);
+    heading.append(name);
+    if (record.id === result.defaultId) heading.append(badge('默认模型', 'accent'));
+    heading.append(badge(record.tested ? '已验证' : '未测试', record.tested ? 'ok' : 'warn'));
+    heading.append(badge(record.remote ? '外部 API' : '本机'));
+
+    meta.className = 'hint model-record-meta';
+    const modelCode = document.createElement('code');
+    modelCode.textContent = record.model;
+    meta.append(modelCode);
+    const detail = [record.remote ? record.protocol : null, record.remote ? new URL(record.base).host : 'Ollama 127.0.0.1'].filter(Boolean).join(' · ');
+    if (detail) {
+      const detailSpan = document.createElement('span');
+      detailSpan.textContent = detail;
+      meta.append(detailSpan);
+    }
+    info.append(heading, meta);
     actions.className = 'model-record-actions';
-    const button = (label, handler) => {
-      const el = document.createElement('button'); el.type = 'button'; el.className = 'quiet'; el.textContent = label; el.onclick = handler; actions.append(el);
+    const button = (label, handler, cls = '') => {
+      const el = document.createElement('button');
+      el.type = 'button';
+      el.className = cls;
+      el.textContent = label;
+      el.onclick = handler;
+      actions.append(el);
     };
     if (record.tested && record.id !== result.defaultId) button('设为默认', () => void doModelSetting(() => window.bridge.defaultSummaryModel(record.id), '已更新默认模型。', note));
     button('编辑', () => editSummaryModel(record));
-    button('删除', () => {
-      if (!modelSettingsBusy && confirm(`删除「${record.name}」的连接和已保存的 Key？`)) void doModelSetting(() => window.bridge.deleteSummaryModel(record.id), '连接已删除。', note);
-    });
+    button('删除', async () => {
+      if (!modelSettingsBusy && await confirmAction({ title: '删除模型连接', message: `删除「${record.name}」的连接和已保存的 Key？`, confirmText: '删除', danger: true })) void doModelSetting(() => window.bridge.deleteSummaryModel(record.id), '连接已删除。', note);
+    }, 'danger');
     item.append(info, actions); list.append(item);
   }
   void refreshStorageAiSettings();
@@ -125,7 +166,7 @@ function bindModelSettings() {
   document.querySelector('[data-setting="models"]').addEventListener('click', () => void refreshModelSettings());
   $('storageAiForm').onsubmit=(e)=>{e.preventDefault();void refreshStorageAiSettings({rules:$('storageAiRules').value,advice:$('storageAiAdvice').value,images:$('storageAiImages').value,ocr:$('storageAiOcr').value});};
   $('btnNewSummaryModel').onclick = () => editSummaryModel();
-  $('btnCloseModelEditor').onclick = () => { form.hidden = true; form.reset(); modelEditorRecord = null; };
+  $('btnCloseModelEditor').onclick = () => { form.hidden = true; form.reset(); modelEditorRecord = null; highlightEditingModelRow(); };
   $('modelBase').oninput = syncModelEditor;
   $('modelType').onchange = () => {
     $('modelProtocol').value = $('modelType').value === 'openai' ? 'openai/responses' : 'openai/chat_completions';

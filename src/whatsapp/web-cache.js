@@ -11,11 +11,12 @@ const packed = (value) => literal(JSON.stringify(value));
 const groupKind = (id) => id.endsWith('@g.us') ? 1 : 0;
 const sqlite = '/usr/bin/sqlite3';
 
-function execute(filename, sql) {
+function execute(filename, sql, { write = false } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(sqlite, ['-batch', '-bail', '-json', '-init', '/dev/null', filename], { stdio: ['pipe', 'pipe', 'ignore'] });
     let output = '', bytes = 0;
     const timer = setTimeout(() => { child.kill(); reject(new Error('cache_timeout')); }, 15000);
+    timer.unref?.();
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', (chunk) => {
       bytes += Buffer.byteLength(chunk);
@@ -29,7 +30,8 @@ function execute(filename, sql) {
       if (code !== 0) return reject(new Error('cache_query_failed'));
       try { resolve(output.trim() ? JSON.parse(output) : []); } catch { reject(new Error('cache_response_invalid')); }
     });
-    child.stdin.end(`.timeout 4000\n.output /dev/null\nPRAGMA secure_delete=ON;\n.output stdout\n${sql}\n`);
+    const secure = write ? 'PRAGMA secure_delete=ON;\n' : '';
+    child.stdin.end(`.timeout 4000\n.output /dev/null\n${secure}.output stdout\n${sql}\n`);
   });
 }
 
@@ -49,30 +51,30 @@ async function openWebCache(root, account) {
   await (await fs.open(filename, 'a', 0o600)).close();
   await fs.chmod(filename, 0o600);
   let tail = Promise.resolve();
-  const run = (sql) => {
-    const work = tail.then(() => execute(filename, sql));
+  const run = (sql, options) => {
+    const work = tail.then(() => execute(filename, sql, options));
     tail = work.catch(() => {});
     return work;
   };
-  await run(`CREATE TABLE IF NOT EXISTS chats (id TEXT PRIMARY KEY, ts INTEGER, data TEXT);
+  await run(`.output /dev/null\nPRAGMA journal_mode=WAL;\n.output stdout\nCREATE TABLE IF NOT EXISTS chats (id TEXT PRIMARY KEY, ts INTEGER, data TEXT);
     CREATE TABLE IF NOT EXISTS messages (chat TEXT, id TEXT, ts INTEGER, kind INTEGER, body TEXT, sender TEXT, type TEXT, data TEXT, PRIMARY KEY(chat,id));
     CREATE INDEX IF NOT EXISTS messages_time ON messages(ts DESC);
     CREATE INDEX IF NOT EXISTS messages_thread ON messages(chat,ts DESC);
-    CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);`);
+    CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);`, { write: true });
   const putMessages = (chatId, messages) => messages.filter((m) => typeof m.id === 'string' && m.id).map((m) => `INSERT OR REPLACE INTO messages VALUES (${literal(chatId)},${literal(m.id)},${stamp(m.timestamp)},${groupKind(chatId)},${literal(m.body || '')},${literal(m.fromMe ? '我' : m.senderName || m.author || m.from || '')},${literal(m.type || 'chat')},${packed(messageRecord(m))});`).join('\n');
   const putChat = (chat) => `INSERT OR REPLACE INTO chats VALUES (${literal(chat.id)},${stamp(chat.lastMessageTime)},${packed(chatRecord(chat))});`;
   const transaction = (statements) => `BEGIN IMMEDIATE;\n${statements}\nCOMMIT;`;
   return {
     idle: () => tail,
-    replaceChats: (chats) => run(transaction(`DELETE FROM chats;\n${chats.filter((c) => c.id).map(putChat).join('\n')}\nINSERT OR REPLACE INTO meta VALUES ('indexAt',${literal(new Date().toISOString())});`)),
+    replaceChats: (chats) => run(transaction(`DELETE FROM chats;\n${chats.filter((c) => c.id).map(putChat).join('\n')}\nINSERT OR REPLACE INTO meta VALUES ('indexAt',${literal(new Date().toISOString())});`), { write: true }),
     listChats: async () => (await run('SELECT data FROM chats ORDER BY ts DESC,id;')).map((r) => JSON.parse(r.data)),
     hasIndex: async () => !!(await run("SELECT value FROM meta WHERE key='indexAt';"))[0],
-    writeMessages: (chatId, messages) => run(transaction(putMessages(chatId, messages))),
+    writeMessages: (chatId, messages) => run(transaction(putMessages(chatId, messages)), { write: true }),
     async record(chat, message, removeId = null) {
       if (!chat.id || !message.id) return;
-      return run(transaction(`${putChat(chat)}\n${removeId ? `DELETE FROM messages WHERE chat=${literal(chat.id)} AND id=${literal(removeId)};` : ''}\n${putMessages(chat.id, [message])}`));
+      return run(transaction(`${putChat(chat)}\n${removeId ? `DELETE FROM messages WHERE chat=${literal(chat.id)} AND id=${literal(removeId)};` : ''}\n${putMessages(chat.id, [message])}`), { write: true });
     },
-    removeChat: (id) => run(transaction(`DELETE FROM chats WHERE id=${literal(id)}; DELETE FROM messages WHERE chat=${literal(id)};`)),
+    removeChat: (id) => run(transaction(`DELETE FROM chats WHERE id=${literal(id)}; DELETE FROM messages WHERE chat=${literal(id)};`), { write: true }),
     async activeThreads() {
       return (await run('SELECT m.chat FROM messages m JOIN chats c ON c.id=m.chat GROUP BY m.chat ORDER BY max(m.ts) DESC LIMIT 8;')).map((r) => r.chat);
     },
@@ -97,14 +99,18 @@ async function openWebCache(root, account) {
     },
     async search(f,page) {
       const field=f.reader?'m.sender':"json_extract(c.data,'$.name')";
-      const where=[`instr(lower(m.body),lower(${literal(f.q)}))>0 OR instr(lower(COALESCE(${field},'')),lower(${literal(f.q)}))>0`];
+      const where=[];
+      if (f.q) where.push(`instr(lower(m.body),lower(${literal(f.q)}))>0 OR instr(lower(COALESCE(${field},'')),lower(${literal(f.q)}))>0`);
       if(f.chatId)where.push(`m.chat=${literal(f.chatId)}`);
       if (f.sender) where.push(`instr(lower(m.sender),lower(${literal(f.sender)}))>0`);
       if (f.from) where.push(`m.ts>=${stamp(f.from)}`);
       if (f.until) where.push(`m.ts<${stamp(f.until)}`);
       if (f.kind !== 'all') where.push(`m.kind=${f.kind === 'group' ? 1 : 0}`);
-      if (f.type === 'media') where.push("m.type NOT IN ('chat','image','revoked') AND json_extract(m.data,'$.hasMedia')=1");
+      if (f.type === 'image_video') where.push("m.type IN ('image','video')");
+      else if (f.type === 'link') where.push("instr(lower(m.body),'http://')>0 OR instr(lower(m.body),'https://')>0");
+      else if (f.type === 'media') where.push("m.type NOT IN ('chat','image','revoked') AND json_extract(m.data,'$.hasMedia')=1");
       else if (f.type !== 'all') where.push(`m.type=${literal(f.type)}`);
+      if (!where.length) where.push('1=1');
       const limit=Number.isInteger(page?.limit)?Math.min(100,Math.max(1,page.limit)):100;
       const offset=Number.isSafeInteger(page?.offset)&&page.offset>=0?page.offset:0;
       const rows = await run(`SELECT c.data chat,m.data message FROM messages m JOIN chats c ON c.id=m.chat WHERE ${where.map((s) => `(${s})`).join(' AND ')} ORDER BY m.ts DESC,m.id DESC LIMIT ${limit+1} OFFSET ${offset};`);

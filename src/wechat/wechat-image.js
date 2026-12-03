@@ -5,6 +5,7 @@ const path = require('node:path');
 const { binary, messageContent } = require('./wechat-message');
 const { spawn } = require('node:child_process');
 const { createDecipheriv, createHash } = require('node:crypto');
+const { readExact } = require('../shared/read-exact');
 const MAX = 8 * 1024 * 1024;
 const DAT_V4 = '070856320807';
 const error = (code) => Object.assign(new Error(code), { code });
@@ -141,9 +142,7 @@ async function readSafe(root, candidate) {
   try {
     const stat = await handle.stat();
     if (!stat.isFile() || stat.size > MAX) throw error('image_too_large');
-    const bytes = Buffer.alloc(stat.size);
-    const { bytesRead } = await handle.read(bytes,0,bytes.length,0);
-    return bytes.subarray(0,bytesRead);
+    return await readExact(handle, stat.size, { allowShort: true });
   } finally { await handle.close(); }
 }
 const HIGH_VARIANTS = ['_hd.dat','.hd.dat','_h_M.dat','_h.dat','.h.dat'];

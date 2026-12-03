@@ -82,7 +82,7 @@ function registerBackup({ipcMain,window,dialog,shell,home,sourceFor,foregroundBu
         if(!plans.has(plan.id)||!plan.enabled||plan.nextAt>now())continue;
         await run(plan);break;
       }
-    }catch{/* UI retries explicitly, and next tick rechecks eligibility. */}
+    }catch(e){console.warn?.(`[backup] tick failed: ${e?.message||e}`);/* UI retries explicitly, and next tick rechecks eligibility. */}
     finally{ticking=false;}
   }
   const interval=setInterval(()=>void tick(),15000);interval.unref?.();

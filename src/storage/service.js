@@ -10,6 +10,7 @@ const index = require('./index');
 const {sensitiveFile,visualDistance}=require('./intelligence');
 const {imageQuality}=require('../wechat/wechat-image');
 const {inspectStoredVideo}=require('../wechat/wechat-video');
+const {readExact}=require('../shared/read-exact');
 const {canOpenWechatDocument}=require('../wechat/wechat-document');
 const {query,text,current} = index;
 const {nativeCall}=require('./native-cleanup');
@@ -116,7 +117,8 @@ function createStorageService({home,helper,connection,dialog,shell,window,videos
         await index.setAttachmentPass(s.db,!result.failed);
         const counts=await index.attachmentCoverage(s.db);
         paint({...counts,...result,state:result.failed?'partial':'complete'});
-      }catch{
+      }catch(e){
+        console.warn?.(`[storage] attachment history failed: ${e?.message||e}`);
         paint({state:task.controller.signal.aborted?'paused':'error'});
       }finally{if(s.historyJob===task)s.historyJob=null;}
     })();
@@ -149,13 +151,14 @@ function createStorageService({home,helper,connection,dialog,shell,window,videos
     const purge=()=>query(s.db,`BEGIN;DELETE FROM assets WHERE gen=${text(gen)} AND gen NOT IN(SELECT gen FROM storage_meta);
       DELETE FROM storage_refs WHERE gen=${text(gen)} AND gen NOT IN(SELECT gen FROM storage_meta);
       DELETE FROM storage_attachment_names WHERE gen=${text(gen)} AND gen NOT IN(SELECT gen FROM storage_meta);DELETE FROM duplicate_work WHERE gen=${text(gen)};COMMIT;`);
-    let finalizing=false;
+    let finalizing=false, doneResolve;
+    const done=new Promise(resolve=>{doneResolve=resolve;});
     const update=(report)=>{
       task.progress={...task.progress,...report,startedAt,metadataUnavailable:!!task.metadataUnavailable};
       emit(s,task.progress);
     };
     async function finish(report){
-      if(finalizing)return; finalizing=true;
+      if(finalizing)return done; finalizing=true;
       let terminal;
       try{
         const canceled=()=>report.phase==='canceled'||Atomics.load(new Int32Array(cancel),0)||!isLive(s);
@@ -176,7 +179,8 @@ function createStorageService({home,helper,connection,dialog,shell,window,videos
                 }
               }finally{clearTimeout(timer);task.attribution=null;}
             }else coverage=!candidates.length;
-          }catch{
+          }catch(e){
+            console.warn?.(`[storage] attribution failed: ${e?.message||e}`);
             coverage=false;
             await query(s.db,`DELETE FROM storage_refs WHERE gen=${text(gen)};`);
           }
@@ -197,8 +201,10 @@ function createStorageService({home,helper,connection,dialog,shell,window,videos
         if(job===task)job=null;
         s.lastScan={...task.progress,...terminal,endedAt:Date.now()};
         emit(s,s.lastScan);
+        doneResolve();
       }
     }
+    task.done=done;
     void (async()=>{
       let workerPathReady=false;
       try{
@@ -334,9 +340,8 @@ function createStorageService({home,helper,connection,dialog,shell,window,videos
       let portable, portableHash;
       if(row.kind==='image' && /\.dat$/i.test(row.name)){
         // Read by position: earlier streaming operations must not affect decode.
-        const buffer=Buffer.alloc(row.size<=8*1024**2?row.size:0);
-        if(!buffer.length)fail('backup_format');
-        if((await fd.read(buffer,0,buffer.length,0)).bytesRead!==buffer.length)fail('file_changed');
+        const buffer=row.size<=8*1024**2&&row.size>0?await readExact(fd,row.size):null;
+        if(!buffer)fail(row.size>8*1024**2||!row.size?'backup_format':'file_changed');
         const url=await s.source.decodeStorageImage(buffer);await same(fd,row);
         if(!previewable(url)||!validateImage(url))fail('backup_format');
         const ext=url.slice(11,url.indexOf(';'));
@@ -533,7 +538,7 @@ function createStorageService({home,helper,connection,dialog,shell,window,videos
   async function thumbnails(s, ids, mode){
     const detail=mode==='detail', limit=detail?480:144;
     if(!Array.isArray(ids)||!ids.length||ids.length>(detail?1:12)||ids.some(id=>!validID(id)))fail('invalid_request');
-    if((s.thumbnailJobs||0)>=4)fail('busy');
+    if(operation?.kind==='trash'||(s.thumbnailJobs||0)>=4)fail('busy');
     s.thumbnailJobs=(s.thumbnailJobs||0)+1;
     try{
       const results=[];
@@ -680,7 +685,7 @@ function createStorageService({home,helper,connection,dialog,shell,window,videos
     const s=await session(input.connectionId);check(s);
     switch(action){
       case 'start':return start(s);
-      case 'cancel':if(job?.s===s){Atomics.store(new Int32Array(job.cancel),0,1);job.attribution?.abort();}return {};
+      case 'cancel':if(job?.s===s){const running=job;Atomics.store(new Int32Array(running.cancel),0,1);running.attribution?.abort();await running.done;}return {};
       case 'stats':{
         const [stats,disk,recovery]=await Promise.all([index.stats(s.db),
           fs.statfs(s.root).then(x=>({total:x.blocks*x.bsize,available:x.bavail*x.bsize})).catch(()=>null),pending(s)]);
@@ -780,9 +785,9 @@ function createStorageService({home,helper,connection,dialog,shell,window,videos
       default:fail('invalid_request');
     }
   }
-  return {revoke,async call(action,input){try{revoke();const data=await dispatch(action,input);
+  return {revoke,isBusy:()=>!!operation||!!job,async call(action,input){try{revoke();const data=await dispatch(action,input);
       if(connection().readyAt!==input?.connectionId)fail('source_changed');return {ok:true,...data};
-    }catch(e){return {ok:false,code:/^[a-z_]+$/.test(e.code||e.message)?e.code||e.message:'operation_failed'};}}};
+    }catch(e){console.warn?.(`[storage] ${action} failed: ${e?.message||e}`);return {ok:false,code:/^[a-z_]+$/.test(e.code||e.message)?e.code||e.message:'operation_failed'};}}};
 }
 function registerStorage(options){
   const service=createStorageService(options);

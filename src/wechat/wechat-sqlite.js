@@ -39,6 +39,8 @@ async function createPlainReader(sessionDb) {
   }
   return async (_resources, _db, _key, action, id, limit, offset) => {
     if (action === 'sessions') return sql(sessionDb, `SELECT m.username, ${col(sessions,['nickname','nick_name','remark'])} nickname, ${col(sessions,['last_timestamp','sort_timestamp'])} last_timestamp, ${col(sessions,SESSION_UNREAD_COLUMNS)} unread_count FROM SessionTable m`);
+    const safeLimit = Number.isInteger(limit) ? Math.max(1, Math.min(500, limit)) : 100;
+    const safeOffset = Number.isInteger(offset) ? Math.max(0, Math.min(100000, offset)) : 0;
     const hash = createHash('md5').update(id).digest('hex');
     const rows = [];
     for (const { file, table } of catalog.get(`msg_${hash}`) || []) {
@@ -48,9 +50,9 @@ async function createPlainReader(sessionDb) {
       rows.push(...await sql(file, `SELECT m.create_time,m.local_type, CASE WHEN typeof(m.message_content)='text' THEN m.message_content ELSE '' END message_content,
         ${col(fields,['server_id'])} server_id, ${col(fields,['local_id','id'])} local_id, ${col(fields,['computed_is_send','is_send'])} is_send,
         ${join ? 'n.user_name' : col(fields,['sender_username'])} sender_username FROM ${ident(table)} m ${join ? 'LEFT JOIN Name2Id n ON n.rowid=m.real_sender_id' : ''}
-        ORDER BY m.create_time DESC,m.rowid DESC LIMIT ${offset + limit}`));
+        ORDER BY m.create_time DESC,m.rowid DESC LIMIT ${safeOffset + safeLimit}`));
     }
-    return rows.sort((a,b) => b.create_time - a.create_time).slice(offset,offset+limit);
+    return rows.sort((a,b) => b.create_time - a.create_time).slice(safeOffset, safeOffset + safeLimit);
   };
 }
 module.exports = { createPlainReader, SESSION_UNREAD_COLUMNS };

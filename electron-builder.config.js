@@ -33,7 +33,7 @@ module.exports = {
   directories: {
     output: 'dist',
   },
-  files: ['main.js', 'preload.js', 'src/**/*', '!src/archive/conversation-archive-tracememo.js', 'renderer/**/*', 'vendor/fzstd/**/*', 'vendor/silk-wasm/**/*', 'package.json', 'LICENSE', 'THIRD_PARTY_NOTICES.md'],
+  files: ['main.js', 'preload.js', 'src/**/*', 'renderer/**/*', 'vendor/fzstd/**/*', 'vendor/silk-wasm/**/*', 'package.json', 'LICENSE', 'THIRD_PARTY_NOTICES.md'],
   extraResources,
   asar: true,
   asarUnpack: ['src/storage/**', 'src/wechat/wechat-voice*.js', 'vendor/silk-wasm/**'],

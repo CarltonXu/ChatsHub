@@ -1111,7 +1111,13 @@ function bindWechatStorage(){
   by('AllFiles').onclick=()=>openFiles();
   by('Documents').onclick=()=>openFiles({folder:'文档附件'});
   for(const b of by('LensModes').children)if(b.dataset.lensMode)b.onclick=()=>{lensMode=b.dataset.lensMode;lensBucket=null;drawBars();};
-  by('LensQuery').oninput=by('LensKind').onchange=()=>{lensPage=0;drawBars();};
+  let lensDebounce;
+  by('LensQuery').oninput=()=>{
+    if(typeof clearTimeout==='function')clearTimeout(lensDebounce);
+    if(typeof setTimeout==='function'&&lensRows.length>200){lensDebounce=setTimeout(()=>{lensPage=0;drawBars();},120);return;}
+    lensPage=0;drawBars();
+  };
+  by('LensKind').onchange=()=>{if(typeof clearTimeout==='function')clearTimeout(lensDebounce);lensPage=0;drawBars();};
   by('LensPrev').onclick=()=>{lensPage--;drawBars();};
   by('LensNext').onclick=()=>{lensPage++;drawBars();};
   by('BackView').onclick=()=>switchView(parentView);
@@ -1175,7 +1181,7 @@ function bindWechatStorage(){
   };
   by('BasketBar').onclick=()=>{if(!busy)setBasket(review.hidden);};
   by('CloseDetail').onclick=()=>detail.close();detail.onclose=()=>{detailSeq++;item=null;by('Preview').replaceChildren();by('OcrText').hidden=true;text(by('OcrText'),'');};
-  by('Finder').onclick=async()=>{if(item){const r=await call('reveal',{id:item.id});if(!r.ok)text(by('DetailNote'),message(r));}};
+  by('Finder').onclick=async()=>{if(!item)return;const seq=detailSeq,r=await call('reveal',{id:item.id});if(seq===detailSeq&&!r.ok)text(by('DetailNote'),message(r));};
   by('ImageSettings').onclick=()=>{detail.close();openSourceSettings('wechat',{advanced:true,focusId:'wxMediaSettingsTitle'});};
   by('PreviewButton').onclick=async()=>{
     if(!item||by('PreviewButton').disabled)return;
@@ -1187,12 +1193,17 @@ function bindWechatStorage(){
   };
   by('SystemVideo').onclick=async()=>{if(item?.kind!=='video')return;const seq=detailSeq,r=await call('open-video',{id:item.id});if(seq===detailSeq&&!r.ok)text(by('DetailNote'),message(r));};
   by('ToggleItem').onclick=()=>{if(item)void changeSelection([item],!picked(item));};
-  by('Inspect').onclick=async()=>{const row=item;if(!row)return;
-    by('Inspect').disabled=true;text(by('DetailNote'),'正在本机识别图片文字…');const r=await call('inspect',{id:row.id});by('Inspect').disabled=false;if(item!==row)return;
-    if(!r.ok){text(by('DetailNote'),message(r));return;}
-    item={...row,sensitive:r.sensitive,inspected:true};drawDetail();
-    if(!r.sensitive)text(by('DetailNote'),`${by('DetailNote').textContent} · 未识别到敏感关键词，不代表可以清理。`);
-    by('OcrText').hidden=!r.text;text(by('OcrText'),r.text||'');await load();};
+  by('Inspect').onclick=async()=>{const row=item,seq=detailSeq;if(!row)return;
+    by('Inspect').disabled=true;text(by('DetailNote'),'正在本机识别图片文字…');
+    try{
+      const r=await call('inspect',{id:row.id});
+      if(seq!==detailSeq||item!==row)return;
+      if(!r.ok){text(by('DetailNote'),message(r));return;}
+      item={...row,sensitive:r.sensitive,inspected:true};drawDetail();
+      if(!r.sensitive)text(by('DetailNote'),`${by('DetailNote').textContent} · 未识别到敏感关键词，不代表可以清理。`);
+      by('OcrText').hidden=!r.text;text(by('OcrText'),r.text||'');
+      if(view==='all')await load();
+    }finally{if(seq===detailSeq)by('Inspect').disabled=false;}};
   by('UseReference').onclick=()=>{if(item)void setReference(item.id);};
   by('ToggleKeep').onclick=()=>item&&toggleFileKeep(item);
   by('AttachmentIndexAction').onclick=async()=>{
@@ -1205,7 +1216,8 @@ function bindWechatStorage(){
   by('SendingMore').onclick=()=>item&&showSendingRecords(item,{offset:sendingOffset});
   by('Lookup').ontoggle=()=>{if(by('Lookup').open&&item&&!item.chat&&by('LookupChat').children.length===0)void lookup();};
   by('LookupQuery').oninput=()=>{clearTimeout(searching);searching=setTimeout(lookup,180);};
-  window.addEventListener?.('scroll',()=>{if(hoverAnchor)stopHover();},true);
+  const storageScrollHost=document.querySelector?.('#page-storage .app-main')||window;
+  storageScrollHost.addEventListener?.('scroll',()=>{if(hoverAnchor)stopHover();},true);
   window.addEventListener?.('resize',()=>{if(hoverAnchor)stopHover();});
   by('Match').onclick=async()=>{
     if(!item)return;
@@ -1217,7 +1229,7 @@ function bindWechatStorage(){
   by('RetryReview').onclick=()=>{basketResult=false;plan=null;drawBasket();queueReview();};
   by('SkipBackupAll').onclick=()=>setBackupChoice(true);
   by('UndoSkipBackupAll').onclick=()=>setBackupChoice(false);
-  by('Backup').onclick=async()=>{if(!plan||busy)return;by('StopTrash').disabled=false;reviewBusy(true);const r=await call('backup',{token:plan.token});reviewBusy(false);by('StopTrash').hidden=true;if(review.hidden)return;if(r.ok)renderPlan(r);else text(by('ReviewNote'),message(r));};
+  by('Backup').onclick=async()=>{if(!plan||busy)return;const current=plan,conn=connection,tick=reviewTick;by('StopTrash').disabled=false;reviewBusy(true);const r=await call('backup',{token:plan.token});if(connection!==conn||reviewTick!==tick||plan!==current){if(!review.hidden)reviewBusy(false);return;}reviewBusy(false);by('StopTrash').hidden=true;if(review.hidden)return;if(r.ok)renderPlan(r);else text(by('ReviewNote'),message(r));};
   by('Trash').onclick=async()=>{if(!plan||busy)return;
     const run=trashRun={};paintTrash(run);
     by('StopTrash').disabled=false;text(by('Trash'),'等待确认…');reviewBusy(true);

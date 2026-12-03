@@ -39,24 +39,29 @@ function createEvidenceRoutes(app,{registry,publicMessage}){
   const ttl=15*60*1000;
   let voicesBusy=false,voiceWork=null,imagesBusy=0;
   function remove(ref){const row=references.get(ref);if(row)byMessage.delete(row.key);references.delete(ref);}
+  function sweepExpired(now = Date.now()){
+    for(const [ref,row] of references)if(row.expires<=now||!row.lease.current())remove(ref);
+  }
   function grant(method,sourceId,conversationId,row){
     let lease;
     try{lease=registry.lease(sourceId,method);}catch{return null;}
+    const now=Date.now();
     const key=JSON.stringify([method,sourceId,conversationId,row.id]);
     const previous=byMessage.get(key),old=references.get(previous);
-    if(old&&old.expires>Date.now()&&old.lease.current())return previous;
+    if(old&&old.expires>now&&old.lease.current())return previous;
     if(previous)remove(previous);
+    if(references.size>=4096)sweepExpired(now);
     while(references.size>=4096)remove(references.keys().next().value);
     const ref=randomUUID();
-    references.set(ref,{lease,key,method,sourceId,conversationId,id:row.id,timestamp:row.timestamp,expires:Date.now()+ttl});byMessage.set(key,ref);
+    references.set(ref,{lease,key,method,sourceId,conversationId,id:row.id,timestamp:row.timestamp,expires:now+ttl});byMessage.set(key,ref);
     return ref;
   }
   function resolve(ref,method){
     const row=references.get(ref);
-    if(!row||row.method!==method||row.expires<=Date.now()||!row.lease.current())throw fail('reference_expired',404);
+    if(!row||row.method!==method||row.expires<=Date.now()||!row.lease.current()){if(row)remove(ref);throw fail('reference_expired',404);}
     return row;
   }
-  function voiceItem(ref){const row=references.get(ref);return row?.lease.current()?voice.get(row.lease.entry)?.get(row.key):null;}
+  function voiceItem(ref){const row=references.get(ref);return row?.expires>Date.now()&&row.lease.current()?voice.get(row.lease.entry)?.get(row.key):null;}
   function message(row,sourceId,conversationId){
     const out=publicMessage(row);
     if(!id(row.id)||!id(conversationId))return out;
@@ -160,6 +165,7 @@ function createEvidenceRoutes(app,{registry,publicMessage}){
     const job=searches.get(key);if(!job)return;
     searches.delete(key);clearTimeout(job.timer);job.controller.abort();void job.iterator.return().catch(()=>{});
   }
+  let pendingSearches=0;
   route('post','/query/search',async(req,res)=>{
     const body=req.body||{};
     if(body.cursor!==undefined){
@@ -173,15 +179,25 @@ function createEvidenceRoutes(app,{registry,publicMessage}){
     const range=timeRange(body.timeRange);
     const lease=registry.lease(sourceId,'readerSearch');
     for(const [key,job] of searches)if(!job.lease.current())closeSearch(key);
-    if(searches.size>=2)throw fail('query_busy',429);
-    const chatId=conversationId===undefined?undefined:await canonicalConversation(registry,sourceId,conversationId);
-    const controller=new AbortController(), key=randomUUID();
-    const options={q:q.trim(),chatId,signal:controller.signal,range,pageSize:limit,checkpointMs:4000};
-    const indexed=mode==='auto'?await registry.indexedSearch?.(lease,options):null;
-    const iterator=indexed||await lease.run(q.trim(),options);
-    if(searches.size>=2){controller.abort();await iterator.return();throw fail('query_busy',429);}
-    const job={lease,controller,iterator,sourceId};searches.set(key,job);
-    return advance(key,job,res);
+    if(searches.size+pendingSearches>=2)throw fail('query_busy',429);
+    pendingSearches++;
+    let controller, iterator;
+    try{
+      const chatId=conversationId===undefined?undefined:await canonicalConversation(registry,sourceId,conversationId);
+      controller=new AbortController();
+      const key=randomUUID();
+      const options={q:q.trim(),chatId,signal:controller.signal,range,pageSize:limit,checkpointMs:4000};
+      const indexed=mode==='auto'?await registry.indexedSearch?.(lease,options):null;
+      iterator=indexed||await lease.run(q.trim(),options);
+      if(searches.size>=2){controller.abort();await iterator.return();throw fail('query_busy',429);}
+      const job={lease,controller,iterator,sourceId};searches.set(key,job);
+      pendingSearches--;
+      return advance(key,job,res);
+    }catch(error){
+      pendingSearches--;
+      if(iterator){controller?.abort();await iterator.return().catch(()=>{});}
+      throw error;
+    }
   });
   async function advance(key,job,res){
     if(job.busy)throw fail('query_busy',429);
@@ -192,7 +208,7 @@ function createEvidenceRoutes(app,{registry,publicMessage}){
       const {value,done}=await job.iterator.next();
       if(!job.lease.current())throw fail('source_changed',409);
       if(!searches.has(key))throw fail('search_timeout',503);
-      const nextCursor=!done&&value.hasMore?key:null;
+      const nextCursor=!done&&value?.hasMore?key:null;
       const coverage=value?.coverage||{};
       if(!nextCursor)closeSearch(key);
       else{clearTimeout(job.timer);job.timer=setTimeout(()=>closeSearch(key),300000);job.timer.unref?.();}

@@ -2,7 +2,7 @@
 function buildApiWorkbench() {
   const el = (name) => document.getElementById(name);
   const make = (tag,text,cls) => { const node=document.createElement(tag); if (text) node.textContent=text; if (cls) node.className=cls; return node; };
-  const endpoints=window.bridge.apiCatalog;
+  const endpoints=window.bridge?.apiCatalog || window.chatshubShared?.catalog;
   const dialog=el('apiConsole'), payload=el('apiConsolePayload'), source=el('apiConsoleSource'), chat=el('apiConsoleConversation');
   const result=el('apiConsoleResult'), status=el('apiConsoleStatus'), run=el('apiConsoleRun'), note=el('apiConsoleRunNote');
   const elapsed=el('apiConsoleElapsed'), copyNote=el('apiConsoleCopyNote');
@@ -30,7 +30,8 @@ function buildApiWorkbench() {
       request.params.sourceId ||= 'SOURCE_ID';
       request.params.conversationId ||= 'CONVERSATION_ID';
       request.params.mediaRef ||= 'MEDIA_REF';
-      const { method, path, body, public: open } = window.bridge.compileApiRequest(request);
+      const compileApiRequest = window.bridge?.compileApiRequest || window.chatshubShared?.buildCatalogRequest;
+      const { method, path, body, public: open } = compileApiRequest(request);
       return [`curl --noproxy '*' --globoff -i ${method==='POST' ? '-X POST ' : ''}${quote(`${base}${path}`)}`,
         ...(open ? [] : ['-H "Authorization: Bearer $CHATSHUB_API_TOKEN"']),
         ...(body ? ["-H 'Content-Type: application/json'", `--data-binary ${quote(body)}`] : []),

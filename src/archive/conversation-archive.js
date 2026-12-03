@@ -159,13 +159,14 @@ async function writeAsset(root, id, asset, allowed, signal, folder = 'media') {
       if (stat.size > allowed || stat.size > ASSET_LIMIT) throw fail('media_too_large');
       file = path.join(media,`${id}.${ext}`);
       const output = await fs.open(file,'wx',0o600);
-      const digest = createHash('sha256'), sourceDigest = asset.expectedMd5 ? createHash('md5') : null;
-      let bytes = 0;
-      if(stat.size)await pipeline(handle.createReadStream({ start:0, end:stat.size-1,autoClose:false }), new Transform({ transform(chunk,_encoding,callback){ bytes += chunk.length; digest.update(chunk); sourceDigest?.update(chunk); callback(null,chunk); } }), output.createWriteStream(), { signal });
-      else await output.close();
-      if(verifiedLocal&&(bytes!==stat.size||await sourceStamp()!==asset.identity))throw fail('document_changed');
-      if (bytes !== stat.size || (sourceDigest && sourceDigest.digest('hex') !== asset.expectedMd5)) throw fail(download?'document_mismatch':'media_format');
-      return { status:'included', path:`${folder}/${id}.${ext}`, mime, bytes, sha256:digest.digest('hex') };
+      try {
+        const digest = createHash('sha256'), sourceDigest = asset.expectedMd5 ? createHash('md5') : null;
+        let bytes = 0;
+        if(stat.size)await pipeline(handle.createReadStream({ start:0, end:stat.size-1,autoClose:false }), new Transform({ transform(chunk,_encoding,callback){ bytes += chunk.length; digest.update(chunk); sourceDigest?.update(chunk); callback(null,chunk); } }), output.createWriteStream(), { signal });
+        if(verifiedLocal&&(bytes!==stat.size||await sourceStamp()!==asset.identity))throw fail('document_changed');
+        if (bytes !== stat.size || (sourceDigest && sourceDigest.digest('hex') !== asset.expectedMd5)) throw fail(download?'document_mismatch':'media_format');
+        return { status:'included', path:`${folder}/${id}.${ext}`, mime, bytes, sha256:digest.digest('hex') };
+      } finally { await output.close().catch(() => {}); }
     }
     const data = asset.bytes;
     if (!Buffer.isBuffer(data)) throw fail('media_format');
@@ -212,74 +213,84 @@ async function writeTimeline(root,name,info,records,media,check) {
     write('data/archive-index.js',`window.__CHATSHUB_ARCHIVE__=${js({...info,version:4,media,chunks})};\n`)]);
 }
 
+async function stageConversationExport(plan, root, { resolveAsset, check, signal, progress = () => {} }) {
+  let included = 0, missing = 0, bytes = 0;
+  const info = { schemaVersion: 1, title: plan.title, source: plan.provider, scope: plan.scope || 'loaded_messages', timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    exportedAt: new Date().toISOString(), filters: { from: plan.from || null, until: plan.until || null, types: plan.types }, count: plan.rows.length, coverage: plan.coverage };
+  const records = plan.rows.map((row,i) => ({ ...row,id:`m${String(i+1).padStart(5,'0')}` }));
+  const htmlPackage = plan.format === 'html';
+  await Promise.all((htmlPackage ? ['avatars','data','files','media','voices'] : ['files','media','voices'])
+    .map((folder) => fs.mkdir(path.join(root,folder),{recursive:true,mode:0o700})));
+  const avatarItems = [];
+  if (htmlPackage) {
+    const avatarPaths = new Map();
+    for (const row of records) {
+      const source = imageFromData(row.avatarUrl);
+      if (!source) continue;
+      const key = createHash('sha256').update(source.bytes).digest('hex').slice(0, 12);
+      let asset = avatarPaths.get(key);
+      if (!asset) {
+        try { asset = await writeAsset(root, `a${key}`, source, 2 * 1024 * 1024, signal, 'avatars'); }
+        catch(error){check();if(!['media_format','media_too_large'].includes(error.code))throw error;continue;}
+        avatarPaths.set(key, asset);
+        avatarItems.push({ sourceMessageId: row.sourceMessageId, ...asset });
+      }
+      row.avatarPath = asset.path;
+      delete row.avatarUrl;
+    }
+  }
+  const eligible = plan.includeMedia ? records.filter((row)=>['image','video','audio','document'].includes(row.category) || row.type === 'sticker') : [];
+  const names = [];
+  const mediaStartedAt = Date.now();
+  for (const [i,row] of eligible.entries()) {
+    check();
+    try {
+      if (i >= 250 || bytes >= LIMIT || Date.now() - mediaStartedAt >= 120000) throw fail('media_budget');
+      const folder = row.category === 'document' ? 'files' : row.category === 'audio' ? 'voices' : 'media';
+      row.asset = await writeAsset(root,row.id,await resolveAsset?.(row),LIMIT-bytes,signal,folder);
+      included++; bytes += row.asset.bytes; names.push({ messageId:row.id,...row.asset });
+    } catch (e) {
+      check(); missing++;
+      const reason = mediaReasons.has(e.code || e.message) ? e.code || e.message : 'media_unavailable';
+      row.asset = { status:'unavailable', reason }; names.push({messageId:row.id,...row.asset});
+    }
+    progress({ stage:'media', phase:'media', processed:i+1, done:i+1, total:eligible.length,
+      percent:20 + Math.round(((i+1) / Math.max(eligible.length, 1)) * 70) });
+  }
+  const name = `conversation.${plan.format}`;
+  progress({ stage:'document', phase:'writing', processed:0, done:0, total:records.length, percent:92, detail:'正在生成档案文件' });
+  const dataFile = htmlPackage ? 'data/archive-index.js' : null;
+  if (htmlPackage) {
+    await writeTimeline(root,name,info,records,{requested:plan.includeMedia,included,missing},check);
+  } else {
+    await fs.writeFile(path.join(root,name),serializeDocument(plan.format,info,records),{mode:0o600});
+  }
+  await fs.writeFile(path.join(root,'manifest.json'),JSON.stringify({ ...info, documents:[name], data:dataFile, ...(htmlPackage?{layout:'timeline-v4'}:{}), avatars:htmlPackage ? { included:avatarItems.length, items:avatarItems } : undefined, media:{ requested:plan.includeMedia,included,missing,bytes,items:names } },null,2)+'\n',{mode:0o600});
+  progress({ stage:'document', phase:'writing', processed:records.length, done:records.length, total:records.length, percent:92, detail:'档案文件已生成' });
+  return { info, count: records.length, included, missing };
+}
+
 async function saveConversationExport(plan, destination, { resolveAsset, isCurrent = () => true, signal, progress = () => {} }={}) {
   const check = () => { if (signal?.aborted) throw fail('export_canceled'); if (!isCurrent()) throw fail('source_changed'); };
   check();
   const staging = await fs.mkdtemp(path.join(os.tmpdir(),'chatshub-archive-'));
   const root = path.join(staging,'archive');
   const tmp = path.join(path.dirname(destination),`.chatshub-export-${randomUUID()}.tmp`);
-  let included = 0, missing = 0, bytes = 0;
+  let included = 0, missing = 0, count = 0, info;
   try {
-    const info = { schemaVersion: 1, title: plan.title, source: plan.provider, scope: plan.scope || 'loaded_messages', timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-      exportedAt: new Date().toISOString(), filters: { from: plan.from || null, until: plan.until || null, types: plan.types }, count: plan.rows.length, coverage: plan.coverage };
-    const records = plan.rows.map((row,i) => ({ ...row,id:`m${String(i+1).padStart(5,'0')}` }));
     if (plan.zip) {
-      const htmlPackage = plan.format === 'html';
-      await Promise.all((htmlPackage ? ['avatars','data','files','media','voices'] : ['files','media','voices'])
-        .map((folder) => fs.mkdir(path.join(root,folder),{recursive:true,mode:0o700})));
-      const avatarItems = [];
-      if (htmlPackage) {
-        const avatarPaths = new Map();
-        for (const row of records) {
-          const source = imageFromData(row.avatarUrl);
-          if (!source) continue;
-          const key = createHash('sha256').update(source.bytes).digest('hex').slice(0, 12);
-          let asset = avatarPaths.get(key);
-          if (!asset) {
-            try { asset = await writeAsset(root, `a${key}`, source, 2 * 1024 * 1024, signal, 'avatars'); }
-            catch(error){check();if(!['media_format','media_too_large'].includes(error.code))throw error;continue;}
-            avatarPaths.set(key, asset);
-            avatarItems.push({ sourceMessageId: row.sourceMessageId, ...asset });
-          }
-          row.avatarPath = asset.path;
-          delete row.avatarUrl;
-        }
-      }
-      const eligible = plan.includeMedia ? records.filter((row)=>['image','video','audio','document'].includes(row.category) || row.type === 'sticker') : [];
-      const names = [];
-      const mediaStartedAt = Date.now();
-      for (const [i,row] of eligible.entries()) {
-        check();
-        try {
-          if (i >= 250 || bytes >= LIMIT || Date.now() - mediaStartedAt >= 120000) throw fail('media_budget');
-          const folder = row.category === 'document' ? 'files' : row.category === 'audio' ? 'voices' : 'media';
-          row.asset = await writeAsset(root,row.id,await resolveAsset?.(row),LIMIT-bytes,signal,folder);
-          included++; bytes += row.asset.bytes; names.push({ messageId:row.id,...row.asset });
-        } catch (e) {
-          check(); missing++;
-          const reason = mediaReasons.has(e.code || e.message) ? e.code || e.message : 'media_unavailable';
-          row.asset = { status:'unavailable', reason }; names.push({messageId:row.id,...row.asset});
-        }
-        progress({ stage:'media', phase:'media', processed:i+1, done:i+1, total:eligible.length,
-          percent:20 + Math.round(((i+1) / Math.max(eligible.length, 1)) * 70) });
-      }
-      const name = `conversation.${plan.format}`;
-      progress({ stage:'document', phase:'writing', processed:0, done:0, total:records.length, percent:92, detail:'正在生成档案文件' });
-      const dataFile = htmlPackage ? 'data/archive-index.js' : null;
-      if (htmlPackage) {
-        await writeTimeline(root,name,info,records,{requested:plan.includeMedia,included,missing},check);
-      } else {
-        await fs.writeFile(path.join(root,name),serializeDocument(plan.format,info,records),{mode:0o600});
-      }
-      await fs.writeFile(path.join(root,'manifest.json'),JSON.stringify({ ...info, documents:[name], data:dataFile, ...(htmlPackage?{layout:'timeline-v4'}:{}), avatars:htmlPackage ? { included:avatarItems.length, items:avatarItems } : undefined, media:{ requested:plan.includeMedia,included,missing,bytes,items:names } },null,2)+'\n',{mode:0o600});
-      progress({ stage:'document', phase:'writing', processed:records.length, done:records.length, total:records.length, percent:92, detail:'档案文件已生成' });
-      progress({ stage:'compress', phase:'compressing', processed:records.length, total:records.length, percent:96, detail:'正在压缩 ZIP' }); check();
+      ({ info, count, included, missing } = await stageConversationExport(plan, root, { resolveAsset, check, signal, progress }));
+      progress({ stage:'compress', phase:'compressing', processed:count, total:count, percent:96, detail:'正在压缩 ZIP' }); check();
       const archive = path.join(staging,'out.zip');
       await execute('/usr/bin/ditto',['-c','-k','--norsrc',root,archive],{timeout:120000,signal});
       check();
       await fs.chmod(archive,0o600);
       await fs.copyFile(archive,tmp,constants.COPYFILE_EXCL);
     } else {
+      info = { schemaVersion: 1, title: plan.title, source: plan.provider, scope: plan.scope || 'loaded_messages', timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+        exportedAt: new Date().toISOString(), filters: { from: plan.from || null, until: plan.until || null, types: plan.types }, count: plan.rows.length, coverage: plan.coverage };
+      const records = plan.rows.map((row,i) => ({ ...row,id:`m${String(i+1).padStart(5,'0')}` }));
+      count = records.length;
       progress({ stage:'document', phase:'writing', processed:0, done:0, total:records.length, percent:90, detail:'正在生成档案文件' });
       const data = serializeDocument(plan.format,info,records);
       await fs.writeFile(tmp,data,{flag:'wx',mode:0o600});
@@ -287,7 +298,7 @@ async function saveConversationExport(plan, destination, { resolveAsset, isCurre
     }
     check();
     await fs.rename(tmp,destination);
-    return { ok:true,count:records.length,included,missing,mediaRequested:plan.includeMedia,outputPath:destination,coverage:info.coverage,requested:info.filters };
+    return { ok:true,count,included,missing,mediaRequested:plan.includeMedia,outputPath:destination,coverage:info.coverage,requested:info.filters };
   } finally { await fs.unlink(tmp).catch(()=>{}); await fs.rm(staging,{recursive:true,force:true}).catch(()=>{}); }
 }
 async function saveBatchConversationExport(jobs, destination, { resolveAsset, isCurrent = () => true, signal, progress = () => {} } = {}) {
@@ -305,17 +316,15 @@ async function saveBatchConversationExport(jobs, destination, { resolveAsset, is
       const safe = archiveFileStem(job.title || `会话-${index+1}`).slice(0,80) || `会话-${index+1}`;
       const folder = path.join(root,`${String(index+1).padStart(3,'0')}-${safe}`);
       await fs.mkdir(folder,{recursive:true,mode:0o700});
-      const tempZip = path.join(staging,`item-${index}.zip`);
       const plan = planExport({...job,zip:true,name:'conversation'},job.provider || 'ChatsHub');
-      const result = await saveConversationExport(plan,tempZip,{signal,isCurrent,resolveAsset: (row)=>resolveAsset?.(job,row),progress:(event)=>progress({stage:event.stage,conversation:index+1,totalConversations:jobs.length,done:event.done,total:event.total})});
+      const result = await stageConversationExport(plan,folder,{signal,check,resolveAsset: (row)=>resolveAsset?.(job,row),progress:(event)=>progress({stage:event.stage,conversation:index+1,totalConversations:jobs.length,done:event.done,total:event.total})});
       included += result.included; missing += result.missing;
-      await execute('/usr/bin/ditto',['-x','-k','--norsrc',tempZip,folder],{timeout:120000,signal});
-      await fs.unlink(tempZip).catch(()=>{});
       manifest.documents.push({folder:path.basename(folder),title:job.title,count:plan.rows.length,format:plan.format,media:{included:result.included,missing:result.missing}});
       completed++; progress({stage:'conversation',done:completed,total:jobs.length,conversation:index+1,conversationTitle:job.title});
     }
     await fs.writeFile(path.join(root,'manifest.json'),JSON.stringify({...manifest,media:{included,missing}},null,2)+'\n',{mode:0o600});
-    await fs.writeFile(path.join(root,'README.txt'),`ChatsHub 批量导出\n会话数：${jobs.length}\n请按各会话目录内的 conversation.${jobs[0].format} 阅读。\n`,{mode:0o600});
+    const formats = [...new Set(manifest.documents.map((d) => `conversation.${d.format}`))];
+    await fs.writeFile(path.join(root,'README.txt'),`ChatsHub 批量导出\n会话数：${jobs.length}\n请按各会话目录内的 ${formats.join(' / ')}（详见 manifest.json）阅读。\n`,{mode:0o600});
     progress({stage:'compress'}); check();
     const archive=path.join(staging,'out.zip');
     await execute('/usr/bin/ditto',['-c','-k','--norsrc',root,archive],{timeout:120000,signal});

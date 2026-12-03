@@ -1,0 +1,537 @@
+'use strict';
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const root = path.join(__dirname, '..', 'renderer');
+const read = (name) => fs.readFileSync(path.join(root, name), 'utf8');
+const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+function createFakeDom(extraIds = []) {
+  const byId = new Map();
+  const make = (tag = 'div', id = '') => {
+    const listeners = new Map();
+    const el = {
+      tagName: String(tag).toUpperCase(),
+      id,
+      className: '',
+      textContent: '',
+      value: '',
+      type: '',
+      checked: false,
+      disabled: false,
+      hidden: false,
+      open: false,
+      required: false,
+      placeholder: '',
+      scrollTop: 0,
+      children: [],
+      dataset: {},
+      style: {},
+      parentElement: null,
+      elements: [],
+      classList: {
+        _set: new Set(),
+        toggle(c, force) {
+          if (force === undefined) { if (this._set.has(c)) this._set.delete(c); else this._set.add(c); }
+          else if (force) this._set.add(c);
+          else this._set.delete(c);
+        },
+        contains(c) { return this._set.has(c); },
+      },
+      setAttribute() {},
+      getAttribute() { return null; },
+      focus() {},
+      select() {},
+      closest() { return null; },
+      showModal() { el.open = true; },
+      close() {
+        if (!el.open) return;
+        el.open = false;
+        for (const fn of listeners.get('close') || []) fn();
+      },
+      reset() {},
+      reportValidity() { return true; },
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push(fn);
+      },
+      removeEventListener(type, fn) {
+        const list = listeners.get(type);
+        if (!list) return;
+        const idx = list.indexOf(fn);
+        if (idx >= 0) list.splice(idx, 1);
+      },
+      dispatch(type, event = {}) {
+        for (const fn of [...(listeners.get(type) || [])]) fn(event);
+      },
+      append(...nodes) {
+        for (const n of nodes) if (n && typeof n === 'object') { n.parentElement = el; el.children.push(n); }
+      },
+      replaceChildren(...nodes) {
+        el.children = [];
+        el.append(...nodes);
+      },
+      querySelector(sel) {
+        if (sel === 'button') return el.children.find((c) => c.tagName === 'BUTTON') || null;
+        if (sel === '.audit-filter-more') return make('details');
+        return null;
+      },
+      querySelectorAll() { return el.children; },
+    };
+    return el;
+  };
+  for (const id of extraIds) byId.set(id, make('div', id));
+  const docListeners = new Map();
+  const document = {
+    activeElement: { focused: true, focus() { this.restored = true; }, closest() { return null; } },
+    createElement: (tag) => make(tag),
+    createElementNS: (_ns, tag) => make(tag),
+    getElementById: (id) => {
+      if (!byId.has(id)) byId.set(id, make('div', id));
+      return byId.get(id);
+    },
+    querySelector: () => null,
+    addEventListener: (type, fn) => {
+      if (!docListeners.has(type)) docListeners.set(type, []);
+      docListeners.get(type).push(fn);
+    },
+    dispatch: (type, e) => {
+      for (const fn of [...(docListeners.get(type) || [])]) fn(e);
+    },
+  };
+  return { $, document, byId, make };
+  function $(id) { return document.getElementById(id); }
+}
+
+test('confirmAction settles cleanly, cleans listeners, restores focus, and binds shortcuts', async () => {
+  const { $, document } = createFakeDom(['confirmDialog', 'confirmTitle', 'confirmMessage', 'confirmDetail', 'confirmOk', 'confirmCancel', 'confirmClose', 'unifiedSearchDialog', 'wxWorkspace', 'messageSearch', 'chatSearch']);
+  const opener = document.activeElement;
+  const ctx = vm.createContext({
+    $,
+    document,
+    window: {},
+  });
+  vm.runInContext(read('confirm-dialog.js'), ctx);
+
+  const pending = ctx.window.confirmAction({ title: '删除', message: '确认吗', danger: true });
+  assert.equal($('confirmDialog').open, true);
+  $('confirmOk').dispatch('click');
+  assert.equal(await pending, true);
+  assert.equal($('confirmDialog').open, false);
+  assert.equal(opener.restored, true);
+
+  let switched = null, unifiedSource = null;
+  ctx.window.openUnifiedSearch = (s) => { unifiedSource = s; };
+  ctx.window.bindGlobalShortcuts({ getCurrentPage: () => 'chats', switchPage: (p) => { switched = p; } });
+  $('wxWorkspace').hidden = false;
+  document.dispatch('keydown', { metaKey: true, key: 'k', preventDefault() {} });
+  assert.equal(unifiedSource, 'wechat');
+  document.dispatch('keydown', { metaKey: true, key: '4', preventDefault() {} });
+  assert.equal(switched, 'api');
+});
+
+test('unified-search handles enable, total pagination, avatars, settings link, and clears loading status', async () => {
+  const { $, document } = createFakeDom([
+    'unifiedSearchDialog', 'unifiedSearchForm', 'unifiedResults', 'unifiedNote', 'unifiedSource', 'unifiedQuery', 'unifiedKind',
+    'unifiedPrev', 'unifiedNext', 'unifiedSearchSetup', 'unifiedSearchDirect', 'btnUnifiedSearch', 'unifiedSearchClose',
+    'unifiedSearchEnable', 'unifiedSearchSettings', 'unifiedSearchSetupSettings', 'unifiedSyncPill', 'unifiedPageInfo',
+    'unifiedPageJumpForm', 'unifiedPageInput', 'unifiedPageTotal', 'chkSearchIndex', 'settingsSearchIndexSummary',
+    'settingsSearchIndexScopes', 'settingsSearchIndexClear', 'settingsSearchIndexNote', 'searchIndexSettingsTitle',
+  ]);
+  let enabled = false, queryCalls = 0, lastOffset = null, switchedPage = null, setAvatarCalls = 0;
+  const windowObj = {
+    bridge: {
+      searchIndexState: async () => ({
+        ok: true, enabled, dbBytes: 2048 * 1024,
+        scopes: [{ label: '微信', chats: 2, completed: enabled ? 1 : 0, failed: 0, scanned: 10, pending: enabled }],
+      }),
+      searchIndexEnable: async (v) => { enabled = v; return { ok: true, enabled: v, dbBytes: 2048 * 1024, scopes: [{ label: '微信', chats: 2, completed: 2, failed: 0, scanned: 10 }] }; },
+      searchIndexReset: async () => { enabled = false; return { ok: true, enabled: false, dbBytes: 4096, scopes: [] }; },
+      searchIndexQuery: async ({ offset }) => {
+        queryCalls++;
+        lastOffset = offset;
+        return {
+          ok: true, enabled: true, total: 45, pageSize: 40, offset, scopes: [],
+          hits: offset === 0
+            ? [{ sourceLabel: 'WhatsApp', name: 'Room', chat: 'c1', id: 'm1', kind: 'message', sender: 'Alice', body: 'first match here', ts: 1700000000, provider: 'whatsapp', connection: 'conn-1' }]
+            : [{ sourceLabel: '微信', name: 'WxRoom', chat: 'wx1', id: 'm2', kind: 'message', body: 'page 2 match', ts: 1700000001, provider: 'wechat', connection: 'wx-conn' }],
+          nextOffset: offset === 0 ? 40 : null,
+        };
+      },
+    },
+    lookupWaChatAvatar: (id) => (id === 'c1' ? 'data:image/png;base64,AAA' : null),
+    lookupWxChatAvatar: () => null,
+    hydrateWxSearchAvatars: async (ids) => ({ [ids[0]]: ['data:image/png;base64,WX'] }),
+    setAvatar: (el, name, url) => { setAvatarCalls++; el.dataset.avatar = `${name}:${Boolean(url)}`; },
+    switchPage: (p) => { switchedPage = p; },
+  };
+  let openedChat = null;
+  const ctx = vm.createContext({
+    $, document, window: windowObj,
+    fmtTime: () => '12:00',
+    latestStatus: { readyAt: 'conn-1' },
+    selectConversationSource() {},
+    switchPage: windowObj.switchPage,
+    openChat: (c, id) => { openedChat = [c.id, id]; },
+    setTimeout, clearTimeout,
+  });
+  vm.runInContext(read('unified-search.js'), ctx);
+  ctx.bindUnifiedSearch();
+  await flush();
+  assert.equal($('chkSearchIndex').checked, false);
+
+  windowObj.openUnifiedSearch('whatsapp');
+  await flush();
+  assert.equal($('unifiedSearchSetup').hidden, false);
+  assert.notEqual($('unifiedNote').textContent, '正在读取索引状态…');
+
+  await $('unifiedSearchEnable').onclick();
+  await flush();
+  assert.equal(enabled, true);
+  assert.equal($('chkSearchIndex').checked, true);
+
+  $('unifiedQuery').value = 'match';
+  $('unifiedSearchForm').onsubmit({ preventDefault() {} });
+  await flush();
+  assert.equal(queryCalls, 1);
+  assert.equal($('unifiedNext').hidden, false);
+  assert.equal($('unifiedPageJumpForm').hidden, false);
+  assert.match($('unifiedPageInfo').textContent, /共 45 条 · 第 1\/2 页/);
+  assert.ok(setAvatarCalls >= 1);
+
+  $('unifiedPageInput').value = '2';
+  $('unifiedPageJumpForm').onsubmit({ preventDefault() {} });
+  await flush();
+  assert.equal(queryCalls, 2);
+  assert.equal(lastOffset, 40);
+  assert.equal($('unifiedNext').hidden, true);
+  assert.match($('unifiedPageInfo').textContent, /第 2\/2 页/);
+
+  $('unifiedPrev').onclick();
+  await flush();
+  assert.equal(lastOffset, 0);
+  await $('unifiedResults').children[0].children[0].onclick();
+  assert.deepEqual(openedChat, ['c1', 'm1']);
+
+  windowObj.openUnifiedSearch('whatsapp');
+  await flush();
+  assert.notEqual($('unifiedNote').textContent, '正在读取索引状态…');
+  $('unifiedSearchSettings').onclick();
+  assert.equal($('unifiedSearchDialog').open, false);
+  assert.equal(switchedPage, 'settings');
+});
+
+test('backup-ui tracks wizard validation, deletes verification cache on remove, and guards busy actions', async () => {
+  const { $, document } = createFakeDom(['backupPlans', 'backupWizard', 'backupWizardBody', 'backupWizardSteps', 'backupWizardNote', 'backupWizardBack', 'backupWizardNext', 'backupWizardSave', 'backupWizardClose', 'btnNewBackup', 'backupWizardTitle', 'backupPlanNote', 'backupIssueDialog', 'backupIssueBody', 'backupIssueNote', 'backupIssueTitle', 'backupIssuePrev', 'backupIssueNext', 'backupIssueClose']);
+  let removedId = null;
+  const plansList = [{ id: 'plan-1', provider: 'wechat', name: 'Plan 1', chats: [{ id: 'c1', name: 'C1' }], root: '/tmp/bk', types: ['text'], media: false, minutes: 60, enabled: true, publishedAt: 1, lastAt: 1, lastStatus: 'ok', nextAt: 2 }];
+  const bridge = {
+    backupPlans: async () => ({ ok: true, plans: plansList }),
+    backupVerify: async () => ({ ok: true, messages: 5, newest: 1700000000, assets: 0, missing: 0, invalid: 0, unresolved: 0, viewerReady: true, chunksMissing: 0 }),
+    backupRemove: async (id) => { removedId = id; plansList.length = 0; return { ok: true }; },
+    backupSource: async () => ({ ok: true, chats: [{ id: 'c1', name: 'Chat 1', isGroup: false, lastMessageTime: 100 }] }),
+    onBackupChange() {},
+  };
+  const ctx = vm.createContext({
+    $, document, window: { bridge }, bridge,
+    fmtTime: () => '12:00',
+    Option: function (text, value) { this.text = text; this.value = value; },
+    notifyApp() {},
+    confirmAction: async () => true,
+    switchPage() {},
+    setTimeout, clearTimeout,
+  });
+  vm.runInContext(read('backup-ui.js'), ctx);
+  ctx.bindBackupUI();
+  await ctx.window.refreshBackupPlans();
+  assert.equal($('backupPlans').children.length, 1);
+
+  // Verify then remove plan
+  const actions = $('backupPlans').children[0].children.find((c) => c.className === 'actions');
+  const verifyBtn = actions.children.find((b) => b.textContent === '验证归档');
+  verifyBtn.onclick();
+  await flush();
+  await flush();
+  assert.match($('backupPlans').children[0].children.map((c) => c.textContent).join(' '), /已验证 5 条消息/);
+
+  const details = $('backupPlans').children[0].children.find((c) => c.tagName === 'DETAILS');
+  const extra = details.children.find((c) => c.className === 'actions');
+  const removeBtn = extra.children.find((b) => b.textContent === '移除计划');
+  assert.equal(removeBtn.className, 'danger');
+  removeBtn.onclick();
+  await flush();
+  await flush();
+  assert.equal(removedId, 'plan-1');
+  assert.match($('backupPlans').children[0].className, /backup-empty-card/);
+});
+
+test('backup-ui wizard supports clickable steps, error retry, locked archived chats, and batch cap selection', async () => {
+  const { $, document } = createFakeDom(['backupPlans', 'backupWizard', 'backupWizardBody', 'backupWizardStep', 'backupWizardTrack', 'backupWizardNote', 'backupBack', 'backupNext', 'backupSaveOnly', 'btnCloseBackupWizard', 'btnNewBackup', 'btnBackupTasks', 'backupWizardTitle', 'backupPlanNote', 'backupIssueDialog', 'backupIssueBody', 'backupIssueNote', 'backupIssueTitle', 'backupIssuePrev', 'backupIssueNext']);
+  let calls = 0, savedPayload = null;
+  const nowSec = Math.floor(Date.now() / 1000);
+  const existingPlan = { id: 'p-existing', provider: 'wechat', name: '已建计划', chats: [{ id: 'c-locked', name: 'Locked Chat' }], root: '/tmp/other', types: ['text'], media: false, minutes: 60, enabled: true };
+  const manyChats = [
+    { id: 'c-locked', name: 'Locked Chat', isGroup: true, lastMessageTime: nowSec - 60 },
+    ...Array.from({ length: 505 }, (_, i) => ({ id: `c-${i}`, name: `Active Chat ${i}`, isGroup: i % 2 === 0, lastMessageTime: nowSec - (i + 1) * 60 })),
+  ];
+  const bridge = {
+    backupPlans: async () => ({ ok: true, plans: [existingPlan] }),
+    backupSource: async () => {
+      calls++;
+      if (calls === 1) return { ok: false, error: '微信未连接' };
+      return { ok: true, chats: manyChats };
+    },
+    backupChoose: async () => ({ ok: true, directory: '/tmp/bk-dir', grant: 'g1', available: 10 * 1024 ** 3 }),
+    backupSave: async (payload) => { savedPayload = payload; return { ok: true }; },
+    onBackupChange() {},
+  };
+  const ctx = vm.createContext({
+    $, document, window: { bridge }, bridge,
+    fmtTime: () => '12:00',
+    Option: function (text, value) { this.text = text; this.value = value; },
+    notifyApp() {},
+    confirmAction: async () => true,
+    switchPage() {},
+    setTimeout, clearTimeout,
+  });
+  vm.runInContext(read('backup-ui.js'), ctx);
+  ctx.bindBackupUI();
+
+  $('btnNewBackup').onclick();
+  await flush();
+  assert.match($('backupWizardNote').textContent, /微信未连接/);
+
+  // Click retry inside chat list empty error block
+  const stepBtns = $('backupWizardTrack').children.map((li) => li.children[0]);
+  assert.equal(stepBtns[4].disabled, true);
+
+  const retryBtn = $('backupWizardBody').children[1].children[2].children[0].children[1];
+  assert.equal(retryBtn.textContent, '重新读取');
+  await retryBtn.onclick();
+  await flush();
+  assert.equal($('backupNext').disabled, true);
+
+  // Re-read newly rendered chat list after retry
+  const chatList = $('backupWizardBody').children[1].children[2];
+  const lockedRow = chatList.children.find((el) => /is-archived/.test(el.className || ''));
+  assert.ok(lockedRow, 'locked archived chat row should be rendered');
+  assert.equal(lockedRow.children[0].disabled, true);
+
+  // Batch fill up to 500 skipping locked chats
+  const bulkBar = $('backupWizardBody').children[1].children[1];
+  const fillBtn = bulkBar.children[1].children[2];
+  assert.match(fillBtn.textContent, /按排序选满 500/);
+  fillBtn.onclick();
+  assert.equal($('backupNext').disabled, false);
+
+  assert.equal($('backupWizard').classList.contains('is-chat-step'), true);
+  assert.doesNotMatch(read('styles.css'), /\.backup-chat-row\s*>\s*span\s*\{/);
+
+  // Advance step by step and verify auto-fit height class toggles and content card icons exist
+  $('backupNext').onclick(); // step 1
+  assert.equal($('backupWizard').classList.contains('is-chat-step'), false);
+  const contentCard = $('backupWizardBody').children[1].children[1].children[0];
+  assert.equal(contentCard.children[0].className, 'backup-content-icon');
+  assert.equal(contentCard.children[0].children[0].tagName, 'SVG');
+  $('backupNext').onclick(); // step 2
+  assert.equal($('backupNext').disabled, true);
+  const dirPickBtn = $('backupWizardBody').children[0].children[1].children[1].children[0];
+  await dirPickBtn.onclick();
+  assert.equal($('backupNext').disabled, false);
+  $('backupNext').onclick(); // step 3
+  $('backupNext').onclick(); // step 4
+  assert.equal($('backupNext').disabled, true); // requires ack on new plan
+  const ackCheckbox = $('backupWizardBody').children[4].children[1];
+  ackCheckbox.checked = true;
+  ackCheckbox.onchange();
+  assert.equal($('backupNext').disabled, false);
+
+  // Jump directly back to step 0 using step track button
+  $('backupWizardTrack').children[0].children[0].onclick();
+  assert.match($('backupWizardStep').textContent, /第 1 \/ 5 步/);
+  $('backupWizardTrack').children[4].children[0].onclick();
+  assert.match($('backupWizardStep').textContent, /第 5 \/ 5 步/);
+  await $('backupSaveOnly').onclick();
+  assert.equal(savedPayload.ack, true);
+  assert.equal(savedPayload.run, false);
+  assert.equal(savedPayload.chats.length, 500);
+  assert.ok(!savedPayload.chats.includes('c-locked'));
+});
+
+test('api-audit-ui validates UUID requestId, loads pages, and rolls back capture on failure', async () => {
+  const { $, document } = createFakeDom(['apiAuditFilters', 'apiAuditPanel', 'apiAuditResults', 'apiAuditStatus', 'btnApiAuditNext', 'btnApiAuditPrevious', 'apiAuditDetailPane', 'btnCopyAuditRequestId', 'apiAuditCapture', 'apiAuditCaptureStatus', 'apiAuditDetailBody', 'apiAuditDetailTitle', 'apiAuditDetailSubtitle', 'apiAuditDetailFeedback', 'apiAuditPage', 'apiAuditRetention', 'apiAuditMoreCount', 'runtimeLogPanel', 'logStatus', 'btnApiAuditTab', 'btnRuntimeLogTab', 'btnRefreshApiAudit', 'btnCloseAuditDetail']);
+  const filterFields = new Map([
+    ['provider', { value: '' }], ['days', { value: '7' }], ['kind', { value: '' }], ['route', { value: '', append() {} }],
+    ['client', { value: '' }], ['outcome', { value: '' }], ['minMs', { value: '0' }], ['showHealth', { checked: false }], ['requestId', { value: '' }],
+  ]);
+  $('apiAuditFilters').elements = { namedItem: (name) => filterFields.get(name) };
+  let queries = 0;
+  const windowObj = {
+    bridge: {
+      apiCatalog: [{ id: 'status', title: '服务状态' }],
+      apiAudit: async () => {
+        queries++;
+        return { records: [{ id: '00000000-0000-0000-0000-000000000001', type: 'request', at: 1700000000000, route: 'status', outcome: 'ok', method: 'GET', status: 200 }], total: 1, next: null, writable: true, retentionDays: 30, maxRows: 1000, maxBytes: 1024 ** 2, routes: [{ id: 'status', title: '服务状态', path: '/api/v2/status' }], capture: false };
+      },
+      apiAuditDetail: async () => ({ payload: null }),
+      setApiAuditCapture: async () => ({ ok: false }),
+    },
+  };
+  const ctx = vm.createContext({
+    $, document, window: windowObj,
+    confirmAction: async () => true,
+    switchPage() {},
+    queueMicrotask,
+  });
+  vm.runInContext(read('api-audit-ui.js'), ctx);
+  ctx.bindApiAudit();
+  $('btnApiAuditTab').onclick();
+  await flush();
+  assert.equal(queries, 1);
+
+  filterFields.get('requestId').value = 'not-a-uuid';
+  $('apiAuditFilters').onsubmit({ preventDefault() {} });
+  assert.match($('apiAuditStatus').textContent, /完整的请求 ID/);
+
+  $('apiAuditCapture').checked = true;
+  await $('apiAuditCapture').onchange();
+  assert.equal($('apiAuditCapture').checked, false, 'failed save must revert capture checkbox');
+});
+
+test('summary-settings infers OpenAI compatible protocol from URL and preserves tested models', async () => {
+  const { $, document } = createFakeDom(['modelType', 'modelBase', 'modelProtocol', 'modelProtocolLabel', 'modelBaseLabel', 'modelKeyLabel', 'modelKey', 'modelClearKeyLabel', 'modelClearKey', 'modelTypeHint', 'modelEditor', 'modelEditorTitle', 'modelName', 'modelId', 'modelCatalog', 'modelEditorNote', 'summaryModelList', 'modelListNote', 'storageAiNote', 'storageAiRules', 'storageAiAdvice', 'storageAiImages', 'storageAiOcr', 'storageAiForm', 'btnNewSummaryModel', 'btnCloseModelEditor', 'btnModelCatalog', 'btnTestSummaryModel']);
+  const tabBtn = { addEventListener() {} };
+  document.querySelector = () => tabBtn;
+  const Option = function (text, value) { this.text = text; this.value = value; };
+  const windowObj = {
+    bridge: {
+      summaryModels: async () => ({ ok: true, models: [], defaultId: null }),
+      saveSummaryModel: async (input) => ({ ok: true, record: { id: 'm1', ...input }, models: [], defaultId: null }),
+      storageAiSettings: async () => ({ ok: true, config: { rules: '', advice: '', images: 'auto', ocr: 'auto' }, models: [] }),
+    },
+  };
+  const ctx = vm.createContext({ $, document, window: windowObj, Option, URL });
+  vm.runInContext(read('summary-settings.js'), ctx);
+  ctx.bindModelSettings();
+
+  $('modelType').value = 'compatible';
+  $('modelBase').value = 'https://example.test/v1/responses';
+  ctx.syncModelEditor();
+  assert.equal($('modelProtocol').value, 'openai/responses');
+  assert.equal($('modelProtocol').disabled, true);
+
+  ctx.renderModelSettings({
+    ok: true,
+    defaultId: 'm1',
+    models: [
+      { id: 'm1', name: 'Primary', model: 'gpt-5', remote: true, base: 'https://api.openai.com/v1', protocol: 'openai/responses', tested: true },
+      { id: 'm2', name: 'Local', model: 'qwen', remote: false, tested: false },
+    ],
+  });
+  assert.equal($('summaryModelList').children.length, 2);
+  ctx.editSummaryModel({ id: 'm2', name: 'Local', model: 'qwen', type: 'ollama', remote: false, tested: false });
+  assert.equal($('modelEditor').hidden, false);
+  assert.equal($('summaryModelList').children[1].classList.contains('is-editing'), true);
+  assert.equal($('summaryModelList').children[0].classList.contains('is-editing'), false);
+  $('btnCloseModelEditor').onclick();
+  assert.equal($('modelEditor').hidden, true);
+  assert.equal($('summaryModelList').children[1].classList.contains('is-editing'), false);
+});
+
+test('formatMessageText avoids double-replacing mentions containing another @id', () => {
+  const js = read('renderer.js');
+  const slice = js.slice(js.indexOf('function escapeHtml('), js.indexOf('const GROUP_AVATAR_TONES'))
+    + '\n' + js.slice(js.indexOf('function escapeRegExp('), js.indexOf('// ---- 页面切换'));
+  const ctx = vm.createContext({});
+  vm.runInContext(slice, ctx);
+  const formatted = ctx.formatMessageText('@u1 and @u2', [
+    { id: 'u1@c.us', name: 'Alice @u2' },
+    { id: 'u2@c.us', name: 'Bob' },
+  ]);
+  assert.equal(formatted, '@Alice @u2 and @Bob');
+});
+
+test('workspace.js supports single-chat Plan A search via chatId, index/loaded fallback, and jump highlight', async () => {
+  const { filters } = require('../src/shared/workspace-tools');
+  assert.equal(filters({ q: 'hi', chatId: '12345@g.us' }).chatId, '12345@g.us');
+  assert.equal(filters({ q: 'hi', chatId: 'bad\0id' }).chatId, undefined);
+  assert.equal(filters({ type: 'image_video' }).type, 'image_video');
+  assert.equal(filters({ type: 'link' }).type, 'link');
+
+  const ids = [
+    'workspaceKind', 'workspaceType', 'workspaceSearchDialog', 'workspaceSearchTitle',
+    'workspaceKindFilter', 'workspaceSearchNote', 'workspaceSearchScope', 'workspaceResults',
+    'btnWorkspaceSearch', 'workspaceSearchForm', 'btnRunSearch', 'workspaceQuery', 'workspaceSender',
+    'waMemberQuickBlock', 'waMemberList',
+  ];
+  const { $, document } = createFakeDom(ids);
+  const searchCalls = [];
+  const jumped = [];
+  const opened = [];
+  let mode = 'loaded';
+  const windowObj = {
+    bridge: {
+      workspaceSearch: async (input) => {
+        searchCalls.push(input);
+        if (mode === 'fallback') return { ok: false, error: 'Web 缓存未开启' };
+        return {
+          ok: true,
+          more: false,
+          hits: [{ chat: { id: 'c1@g.us', name: 'Ops Room', isGroup: true }, message: { id: 'm-old', body: 'older hit', time: '2026-01-01T00:00:00Z' } }],
+        };
+      },
+      searchIndexQuery: async (input) => {
+        searchCalls.push({ index: input });
+        return {
+          ok: true,
+          hits: [{ messageId: 'm-idx', body: 'indexed hit', sender: 'Bob', ts: 1700000100 }],
+        };
+      },
+    },
+  };
+  const ctx = vm.createContext({
+    $,
+    document,
+    window: windowObj,
+    latestStatus: { source: 'web', readyAt: 1 },
+    currentChatId: 'c1@g.us',
+    currentMessages: [],
+    allChats: [{ id: 'c1@g.us', name: 'Ops Room', isGroup: true }],
+    workspaceRevision: 0,
+    searchDays: 0,
+    recentDays: () => ({}),
+    chatLabel: (c) => c.name || c.id,
+    senderLabel: (m) => m.senderName || 'User',
+    fmtTime: (v) => String(v || ''),
+    mediaPlaceholder: () => '[Media]',
+    recordSpan: () => 'span',
+    selectConversationSource: () => {},
+    switchPage: () => {},
+    openChat: (c, id) => opened.push({ id, chatId: c.id }),
+    jumpToLoadedWaMessage: (id) => { jumped.push(id); return id === 'm-loaded'; },
+    searchLoadedWaMessages: () => [{ chat: { id: 'c1@g.us', name: 'Ops Room', isGroup: true }, message: { id: 'm-loaded', body: 'loaded hit', time: '2026-01-02T00:00:00Z' } }],
+  });
+  const src = fs.readFileSync(path.join(__dirname, '..', 'renderer', 'workspace.js'), 'utf8');
+  vm.runInContext(src.slice(src.indexOf('  let workspaceSearchChat = null;'), src.indexOf("  $('exportDialog').onclose")), ctx);
+
+  windowObj.openWhatsAppChatSearch({ id: 'c1@g.us', name: 'Ops Room', isGroup: true }, '部署');
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal($('workspaceSearchDialog').open, true);
+  assert.equal($('workspaceKindFilter').hidden, true);
+  assert.equal($('workspaceQuery').value, '部署');
+  assert.equal(searchCalls[0].chatId, 'c1@g.us');
+  assert.equal($('workspaceResults').children.length, 1);
+
+  $('workspaceResults').children[0].children[0].onclick();
+  assert.deepEqual(opened, [{ id: 'm-old', chatId: 'c1@g.us' }]);
+
+  mode = 'fallback';
+  windowObj.openWhatsAppChatSearch({ id: 'c1@g.us', name: 'Ops Room', isGroup: true }, 'loaded');
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal($('workspaceResults').children.length, 2);
+  $('workspaceResults').children[1].children[0].onclick();
+  assert.deepEqual(jumped, ['m-old', 'm-loaded']);
+});

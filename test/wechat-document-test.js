@@ -115,7 +115,7 @@ test('renderer can open only the verified attachment or reveal it; stale frames 
       return {};
     }})});
   t.after(()=>app.stop());await app.restore();const connectionId=app.status().connectionId;
-  const messages=await handlers.get('bridge:wx-messages')(null,'room',0,connectionId);
+  const messages=await handlers.get('bridge:wx-messages')(event,'room',0,connectionId);
   const [first,second]=messages.messages;assert.deepEqual(first.attachment,{name:title,size:5,openable:true});
   assert.equal(second.attachment.openable,false);
   const view=(input,e=event)=>handlers.get('bridge:wx-document')(e,{id:first.id,chatId:'room',connectionId,...input});

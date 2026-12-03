@@ -234,12 +234,15 @@ function createAuditStore(file, { now = Date.now, maxRows=MAX_ROWS, maxBytes=MAX
     if (active) { await active; if (pending.length) return flush(); return; }
     active=(async()=>{
       await ready;
-      const batch=pending; pending=[]; rows.push(...batch); prune();
+      const batch=pending; pending=[];
+      const cutoff = now() - 30 * DAY;
+      if (rows.length && (rows.length > maxRows || rows.at(-1).at < cutoff || rewrite)) prune();
       if (!batch.length && !rewrite) return;
       let temp;
       try {
         const text=batch.map(row=>JSON.stringify(row)+'\n').join('');
         if (rewrite || fileBytes+Buffer.byteLength(text)>maxBytes) {
+          rows.push(...batch); prune();
           const lines=[]; let bytes=0;
           for (const row of rows) {
             const line=JSON.stringify(row)+'\n', size=Buffer.byteLength(line);
@@ -258,6 +261,8 @@ function createAuditStore(file, { now = Date.now, maxRows=MAX_ROWS, maxBytes=MAX
             await h.writeFile(text);
           } finally { await h.close(); }
           fileBytes+=Buffer.byteLength(text);
+          rows.push(...batch);
+          if (rows.length > maxRows) prune();
         }
         writable=true;
       } catch { writable=false; missed+=batch.length; rewrite=true; }

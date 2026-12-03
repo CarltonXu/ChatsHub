@@ -81,7 +81,7 @@ test('dark mode separates menu rail, conversation list and reading pane with neu
   for(const name of ['surface','dark-inbox','dark-inbox-head','raised','selected-surface','sent-surface','primary-fill','ui-accent-wash']) {
     assert.match(dark[name],/^#([\da-f]{2})\1[\da-f]{2}$/i,name);
   }
-  assert.equal(dark['dark-rail'],'#4b4b53');
+  assert.equal(dark['dark-rail'],'#171718');
   assert.equal(dark['dark-inbox'],'#2f2f30');
   assert.equal(dark.surface,'#1e1e1f');
   assert.notEqual(dark['selected-surface'],dark['dark-inbox']);
@@ -98,6 +98,6 @@ test('dark mode separates menu rail, conversation list and reading pane with neu
   assert.match(css,/\.inbox-pane, \.inbox-foot \{ background: var\(--dark-inbox\)/);
   assert.match(css,/--ui-accent: #167b5d;/,'light theme keeps its green accent');
   const storageCss=read('renderer/storage-prototype.css');
-  assert.match(storageCss,/--sp-select: #0a8f5c;/);
+  assert.match(storageCss,/--sp-select: var\(--ui-accent\);/);
   assert.match(storageCss,/@media \(prefers-color-scheme: dark\)[\s\S]*?--sp-select: var\(--primary-fill\)/);
 });

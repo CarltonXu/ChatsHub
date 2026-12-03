@@ -12,6 +12,7 @@ let currentChatName = '';
 let currentChatIsGroup = false;
 let currentChat = null;
 let currentMessages = [];
+let renderedMessagesRef = null;
 let messageRequest = 0;
 let waMessageEdge;
 let currentThreadCached = false;
@@ -155,7 +156,7 @@ function setAvatar(element, name, url, group = false, id = name) {
   else delete element.dataset.avatarTone;
   element.textContent = group ? '' : initial;
   if (!urls.length) return;
-  for(const source of urls){const photo=document.createElement('img');photo.alt='';photo.addEventListener('error',()=>photo.remove(),{once:true});element.appendChild(photo);photo.src=source;}
+  for(const source of urls){if(typeof isAvatarPreviewUrl==='function'&&!isAvatarPreviewUrl(source))continue;const photo=document.createElement('img');photo.alt='';photo.addEventListener('error',()=>photo.remove(),{once:true});element.appendChild(photo);photo.src=source;}
 }
 
 function waDisplayName(value) {
@@ -172,16 +173,23 @@ function senderLabel(message, chatName, isGroup) {
   return name || chatName || author || '未知联系人';
 }
 
+function escapeRegExp(s) {
+  return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 function formatMessageText(text, mentions = []) {
-  let output = escapeHtml(text || '');
+  const output = escapeHtml(text || '');
+  if (!mentions?.length) return output;
+  const byId = new Map();
   for (const mention of mentions) {
     const id = String(mention.id || '').replace(/@c\.us$|@s\.whatsapp\.net$|@lid$/i, '');
     if (!id || !mention.name) continue;
     const safeId = escapeHtml(id);
-    const safeName = escapeHtml(mention.name);
-    output = output.replace(new RegExp(`@${safeId}(?!\\d)`, 'g'), `@${safeName}`);
+    if (!byId.has(safeId)) byId.set(safeId, escapeHtml(mention.name));
   }
-  return output;
+  if (!byId.size) return output;
+  const pattern = new RegExp(`@(${[...byId.keys()].map(escapeRegExp).join('|')})(?!\\d)`, 'g');
+  return output.replace(pattern, (_match, id) => `@${byId.get(id)}`);
 }
 
 // ---- 页面切换 ---------------------------------------------------------------
@@ -208,7 +216,7 @@ function switchPage(page, { automatic = false } = {}) {
     p.classList.toggle('active', p.id === `page-${page}`);
   });
   if (page === 'storage') void ensureWechatStorage?.();
-  if (page === 'api') { void refreshApiSources(); if (!readerSkill) void initReaderSkill(); }
+  if (page === 'api') { $('apiUptime').textContent = fmtUptime(); void refreshApiSources(); if (!readerSkill) void initReaderSkill(); }
   if (page === 'chats' && typeof ensureWechatConversations === 'function') ensureWechatConversations();
   if (page === 'chats') { queueMicrotask(() => openFirstWhatsAppChat()); updateThreadJumps(); }
   if (page === 'tasks' && typeof window.refreshExportTasks === 'function') void window.refreshExportTasks();
@@ -217,6 +225,7 @@ function switchPage(page, { automatic = false } = {}) {
   if (page === 'logs') {
     window.refreshAuditIfVisible?.();
     logAutoScroll = true;
+    updateLogText();
     updateLogScrollUI();
     logView.scrollTop = logView.scrollHeight;
   }
@@ -465,7 +474,7 @@ function renderConnectionPanel(st) {
   updateAddedSources();
   $('chatWaDot').className = $('chatWaDotInWx').className = `dot ${dotClass(state)}`;
   $('chatWa').title = $('chatWaInWx').title = `WhatsApp：${STATE_TEXT[state] || '未连接'}`;
-  $('topStatus').innerHTML = `<span class="dot ${dotClass(state)}"></span><span>${STATE_TEXT[state] || state}</span>`;
+  $('topStatus').innerHTML = `<span class="dot ${dotClass(state)}"></span><span>${escapeHtml(STATE_TEXT[state] || state)}</span>`;
 }
 
 function renderConnectionProgress(st) {
@@ -520,11 +529,12 @@ function updateProgressClock() {
   $('syncElapsed').textContent = `已用时 ${sec} 秒`;
 }
 
-async function refreshStatus() {
+async function refreshStatus(reportError = false) {
   let st;
   try {
     st = await window.bridge.getStatus();
   } catch (e) {
+    if (reportError) notifyApp('未能获取连接状态，请稍后重试。', 'error');
     return;
   }
   applyStatus(st);
@@ -775,44 +785,52 @@ function renderChatProgress() {
 }
 
 async function refreshChats(force = false, quiet = false) {
-  if (currentState !== 'ready' || chatRequest) return;
-  const request = {};
+  if (currentState !== 'ready') return;
+  if (chatRequest) {
+    if (!force || chatRequest.force) return chatRequest.promise;
+    await chatRequest.promise;
+    if (currentState !== 'ready' || chatRequest) return;
+  }
+  const request = { force: !!force, promise: null };
   chatRequest = request;
   if(!quiet){
     chatProgress = { stage: 'reading', detail: '准备向 Web 客户端读取会话' };
     renderChatProgress();
   }
-  const r = await window.bridge.getChats(force, quiet).catch((e) => ({ ok: false, error: e.message }));
-  if (chatRequest !== request) return;
-  chatRequest = null;
-  if (!r.ok) {
-    if ((!quiet||!chatResult?.ok)&&chatProgress?.stage !== 'failed') chatProgress = { stage: 'failed', failedStage: 'reading', detail: `读取失败：${r.error}` };
-  } else {
-    chatResult = r;
-    $('chatSourceLabel').textContent = workspaceSourceLabel(latestStatus, r.cached);
-    const previous = new Map(allChats.map(c=>[c.id,c]));
-    const next = (r.chats||[]).map(c=>{
-      const old=previous.get(c.id);
-      if(!old)return c;
-      return {...c,avatarUrl:c.avatarUrl||old.avatarUrl,
-        lastMessage:c.lastMessageId && c.lastMessageId===old.lastMessageId && c.lastMessage
-          ? mergeWhatsAppMessage(old.lastMessage,c.lastMessage) : c.lastMessage};
-    });
-    const unchanged=quiet&&allChats.length===next.length&&next.every((c,i)=>{
-      const old=allChats[i];
-      return c.id===old.id&&c.name===old.name&&c.unreadCount===old.unreadCount&&c.lastMessageId===old.lastMessageId&&c.lastMessageTime===old.lastMessageTime
-        &&c.lastMessage?.body===old.lastMessage?.body&&c.lastMessage?.senderName===old.lastMessage?.senderName&&c.lastMessage?.type===old.lastMessage?.type;
-    });
-    allChats=next;
-    conversationUnread.observe(waUnreadScope(),allChats);
-    if (currentChatId) {
-      currentChat = allChats.find((chat) => chat.id === currentChatId) || currentChat;
+  request.promise = (async () => {
+    const r = await window.bridge.getChats(force, quiet).catch((e) => ({ ok: false, error: e.message }));
+    if (chatRequest !== request) return;
+    chatRequest = null;
+    if (!r.ok) {
+      if ((!quiet||!chatResult?.ok)&&chatProgress?.stage !== 'failed') chatProgress = { stage: 'failed', failedStage: 'reading', detail: `读取失败：${r.error}` };
+    } else {
+      chatResult = r;
+      $('chatSourceLabel').textContent = workspaceSourceLabel(latestStatus, r.cached);
+      const previous = new Map(allChats.map(c=>[c.id,c]));
+      const next = (r.chats||[]).map(c=>{
+        const old=previous.get(c.id);
+        if(!old)return c;
+        return {...c,avatarUrl:c.avatarUrl||old.avatarUrl,
+          lastMessage:c.lastMessageId && c.lastMessageId===old.lastMessageId && c.lastMessage
+            ? mergeWhatsAppMessage(old.lastMessage,c.lastMessage) : c.lastMessage};
+      });
+      const unchanged=quiet&&allChats.length===next.length&&next.every((c,i)=>{
+        const old=allChats[i];
+        return c.id===old.id&&c.name===old.name&&c.unreadCount===old.unreadCount&&c.lastMessageId===old.lastMessageId&&c.lastMessageTime===old.lastMessageTime
+          &&c.lastMessage?.body===old.lastMessage?.body&&c.lastMessage?.senderName===old.lastMessage?.senderName&&c.lastMessage?.type===old.lastMessage?.type;
+      });
+      allChats=next;
+      conversationUnread.observe(waUnreadScope(),allChats);
+      if (currentChatId) {
+        currentChat = allChats.find((chat) => chat.id === currentChatId) || currentChat;
+      }
+      if(!unchanged)renderChatList();
+      openFirstWhatsAppChat();
     }
-    if(!unchanged)renderChatList();
-    openFirstWhatsAppChat();
-  }
-  renderChatProgress();
-  if (livePending) void refreshLiveData();
+    renderChatProgress();
+    if (livePending) void refreshLiveData();
+  })();
+  return request.promise;
 }
 
 function mediaPlaceholder(m) {
@@ -826,6 +844,7 @@ function mediaPlaceholder(m) {
 }
 
 function showThreadNotice(title, detail) {
+  renderedMessagesRef = null;
   const notice = document.createElement('div');
   notice.className = 'message-placeholder';
   const heading = document.createElement('strong');
@@ -853,8 +872,6 @@ function resetThread() {
   $('threadAvatar').classList.remove('is-group');
   $('messageSearch').value = '';
   $('messageSearch').disabled = true;
-  $('btnLoadAllMessages').disabled = true;
-  $('btnLoadAllMessages').textContent = '读取历史';
   showThreadNotice('选择一个会话', '从左侧列表打开最近的聊天记录。');
 }
 
@@ -867,7 +884,7 @@ function updateThreadJumps() {
   const below = list.scrollHeight - list.clientHeight - above;
   const threshold = 32;
   $('btnOldestMessage').hidden = !visible || above <= threshold;
-  const latestLabel = threadContext ? '返回会话最新消息' : $('messageSearch').value.trim() ? '跳到最后一条匹配记录' : '跳到最新消息';
+  const latestLabel = threadContext ? '返回会话最新消息' : '跳到最新消息';
   const newest = $('btnNewestMessage');
   newest.hidden = !visible || (!threadContext && below <= threshold);
   if (newest.title !== latestLabel) {
@@ -875,7 +892,7 @@ function updateThreadJumps() {
     newest.setAttribute('aria-label', latestLabel);
   }
   const oldest = $('btnOldestMessage');
-  const oldestLabel = $('messageSearch').value.trim() ? '跳到第一条匹配记录' : '跳到最早已读消息';
+  const oldestLabel = '跳到最早已读消息';
   if (oldest.title !== oldestLabel) {
     oldest.title = oldestLabel;
     oldest.setAttribute('aria-label', oldestLabel);
@@ -883,14 +900,14 @@ function updateThreadJumps() {
   if (waViewedUnread && waViewedUnread.id === currentChatId && !threadLoading && atUnreadEdge({
     visible:currentPage === 'chats' && !$('waWorkspace').hidden && !document.hidden && !isSummaryPaneActive('whatsapp'),
     focused:document.hasFocus(), blocked:!!document.querySelector('dialog[open]'),
-    historical:threadContext, filtered:$('messageSearch').value.trim(), height:list.clientHeight, below,
+    historical:threadContext, filtered:false, height:list.clientHeight, below,
   }) && conversationUnread.read(waUnreadScope(),waViewedUnread,currentChat)) clearConversationBadge($('chatList'),currentChatId);
 }
 
 function jumpThread(toEnd) {
   const list = $('messageList');
   list.focus({ preventScroll: true });
-  if (toEnd && !$('messageSearch').value.trim()) { scrollToNewest(); return; }
+  if (toEnd) { scrollToNewest(); return; }
   waMessageEdge.pause();
   list.scrollTo({ top: toEnd ? list.scrollHeight : 0,
     behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
@@ -977,45 +994,150 @@ async function loadThreadImage(m, button) {
   }
   const openPreview = button.isConnected;
   // Keep only the most recently requested Web image in memory.
-  for (const item of currentMessages) if (item !== message && item.mediaDataUrl) item.mediaDataUrl = null;
+  for (const item of currentMessages) {
+    if (item === message || !item.mediaDataUrl) continue;
+    item.mediaDataUrl = null;
+    if (!item.mediaUrl && item.id && latestStatus?.source !== 'desktop') {
+      const otherRow = $('messageStack').querySelector(`article[data-message-id="${CSS.escape(item.id)}"] .message-media-button`);
+      if (otherRow) otherRow.replaceWith(createThreadLoadImageButton(item));
+    }
+  }
   message.mediaDataUrl = r.url;
-  renderMessages({ preserve: true });
+  if (openPreview) {
+    button.replaceWith(createThreadImageButton(message, r.url));
+    updateThreadJumps();
+  } else {
+    renderMessages({ preserve: true });
+  }
   if (openPreview && $('page-chats').classList.contains('active') && !document.querySelector('dialog[open]')) showImage(message);
 }
 
+function createThreadLoadImageButton(message) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'load-thread-image quiet';
+  button.textContent = '读取图片';
+  button.onclick = () => void loadThreadImage(message, button);
+  return button;
+}
+
+function bindThreadImageButton(button, message) {
+  button.onclick = () => showImage(message);
+  const img = button.firstElementChild;
+  if (!img) return;
+  img.addEventListener('load', updateThreadJumps, { once: true });
+  img.addEventListener('error', () => {
+    const fallback = document.createElement('span');
+    fallback.className = 'msg-media';
+    fallback.textContent = '图片无法读取';
+    button.replaceWith(fallback);
+    updateThreadJumps();
+  }, { once: true });
+}
+
+function createThreadImageButton(message, url) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'message-media-button';
+  button.setAttribute('aria-label', '放大图片');
+  const img = document.createElement('img');
+  img.className = 'message-media-image';
+  img.alt = '图片消息';
+  img.loading = 'lazy';
+  img.src = url;
+  button.append(img);
+  bindThreadImageButton(button, message);
+  return button;
+}
+
+function messageSearchIndexText(m) {
+  return [m.body, m.senderName, m.author, m.from, m.hasMedia ? mediaPlaceholder(m) : '']
+    .map((value) => String(value || ''))
+    .join('\n')
+    .toLowerCase();
+}
+
+function searchLoadedWaMessages({ q = '', sender = '', type = '', from = 0, until = 0 } = {}) {
+  const needle = String(q || '').trim().toLowerCase();
+  const senderNeedle = String(sender || '').trim().toLowerCase();
+  const typeFilter = String(type || '').trim();
+  const hits = [];
+  for (let i = currentMessages.length - 1; i >= 0; i--) {
+    const m = currentMessages[i];
+    if (needle && !messageSearchIndexText(m).includes(needle)) continue;
+    if (senderNeedle) {
+      const label = [m.fromMe ? (latestStatus?.me?.pushname || '我') : senderLabel(m, currentChatName, currentChatIsGroup), m.senderNumber, m.author, m.from]
+        .filter(Boolean).join('\n').toLowerCase();
+      if (!label.includes(senderNeedle)) continue;
+    }
+    if (typeFilter && typeFilter !== 'all') {
+      if (typeFilter === 'image_video' && !['image', 'video'].includes(m.type)) continue;
+      else if (typeFilter === 'link' && !/https?:\/\/\S+/i.test(String(m.body || ''))) continue;
+      else if (typeFilter === 'media' && !m.hasMedia) continue;
+      else if (!['image_video', 'link', 'media'].includes(typeFilter) && m.type !== typeFilter) continue;
+    }
+    const ts = Number.isSafeInteger(m.timestamp) ? m.timestamp : (m.time ? Math.floor(+new Date(m.time) / 1000) : 0);
+    if (from && ts && ts < from) continue;
+    if (until && ts && ts > until) continue;
+    hits.push({ chat: currentChat, message: m });
+    if (hits.length >= 100) break;
+  }
+  return hits;
+}
+
+function jumpToLoadedWaMessage(id) {
+  if (!id) return false;
+  focusedMessageId = id;
+  focusScrollPending = false;
+  const stack = $('messageStack');
+  let targetRow = null;
+  for (const node of [...(stack?.children || [])]) {
+    if (node.classList?.contains('message-search-hit')) node.classList.remove('message-search-hit');
+    if (node.dataset?.messageId === id) targetRow = node;
+  }
+  if (!targetRow) return false;
+  targetRow.classList?.add('message-search-hit');
+  waMessageEdge?.pause?.();
+  targetRow.scrollIntoView?.({ block: 'center', behavior: 'instant' });
+  targetRow.tabIndex = -1;
+  targetRow.focus?.({ preventScroll: true });
+  updateThreadJumps();
+  return true;
+}
+
 function renderMessages({ preserve = false, anchor = null } = {}) {
-  const query = $('messageSearch').value.trim().toLowerCase();
   const list = $('messageList'), stack = $('messageStack');
+  const workspaceVisible = !$('waWorkspace').hidden && currentPage === 'chats';
   const lastScroll = list.scrollTop;
   const follow = list.scrollHeight - list.clientHeight - lastScroll < 80;
   $('btnExportThread').disabled = !currentMessages.length;
   $('btnSummarizeThread').disabled = !currentChatId || !window.bridge.prepareSummary || currentState !== 'ready';
   updateThreadCoverage();
-  const visible = currentMessages.filter((m) => !query || [m.body, m.senderName, m.author, m.from, m.hasMedia ? mediaPlaceholder(m) : ''].some((value) => String(value || '').toLowerCase().includes(query)));
-  $('threadMatch').hidden = !query;
-  $('threadMatch').textContent = query ? `匹配 ${visible.length} 条` : '';
-  if (!visible.length) {
-    showThreadNotice(query ? '没有匹配的消息' : '暂无消息', query ? '仅搜索当前已加载的记录。' : '这段会话没有返回最近消息。');
+  if (!currentMessages.length) {
+    $('threadMatch').hidden = true;
+    $('threadMatch').textContent = '';
+    showThreadNotice('暂无消息', '这段会话没有返回最近消息。');
     return;
   }
-  stack.replaceChildren();
-  let previousDay, restoredRow;
-  for (const m of visible) {
+  const buildMessageRow = (m, previousDay) => {
+    const searchText = messageSearchIndexText(m);
     const date = m.time ? new Date(m.time) : null;
+    const timestamp = Number.isSafeInteger(m.timestamp) && m.timestamp > 0 ? m.timestamp : (date && Number.isFinite(+date) ? Math.floor(+date / 1000) : 0);
     const day = threadDayLabel(date);
+    let daySeparator = null;
     if (day && day !== previousDay) {
-      const separator = document.createElement('div');
-      separator.className = 'message-day';
-      separator.textContent = day;
-      stack.appendChild(separator);
+      daySeparator = document.createElement('div');
+      daySeparator.className = 'message-day';
+      daySeparator.textContent = day;
       previousDay = day;
     }
     const div = document.createElement('article');
     div.className = m.fromMe ? 'msg me' : 'msg';
+    div.hidden = false;
+    div.__searchText = searchText;
+    if (timestamp > 0) div.dataset.timestamp = String(timestamp);
     if (m.id) div.dataset.messageId = m.id;
-    if (anchor?.id === m.id) restoredRow = div;
-    const me = latestStatus?.me;
-    const sender = m.fromMe ? me?.pushname || '我' : senderLabel(m, currentChatName, currentChatIsGroup);
+    const sender = m.fromMe ? latestStatus?.me?.pushname || '我' : senderLabel(m, currentChatName, currentChatIsGroup);
     const when = threadClockLabel(date);
     const number = !m.fromMe && m.senderNumber && m.senderNumber!==sender ? `<span class="sender-number">${escapeHtml(m.senderNumber)}</span>` : '';
     const imageUrl = m.mediaDataUrl || m.mediaUrl;
@@ -1026,19 +1148,53 @@ function renderMessages({ preserve = false, anchor = null } = {}) {
     const fetchImage = div.querySelector('.load-thread-image');
     if (fetchImage) fetchImage.onclick = () => void loadThreadImage(m, fetchImage);
     const image = div.querySelector('.message-media-button');
-    if (image) {
-      image.onclick = () => showImage(m);
-      image.firstElementChild.addEventListener('load', updateThreadJumps, { once: true });
-      image.firstElementChild.addEventListener('error', () => {
-        const fallback = document.createElement('span'); fallback.className = 'msg-media'; fallback.textContent = '图片无法读取'; image.replaceWith(fallback);
-        updateThreadJumps();
-      }, { once: true });
-    }
+    if (image) bindThreadImageButton(image, m);
     if (focusedMessageId && m.id === focusedMessageId) div.classList.add('message-search-hit');
     const avatar = createMessageAvatar(sender, m.fromMe ? latestStatus?.me?.avatarUrl || m.avatarUrl : m.avatarUrl);
     div.prepend(avatar);
-    stack.appendChild(div);
+    return { day: previousDay, daySeparator, div };
+  };
+  const canAppendTail = preserve && !anchor && renderedMessagesRef
+    && currentMessages.length > renderedMessagesRef.length
+    && renderedMessagesRef.every((row, idx) => row === currentMessages[idx])
+    && stack.children.length > 0 && !stack.querySelector('.message-placeholder');
+  if (canAppendTail) {
+    const fragment = document.createDocumentFragment();
+    let previousDay = '';
+    for (let i = stack.children.length - 1; i >= 0; i--) {
+      if (stack.children[i].className === 'message-day') { previousDay = stack.children[i].textContent; break; }
+    }
+    for (let i = renderedMessagesRef.length; i < currentMessages.length; i++) {
+      const built = buildMessageRow(currentMessages[i], previousDay);
+      previousDay = built.day;
+      if (built.daySeparator) fragment.appendChild(built.daySeparator);
+      fragment.appendChild(built.div);
+    }
+    stack.appendChild(fragment);
+    renderedMessagesRef = currentMessages;
+    $('threadMatch').hidden = true;
+    $('threadMatch').textContent = '';
+    if (workspaceVisible) {
+      if (follow) scrollToNewest();
+      else { waMessageEdge.pause(); list.scrollTop = lastScroll; }
+      updateThreadJumps();
+    }
+    return;
   }
+  const fragment = document.createDocumentFragment();
+  let previousDay, restoredRow;
+  for (const m of currentMessages) {
+    const built = buildMessageRow(m, previousDay);
+    previousDay = built.day;
+    if (built.daySeparator) fragment.appendChild(built.daySeparator);
+    if (anchor?.id === m.id) restoredRow = built.div;
+    fragment.appendChild(built.div);
+  }
+  $('threadMatch').hidden = true;
+  $('threadMatch').textContent = '';
+  stack.replaceChildren(fragment);
+  renderedMessagesRef = currentMessages;
+  if (!workspaceVisible) return;
   const hit = list.querySelector('.message-search-hit');
   if (hit && focusScrollPending) {
     waMessageEdge.pause();
@@ -1048,8 +1204,8 @@ function renderMessages({ preserve = false, anchor = null } = {}) {
     focusScrollPending = false;
   }
   else if (restoredRow) { waMessageEdge.pause(); list.scrollTop = restoredRow.offsetTop - anchor.offset; }
-  else if (preserve && (query || !follow)) { waMessageEdge.pause(); list.scrollTop = lastScroll; }
-  else if (query || threadContext) { waMessageEdge.pause(); list.scrollTop = 0; }
+  else if (preserve && !follow) { waMessageEdge.pause(); list.scrollTop = lastScroll; }
+  else if (threadContext) { waMessageEdge.pause(); list.scrollTop = 0; }
   else scrollToNewest();
   updateThreadJumps();
 }
@@ -1067,9 +1223,8 @@ async function loadMessages(chat, live = false, refId = null) {
     waHistoryOffset = 0; waHistoryFailed = false; waHistoryLimited = false;
     threadContext = !!focusedMessageId;
     currentThreadCached = threadContext && latestStatus?.source !== 'desktop';
-    $('btnExportThread').disabled = $('btnLoadAllMessages').disabled = true;
+    $('btnExportThread').disabled = true;
     $('btnSummarizeThread').disabled = !window.bridge.prepareSummary || currentState !== 'ready';
-    $('btnLoadAllMessages').textContent = '读取历史';
     $('threadTools').hidden = false;
     $('threadMatch').hidden = true;
     currentChatIsGroup = !!chat.isGroup;
@@ -1116,7 +1271,6 @@ async function loadMessages(chat, live = false, refId = null) {
     if (!current()) return;
     if (!r?.ok) {
       threadStage = currentMessages.length ? '更新失败，保留已读记录' : '读取失败';
-      $('btnLoadAllMessages').disabled = false;
       updateThreadCoverage();
       if (!currentMessages.length) {
         showThreadNotice('读取消息失败', r?.error && !['source_changed','whatsapp_not_ready'].includes(r.error) ? r.error : '请重试读取；如果仍失败，请到「设置 → 数据源」检查连接。');
@@ -1139,8 +1293,6 @@ async function loadMessages(chat, live = false, refId = null) {
       }
       currentMessages=mergeThread(r.contiguous===false?[]:previous,next);
       $('messageSearch').disabled=!currentMessages.length;
-      $('btnLoadAllMessages').disabled=threadComplete;
-      $('btnLoadAllMessages').textContent=threadComplete?'已到边界':'读取历史';
       const changed=previous.length!==currentMessages.length||currentMessages.some((m,i)=>{
         const p=previous[i];
         return m.id!==p.id||m.body!==p.body||m.type!==p.type||m.senderName!==p.senderName||m.senderNumber!==p.senderNumber;
@@ -1157,8 +1309,6 @@ async function loadMessages(chat, live = false, refId = null) {
     currentThreadCached = currentThreadCached && older.length > 0;
     threadComplete = threadComplete || !!r.complete;
     $('messageSearch').disabled = !currentMessages.length;
-    $('btnLoadAllMessages').disabled = threadComplete;
-    $('btnLoadAllMessages').textContent = threadComplete ? '已到边界' : '读取历史';
     renderMessages({ preserve: live });
   } finally {
     if (request === messageRequest) { threadLoading = false; updateThreadJumps(); if (livePending) void refreshLiveData(); }
@@ -1332,10 +1482,11 @@ function updateLogScrollUI() {
 }
 
 function updateLogText() {
+  if (currentPage !== 'logs') return;
   const scroll = logView.scrollTop;
   const lines = $('logShowDetails').checked ? detailedLogLines : logLines;
   logView.textContent = lines.join('\n') || '暂无日志';
-  if (currentPage === 'logs') logView.scrollTop = logAutoScroll ? logView.scrollHeight : scroll;
+  logView.scrollTop = logAutoScroll ? logView.scrollHeight : scroll;
 }
 function renderLogs(snapshot) {
   if (snapshot.revision <= logRevision) return;
@@ -1418,14 +1569,19 @@ function bindEvents() {
   document.querySelectorAll('.nav-item[data-page]').forEach((b) => {
     b.onclick = () => switchPage(b.dataset.page);
   });
+  window.bindGlobalShortcuts?.({ getCurrentPage: () => currentPage, switchPage });
 
+  let chatSearchTimer = null;
   $('chatSearch').oninput = (e) => {
-    chatSearchQuery = e.target.value;
-    renderChatList();
+    chatSearchQuery = e?.target ? e.target.value : $('chatSearch').value;
+    clearTimeout(chatSearchTimer);
+    if (!e || !chatSearchQuery.trim()) { renderChatList(); return; }
+    chatSearchTimer = setTimeout(renderChatList, 120);
   };
   $('btnRefreshChats').onclick = async () => {
+    const selectedChat = currentChat;
     await refreshChats(true);
-    if (latestStatus?.source === 'desktop' && currentChat) await loadMessages(currentChat);
+    if (latestStatus?.source === 'desktop' && selectedChat && currentChatId === selectedChat.id && !threadContext) await loadMessages(selectedChat);
   };
   async function changeSource(action) {
     const buttons = document.querySelectorAll('[data-source], #btnChooseDesktopDb, #btnDefaultDesktopDb, #btnProbeDesktop');
@@ -1439,10 +1595,10 @@ function bindEvents() {
     finally { buttons.forEach((button) => { button.disabled = false; }); }
   }
   document.querySelectorAll('[data-source]').forEach((button) => {
-    button.onclick = () => {
+    button.onclick = async () => {
       if (button.dataset.source === latestStatus?.source) return;
       const label = button.dataset.source === 'desktop' ? 'WhatsApp Desktop 本地数据库' : 'WhatsApp Web 扫码连接';
-      if (!confirm(`切换到「${label}」会重启本地 API，并清空当前页面缓存。是否继续？`)) return;
+      if (!await confirmAction({ title: '切换数据源', message: `切换到「${label}」会重启本地 API，并清空当前页面缓存。是否继续？`, confirmText: '切换数据源' })) return;
       void changeSource(() => window.bridge.setSource(button.dataset.source));
     };
   });
@@ -1453,13 +1609,15 @@ function bindEvents() {
   $('btnChooseDesktopDb').onclick = () => changeSource(() => window.bridge.chooseDesktopDb());
   $('btnDefaultDesktopDb').onclick = () => changeSource(() => window.bridge.useDefaultDesktopDb());
   $('btnProbeDesktop').onclick = () => changeSource(() => window.bridge.probeDesktop());
-  $('messageSearch').oninput = () => renderMessages();
+  $('messageSearch').onclick = () => {
+    if (currentChat) window.openWhatsAppChatSearch?.(currentChat, '');
+  };
   const list = $('messageList');
   list.addEventListener('scroll', updateThreadJumps, { passive: true });
   window.addEventListener('focus', updateThreadJumps);
   document.addEventListener('visibilitychange', updateThreadJumps);
   waMessageEdge = bindLatestMessageEdge(list, $('messageStack'), updateThreadJumps,
-    () => !threadContext && !$('messageSearch').value.trim() && !threadLoading);
+    () => !threadContext && !threadLoading);
   $('btnOldestMessage').onclick = () => jumpThread(false);
   $('btnNewestMessage').onclick = () => {
     if (threadContext && currentChat) { openChat(currentChat); list.focus({ preventScroll: true }); }
@@ -1467,14 +1625,11 @@ function bindEvents() {
   };
   async function loadEarlier(automatic = false) {
     if (!currentChatId || threadLoading || threadContext || threadComplete || waHistoryLimited || !currentMessages.length
-      || (automatic && (waHistoryFailed || $('messageSearch').value.trim()))) return;
+      || (automatic && waHistoryFailed)) return;
     waMessageEdge.pause();
     const requestedChat = currentChatId;
     const request = ++messageRequest;
-    const btn = $('btnLoadAllMessages');
-    btn.disabled = true;
     threadLoading = true;
-    btn.textContent = '读取中…';
     threadStage = '正在向来源读取更早的记录…'; updateThreadCoverage();
     const r = await window.bridge.getMessages(requestedChat, 100, waHistoryOffset).catch(() => null);
     if (request !== messageRequest || requestedChat !== currentChatId) return;
@@ -1486,22 +1641,14 @@ function bindEvents() {
       waHistoryLimited = r.historyLimited === true;
       threadComplete = !waHistoryLimited && (!!r.complete || !older.length);
       threadStage = '';
-      const anchor = readingAnchor(list, $('messageStack'));
+      const anchor = !$('waWorkspace').hidden && currentPage === 'chats' ? readingAnchor(list, $('messageStack')) : null;
       currentMessages = mergeThread(older, currentMessages);
-      btn.disabled = threadComplete || waHistoryLimited;
-      btn.textContent = waHistoryLimited ? '达到上限' : threadComplete ? '已到边界' : '读取历史';
-      renderMessages({ preserve: true, anchor });
+      renderMessages({ preserve: !!anchor, anchor });
     } else {
-      btn.disabled = false;
-      btn.textContent = '重试读取';
       threadStage = '历史读取失败，保留已加载消息'; updateThreadCoverage();
     }
     if (livePending) void refreshLiveData();
   }
-  $('btnLoadAllMessages').onclick = () => {
-    if (!currentMessages.length && currentChat && !threadLoading) openChat(currentChat);
-    else void loadEarlier();
-  };
   let lastHistoryScroll = 0;
   list.addEventListener('scroll', () => {
     const top = Math.max(0, list.scrollTop), movingUp = top < lastHistoryScroll;
@@ -1570,25 +1717,30 @@ function bindEvents() {
   $('btnConnectionAction').onclick = async () => {
     const btn = $('btnConnectionAction');
     btn.disabled = true;
-    if (latestStatus?.source !== 'desktop' && (currentState === 'qr' || (currentState === 'init' && latestStatus?.browser?.diagnostics?.officialLogin))) {
-      try {
-        const result = await window.bridge.waFocusLogin();
-        if (!result.ok) notifyApp('扫码窗口已不可用，请重试连接。','error');
-      } catch { notifyApp('无法切回扫码窗口。','error'); }
-    } else if (currentState === 'ready') {
-      selectConversationSource('whatsapp',{remember:true});
-      switchPage('chats');
-
-    } else if (latestStatus?.source !== 'desktop' && (['auth_failure','disconnected'].includes(currentState) || latestStatus?.browser?.stage === 'awaiting-login')) {
-      try {
-        const result = await window.bridge.waOpenLogin();
-        if (!result.ok) notifyApp(result.error || '无法启动浏览器登录。','error');
-      } catch { notifyApp('无法启动浏览器登录。','error'); }
-    } else if (currentState === 'disconnected' || latestStatus?.startFailure) {
-      await window.bridge.restartService();
+    try {
+      if (latestStatus?.source !== 'desktop' && (currentState === 'qr' || (currentState === 'init' && latestStatus?.browser?.diagnostics?.officialLogin))) {
+        try {
+          const result = await window.bridge.waFocusLogin();
+          if (!result.ok) notifyApp('扫码窗口已不可用，请重试连接。','error');
+        } catch { notifyApp('无法切回扫码窗口。','error'); }
+      } else if (currentState === 'ready') {
+        selectConversationSource('whatsapp',{remember:true});
+        switchPage('chats');
+      } else if (latestStatus?.source !== 'desktop' && (['auth_failure','disconnected'].includes(currentState) || latestStatus?.browser?.stage === 'awaiting-login')) {
+        try {
+          const result = await window.bridge.waOpenLogin();
+          if (!result.ok) notifyApp(result.error || '无法启动浏览器登录。','error');
+        } catch { notifyApp('无法启动浏览器登录。','error'); }
+      } else if (currentState === 'disconnected' || latestStatus?.startFailure) {
+        const result = await window.bridge.restartService();
+        if (result && !result.ok) notifyApp(result.error || '未能重启服务。', 'error');
+      }
+      await refreshStatus(true);
+    } catch {
+      notifyApp('操作未能完成，请重试。', 'error');
+    } finally {
+      btn.disabled = false;
     }
-    await refreshStatus();
-    btn.disabled = false;
   };
   $('waBrowserMode').onchange = updateWaBrowserButton;
   $('waBrowserApply').onclick = async () => {
@@ -1615,18 +1767,27 @@ function bindEvents() {
     try { await window.bridge.copyText(report); notifyApp('连接诊断摘要已复制。'); }
     catch { notifyApp('未能复制诊断摘要。','error'); }
   };
+  let tokenRequest = 0;
   $('btnToggleToken').onclick = async () => {
+    const req = ++tokenRequest;
     if (tokenRevealed) {
       tokenRevealed = false;
       $('btnToggleToken').textContent = '显示';
       await refreshStatus();
       return;
     }
-    const r = await window.bridge.revealToken();
-    if (r && r.token) {
-      tokenRevealed = true;
-      $('tokenDisplay').textContent = r.token;
-      $('btnToggleToken').textContent = '隐藏';
+    try {
+      const r = await window.bridge.revealToken();
+      if (req !== tokenRequest || tokenRevealed) return;
+      if (r && r.token) {
+        tokenRevealed = true;
+        $('tokenDisplay').textContent = r.token;
+        $('btnToggleToken').textContent = '隐藏';
+      } else {
+        notifyApp('未能读取 Token，请重试。', 'error');
+      }
+    } catch {
+      if (req === tokenRequest) notifyApp('未能读取 Token，请重试。', 'error');
     }
   };
   $('btnCopyToken').onclick = async () => {
@@ -1635,7 +1796,8 @@ function bindEvents() {
     catch { note.textContent = '复制失败'; }
   };
   $('btnRegenToken').onclick = async () => {
-    if (!confirm('重新生成 Token 后服务会自动重启，旧 Token 立即失效。确定吗？')) return;
+    if (!await confirmAction({ title: '重新生成 API Token', message: '重新生成 Token 后服务会自动重启，旧 Token 立即失效。确定吗？', confirmText: '重新生成', danger: true })) return;
+    tokenRequest++;
     const btn = $('btnRegenToken');
     btn.disabled = true;
     const note = $('tokenNote');
@@ -1660,7 +1822,7 @@ function bindEvents() {
   $('btnSettingsWaShare').onclick = async () => {
     if (waApiAccessPending || latestStatus?.state !== 'ready') return;
     const enabled = latestStatus?.apiAccess?.whatsapp !== true;
-    if (enabled && !confirm('允许能访问 API 且持有有效 Token 的客户端读取当前 WhatsApp 数据源吗？')) return;
+    if (enabled && !await confirmAction({ title: '开放 WhatsApp API 权限', message: '允许能访问 API 且持有有效 Token 的客户端读取当前 WhatsApp 数据源吗？', confirmText: '允许读取' })) return;
     waApiAccessPending = true;
     renderWaApiAccess(latestStatus);
     try {
@@ -1689,7 +1851,7 @@ function bindEvents() {
   };
   const loadApiHostOptions = async () => {
     const result = await window.bridge.apiHostOptions().catch(() => ({ ok: false }));
-    if (!result.ok) return;
+    if (!result.ok) { $('apiHostNote').textContent = '无法加载本机监听地址列表。'; return; }
     $('apiHostSelect').replaceChildren(...result.candidates.map((item) => new Option(`${item.address} · ${item.label}`, item.address)));
     $('apiHostSelect').value = result.host;
     $('apiPortInput').value = String(result.port);
@@ -1742,10 +1904,18 @@ function bindEvents() {
     logView.scrollTop = logView.scrollHeight;
     updateLogScrollUI();
   };
-  $('btnOpenLogs').onclick = () => window.bridge.openLogs();
+  $('btnOpenLogs').onclick = async () => {
+    try {
+      const r = await window.bridge.openLogs();
+      if (r && r.ok === false) notifyApp(r.error || '无法打开日志文件。', 'error');
+    } catch { notifyApp('无法打开日志文件。', 'error'); }
+  };
   $('logShowDetails').onchange = () => { updateLogText(); updateLogScrollUI(); };
   $('btnClearLogs').onclick = async () => {
-    await window.bridge.clearLogs();
+    try {
+      const r = await window.bridge.clearLogs();
+      if (r && r.ok === false) notifyApp(r.error || '未能清空日志。', 'error');
+    } catch { notifyApp('未能清空日志。', 'error'); }
   };
   document.querySelectorAll('[data-setting]').forEach((button) => {
     button.onclick = () => {
@@ -1759,25 +1929,39 @@ function bindEvents() {
     };
   });
   $('chkAutoLaunch').onchange = async (e) => {
-    const r = await window.bridge.setAutoLaunch(e.target.checked);
-    e.target.checked = !!r.autoLaunch;
+    const previous = !e.target.checked;
+    try {
+      const r = await window.bridge.setAutoLaunch(e.target.checked);
+      e.target.checked = !!r.autoLaunch;
+      if (r && r.ok === false) notifyApp(r.error || '未能保存开机自启设置。', 'error');
+    } catch {
+      e.target.checked = previous;
+      notifyApp('未能保存开机自启设置。', 'error');
+    }
   };
   $('btnLogout').onclick = async () => {
-    if (!confirm('确定要登出并清除本机保存的 WhatsApp 会话吗？清除后需要重新扫码登录。')) return;
+    if (!await confirmAction({ title: '登出并清除会话', message: '确定要登出并清除本机保存的 WhatsApp 会话吗？', detail: '清除后需要重新扫码登录。', confirmText: '登出并清除', danger: true })) return;
     const btn = $('btnLogout');
     btn.disabled = true;
     btn.textContent = '清除中…';
-    const r = await window.bridge.logout();
-    btn.disabled = false;
-    btn.textContent = '切换 Web 账号（重新扫码）';
-    if (r && r.ok) {
-      currentChatId = null;
-      currentChatName = '';
-      allChats = [];
-      resetThread();
-      openSourceSettings('whatsapp');
+    try {
+      const r = await window.bridge.logout();
+      if (r && r.ok) {
+        currentChatId = null;
+        currentChatName = '';
+        allChats = [];
+        resetThread();
+        openSourceSettings('whatsapp');
+      } else {
+        notifyApp(r?.error || '未能清除登录会话，请重试。', 'error');
+      }
+      await refreshStatus();
+    } catch {
+      notifyApp('未能清除登录会话，请重试。', 'error');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '切换 Web 账号（重新扫码）';
     }
-    await refreshStatus();
   };
 
   window.bridge.onStatusUpdate(applyStatus);
@@ -1810,18 +1994,25 @@ async function init() {
   renderAgentGuide();
   updateLogScrollUI();
   setTimeout(() => { if (startupMode === 'pending') updateSourceStartup(false); },1800);
-  await Promise.all([
-    loadWaBrowserOptions(),
-    refreshStatus(),
-    window.bridge.getLogs().then(renderLogs),
-    window.bridge.getAutoLaunch().then((al) => { $('chkAutoLaunch').checked = !!al.autoLaunch; }),
-  ]);
+  try {
+    await Promise.all([
+      loadWaBrowserOptions(),
+      refreshStatus(),
+      window.bridge.getLogs().then(renderLogs),
+      window.bridge.getAutoLaunch().then((al) => { $('chkAutoLaunch').checked = !!al.autoLaunch; }),
+    ]);
+  } catch {
+    notifyApp('部分初始化状态加载失败，可稍后刷新重试。', 'error');
+  }
   // 本地时间显示，不读取服务或日志。
   setInterval(() => {
+    if (document.hidden) return;
     updateProgressClock();
     tickExportClocks();
-    $('apiUptime').textContent = fmtUptime();
+    if (currentPage === 'api') $('apiUptime').textContent = fmtUptime();
   }, 1000);
 }
+
+window.lookupWaChatAvatar = (chatId) => allChats.find((c) => c.id === chatId)?.avatarUrl || null;
 
 init();

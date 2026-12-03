@@ -5,6 +5,7 @@ const path = require('node:path');
 const { randomBytes, createHash } = require('node:crypto');
 const { Readable } = require('node:stream');
 const {classify,identity}=require('../storage/files');
+const {readExact}=require('../shared/read-exact');
 const SCHEME = 'chatshub-media';
 const hash = (x) => typeof x === 'string' && /^[a-f\d]{32}$/i.test(x);
 const videoName = /^([a-f0-9]{32})(_raw)?\.mp4$/i;
@@ -125,9 +126,8 @@ function createWechatVideoIndex(root, {ttlMs=20000}={}) {
 const POSTER_LIMIT=2*1024**2;
 async function inspectPoster(handle,size){
   if(size<4||size>POSTER_LIMIT)return false;
-  const header=Buffer.alloc(3);
-  const {bytesRead}=await handle.read(header,0,header.length,0);
-  return bytesRead===3&&header[0]===255&&header[1]===216&&header[2]===255;
+  const header=await readExact(handle,3);
+  return !!header&&header[0]===255&&header[1]===216&&header[2]===255;
 }
 async function readPoster(root,poster,bytes=false){
   let handle;
@@ -137,9 +137,7 @@ async function readPoster(root,poster,bytes=false){
     const st=await handle.stat({bigint:true});
     if(!st.isFile()||!await inspectPoster(handle,Number(st.size)))return null;
     if(!bytes)return {root,file:poster,fingerprint:identity(st),kind:'poster'};
-    const buffer=Buffer.alloc(Number(st.size));
-    const {bytesRead}=await handle.read(buffer,0,buffer.length,0);
-    return bytesRead===buffer.length?buffer:null;
+    return await readExact(handle,Number(st.size));
   }catch{return null;}
   finally{await handle?.close().catch(()=>{});}
 }
@@ -290,6 +288,7 @@ async function locateWechatVideo(root, loc, resolveHash, signal, {
 }
 
 function rangeFor(value, size) {
+  if (!Number.isSafeInteger(size) || size <= 0) return null;
   if (!value) return { start:0, end:size-1 };
   const m = /^bytes=(\d*)-(\d*)$/i.exec(value.trim());
   if (!m || (!m[1] && !m[2])) return null;
@@ -346,8 +345,14 @@ function createVideoTokens() {
         if (request.method === 'HEAD') return new Response(null,{status:header?206:200,headers});
         if (entry.streams.size >= 4) return new Response(null,{status:429});
         const stream = handle.createReadStream({start,end}); handle = null;
-        entry.streams.add(stream); stream.once('close',()=>entry.streams.delete(stream));
-        return new Response(Readable.toWeb(stream),{status:header?206:200,headers});
+        try {
+          entry.streams.add(stream); stream.once('close',()=>entry.streams.delete(stream));
+          return new Response(Readable.toWeb(stream),{status:header?206:200,headers});
+        } catch {
+          entry.streams.delete(stream);
+          stream.destroy();
+          throw new Error('stream_failed');
+        }
       } catch { return new Response(null,{status:404}); }
       finally { await handle?.close().catch(()=>{}); }
     },

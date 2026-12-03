@@ -20,7 +20,7 @@ function previewUrl(value) {
 }
 
 function appHeader(app) {
-  return app.replace(/<(refermsg|recorditem|weappinfo|appattach|wcpayinfo|findernamecard|patmsg|mmreader)\b[^>]*>[\s\S]*?<\/\1>/gi,'');
+  return app.replace(/<(refermsg|recorditem|weappinfo|appattach|wcpayinfo|findernamecard|finderFeed|patmsg|mmreader)\b[^>]*>[\s\S]*?<\/\1>/gi,'');
 }
 function parseRichMessage(type, xml, {app, subtype, tag, decode}) {
   const clean=(value,limit=400)=>decode(value).slice(0,limit);
@@ -64,8 +64,19 @@ function parseRichMessage(type, xml, {app, subtype, tag, decode}) {
     read(rawPublisher,'nickname',120)||read(rawPublisher,'name',120)||read(tag(reader,'category'),'name',120)||
     (!/<[\w/]/.test(rawPublisher)?clean(rawPublisher,120):'');
   if(subtype==='33'||subtype==='36'){
-    return {kind:'miniProgram',label:'小程序',title:title||'小程序',description,publisher,
+    return {kind:'miniProgram',label:'小程序',title:title||'小程序',description,publisher,url:webUrl,
       cover:cover(tag(app,'weappiconurl')||tag(app,'thumburl'))};
+  }
+  if(subtype==='3'||subtype==='76'){
+    return {kind:'music',label:'音乐',title:title||'音乐',description,publisher,url:webUrl,
+      cover:cover(tag(header,'songalbumurl')||tag(header,'thumburl')||tag(header,'cover'))};
+  }
+  if(subtype==='51'||/<finderFeed\b/i.test(app||xml)){
+    const finder=tag(app||xml,'finderFeed')||tag(app||xml,'findernamecard');
+    const author=read(finder,'nickname',120)||publisher;
+    const desc=read(finder,'desc',480)||description;
+    return {kind:'channel',label:'视频号',title:title||desc||(author?`${author}的视频号`:'视频号'),description:desc&&desc!==title?desc:'',publisher:author,url:webUrl,
+      cover:cover(tag(finder,'coverUrl')||tag(finder,'thumbUrl')||tag(header,'thumburl'))};
   }
   if(subtype==='2001')return {kind:'notice',label:'微信红包',title:title||'微信红包',description};
   if(subtype==='2000'){
@@ -99,7 +110,7 @@ function parseRichMessage(type, xml, {app, subtype, tag, decode}) {
   }
   if(!articles.length)return null;
   const official=!!reader||/^https?:\/\/mp\.weixin\.qq\.com(?:\/|$)/i.test(articles[0].url);
-  return {kind:'share',label:official?'公众号文章':subtype==='51'?'视频号':'链接',title:articles[0].title,publisher,articles};
+  return {kind:'share',label:official?'公众号文章':'链接',title:articles[0].title,publisher,articles};
 }
 
 module.exports={safeWebUrl,appHeader,parseRichMessage};

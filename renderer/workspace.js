@@ -53,7 +53,7 @@ function isPreviewImage(url) {
   return typeof url === 'string' && /^(?:data:image\/(?:jpeg|png|gif|webp|avif);base64,|file:\/\/\/)/i.test(url);
 }
 function isAvatarPreviewUrl(url) {
-  return typeof url === 'string' && /^(?:data:image\/|file:\/\/\/|https?:\/\/)/i.test(url);
+  return typeof url === 'string' && /^(?:data:image\/(?:jpeg|png|gif|webp|avif);base64,|file:\/\/\/|https:\/\/)/i.test(url);
 }
 
 function showImage(message, scope = null) {
@@ -465,7 +465,8 @@ function refreshExportSummary() {
   const packaging = htmlPackage ? 'HTML 会自动生成离线 ZIP，头像存放在 avatars，图片和视频在 media，文件在 files，语音在 voices，消息数据在 data。'
     : zip ? ($('exportMedia').checked ? `${capabilities}${mediaNotes}` : 'ZIP 只包含所选格式的记录。') : '默认保存单文件；打包为 ZIP 后可加入附件。';
   $('exportMediaHint').textContent = packaging;
-  const file = `${window.bridge.archiveFileStem($('exportName').value)}.${zip ? 'zip' : format}`;
+  const fileStem = (window.bridge?.archiveFileStem || window.chatshubShared?.archiveFileStem)($('exportName').value);
+  const file = `${fileStem}.${zip ? 'zip' : format}`;
   $('exportFilePreview').textContent = file;
   $('exportFilePreview').title = file;
 
@@ -618,7 +619,8 @@ function showExportComplete(show, result = null) {
   if ($('exportDialog').open) $('exportCompleteTitle').focus({preventScroll:true});
 }
 function openArchiveExport(snapshot) {
-  if (!snapshot?.messages?.length || exportSaving) return;
+  if (!snapshot?.messages?.length) return;
+  if (exportSaving) { notifyApp('已有导出任务正在运行，请先等待完成或前往“任务”页查看。'); return; }
   exportSnapshot = { ...snapshot, messages: snapshot.messages.map(({ id,timestamp,time,senderName,fromMe,type,body,quote,mentions,label,avatarUrl }) => ({ id,timestamp,time,senderName,fromMe,type,body,quote,mentions,label,avatarUrl })) };
   exportDays = 0;
   $('exportForm').reset();
@@ -676,39 +678,170 @@ function bindWorkspace() {
     finally { $('chkWebCache').disabled = $('btnClearWebCache').disabled = false; }
   };
   $('chkWebCache').onchange = (e) => void changeCache(e.target.checked ? 'enable' : 'disable');
-  $('btnClearWebCache').onclick = () => { if (confirm('清除这台 Mac 上所有 Web 账号的 ChatsHub 缓存并关闭缓存？不会清除 WhatsApp 原记录或已导出的文件。')) void changeCache('clear'); };
-  $('workspaceSearchDialog').onclose = () => { workspaceRevision++; $('workspaceResults').replaceChildren(); };
-  const openDirectWorkspaceSearch=()=>{
+  $('btnClearWebCache').onclick = async () => { if (await confirmAction({ title: '清除 Web 缓存', message: '清除这台 Mac 上所有 Web 账号的 ChatsHub 缓存并关闭缓存？', detail: '不会清除 WhatsApp 原记录或已导出的文件。', confirmText: '清除并关闭', danger: true })) void changeCache('clear'); };
+  let workspaceSearchChat = null;
+  let waSearchState = null;
+  function appendWorkspaceResultRows(list, hits) {
+    for (const { chat, message } of hits) {
+      const li = document.createElement('li'), title = document.createElement('button'), detail = document.createElement('small'), body = document.createElement('span');
+      title.className = 'workspace-result';
+      title.type = 'button';
+      const heading = document.createElement('strong');
+      heading.textContent = chat.name || '打开会话';
+      title.setAttribute('aria-label', `定位原文：${heading.textContent}`);
+      title.onclick = () => {
+        $('workspaceSearchDialog').close();
+        selectConversationSource('whatsapp');
+        switchPage('chats');
+        if (currentChatId === chat.id && message?.id && typeof jumpToLoadedWaMessage === 'function' && jumpToLoadedWaMessage(message.id)) return;
+        openChat(allChats.find((c) => c.id === chat.id) || chat, message.id);
+      };
+      detail.textContent = `${senderLabel(message, chat.name, chat.isGroup)} · ${fmtTime(message.time)}${message.type && message.type !== 'chat' ? ` · ${({ image: '图片', video: '视频', document: '文件', audio: '语音', media: '媒体' })[message.type] || message.type}` : ''}`;
+      body.textContent = message.body?.slice(0, 300) || (message.hasMedia ? mediaPlaceholder(message) : '无文本内容');
+      title.append(heading, detail, body); li.append(title); list.append(li);
+    }
+  }
+  async function loadMoreWorkspaceSearch() {
+    const state = waSearchState;
+    if (!state || state.busy || !state.more || state.revision !== workspaceRevision) return;
+    state.busy = true;
+    const note = $('workspaceSearchNote'), list = $('workspaceResults');
+    note.textContent = `已显示 ${state.count} 条 · 正在加载更多…`;
+    try {
+      const r = await window.bridge.workspaceSearch({ ...state.payload, offset: state.count });
+      if (!r?.ok || state.revision !== workspaceRevision) return;
+      state.more = !!r.more;
+      if (r.hits?.length) {
+        state.count += r.hits.length;
+        appendWorkspaceResultRows(list, r.hits);
+      }
+      note.textContent = state.more ? `已显示 ${state.count} 条（向下滚动加载更多）` : `共 ${state.count} 条结果`;
+    } catch { /* keep loaded results */ }
+    finally { state.busy = false; }
+  }
+  $('workspaceResults')?.addEventListener?.('scroll', () => {
+    const list = $('workspaceResults');
+    if (!list || !waSearchState || waSearchState.busy || !waSearchState.more) return;
+    if (list.scrollHeight - list.clientHeight - list.scrollTop <= 140) void loadMoreWorkspaceSearch();
+  }, { passive: true });
+  async function loadWaGroupMemberChips(chat) {
+    const block = $('waMemberQuickBlock'), box = $('waMemberList');
+    if (!block || !box) return;
+    if (!chat?.isGroup || typeof window.bridge.waGroupMembers !== 'function') {
+      block.hidden = true;
+      box.replaceChildren();
+      return;
+    }
+    block.hidden = false;
+    const renderMembers = (list) => {
+      if (workspaceSearchChat?.id !== chat.id) return;
+      const entries = [{ label: '全部成员', sender: '' }, { label: '我', sender: '我' }, ...list.slice(0, 40).map((m) => ({ label: m.name || m.id, sender: m.name || m.id }))];
+      box.replaceChildren(...entries.map((item) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'choice';
+        btn.textContent = item.label;
+        if (($('workspaceSender')?.value || '') === item.sender) btn.classList.add('active');
+        btn.onclick = () => {
+          if ($('workspaceSender')) $('workspaceSender').value = item.sender;
+          for (const child of box.children) child.classList.toggle('active', child === btn);
+          void $('workspaceSearchForm').onsubmit({ preventDefault() {} });
+        };
+        return btn;
+      }));
+    };
+    renderMembers([]);
+    const res = await window.bridge.waGroupMembers(chat.id).catch(() => null);
+    if (res?.ok && Array.isArray(res.members)) renderMembers(res.members);
+  }
+  $('workspaceSearchDialog').onclose = () => { workspaceRevision++; workspaceSearchChat = null; waSearchState = null; if ($('waMemberQuickBlock')) $('waMemberQuickBlock').hidden = true; $('workspaceResults').replaceChildren(); };
+  const openDirectWorkspaceSearch = () => {
+    workspaceSearchChat = null;
+    if ($('workspaceSearchTitle')) $('workspaceSearchTitle').textContent = '跨会话搜索';
+    if ($('workspaceKindFilter')) $('workspaceKindFilter').hidden = false;
+    if ($('waMemberQuickBlock')) $('waMemberQuickBlock').hidden = true;
     $('workspaceSearchNote').textContent = '输入关键词，或设置筛选条件';
     $('workspaceSearchScope').textContent = latestStatus?.source === 'desktop' ? '仅搜索当前 Desktop 本机数据库可读的消息。' : '仅搜索当前 Web 账号已缓存的消息；未缓存的历史不在范围内。';
     $('workspaceSearchDialog').showModal();
+  };
+  window.openWhatsAppChatSearch = (chat, initialQuery = '') => {
+    if (!chat?.id) return;
+    workspaceSearchChat = chat;
+    if ($('workspaceSearchTitle')) $('workspaceSearchTitle').textContent = '搜索会话历史';
+    if ($('workspaceKindFilter')) $('workspaceKindFilter').hidden = true;
+    const query = String(initialQuery || '').trim();
+    if ($('workspaceQuery')) $('workspaceQuery').value = query;
+    if ($('workspaceSender')) $('workspaceSender').value = '';
+    $('workspaceResults').replaceChildren();
+    $('workspaceSearchNote').textContent = query ? '正在搜索…' : '输入关键词，或直接点击分类 / 群成员筛选';
+    $('workspaceSearchScope').textContent = latestStatus?.source === 'desktop'
+      ? `${chatLabel(chat)} · 仅搜索当前 Desktop 本机数据库可读的消息。`
+      : `${chatLabel(chat)} · 仅搜索当前 Web 缓存与当前会话已加载消息。`;
+    void loadWaGroupMemberChips(chat);
+    $('workspaceSearchDialog').showModal();
+    if (query) void $('workspaceSearchForm').onsubmit({ preventDefault() {} });
+    else $('workspaceQuery')?.focus?.();
   };
   $('btnWorkspaceSearch').onclick=()=>typeof window.openUnifiedSearch==='function'?window.openUnifiedSearch('whatsapp',openDirectWorkspaceSearch):openDirectWorkspaceSearch();
   $('workspaceSearchForm').onsubmit = async (e) => {
     e.preventDefault();
     const revision = ++workspaceRevision;
+    const targetChat = workspaceSearchChat;
     const button = $('btnRunSearch'), note = $('workspaceSearchNote'), list = $('workspaceResults');
+    waSearchState = null;
     button.disabled = true; list.replaceChildren(); note.textContent = '正在搜索…';
     try {
       const range = recentDays(searchDays);
-      const r = await window.bridge.workspaceSearch({ q: $('workspaceQuery').value, sender: $('workspaceSender').value,
-        kind: $('workspaceKind').value, type: $('workspaceType').value, ...range });
+      const q = $('workspaceQuery').value, sender = $('workspaceSender').value;
+      const kind = targetChat ? 'all' : $('workspaceKind').value, type = $('workspaceType').value;
+      const payload = { q, sender, kind, type, ...range, ...(targetChat ? { chatId: targetChat.id } : {}) };
+      let r = await window.bridge.workspaceSearch(payload);
       if (revision !== workspaceRevision) return;
-      if (!r.ok) { note.textContent = r.error; return; }
-      if (r.coverage) $('workspaceSearchScope').textContent = `当前 Web 本机缓存：${r.coverage.count} 条可检索记录${r.coverage.count ? ` · ${recordSpan([{ timestamp: r.coverage.first }, { timestamp: r.coverage.last }])}` : ''}。未缓存的历史不在范围内。`;
-      note.textContent = r.hits.length ? `${r.hits.length} 条结果${r.more ? '（还有更多，请缩小范围）' : ''}` : '在当前检索范围内没有匹配记录。';
-      for (const { chat, message } of r.hits) {
-        const li = document.createElement('li'), title = document.createElement('button'), detail = document.createElement('small'), body = document.createElement('span');
-        title.className = 'workspace-result';
-        title.type = 'button';
-        const heading = document.createElement('strong');
-        heading.textContent = chat.name || '打开会话';
-        title.setAttribute('aria-label', `定位原文：${heading.textContent}`);
-        title.onclick = () => { $('workspaceSearchDialog').close(); selectConversationSource('whatsapp'); switchPage('chats'); openChat(allChats.find((c) => c.id === chat.id) || chat, message.id); };
-        detail.textContent = `${senderLabel(message, chat.name, chat.isGroup)} · ${fmtTime(message.time)}`;
-        body.textContent = message.body?.slice(0, 300) || (message.hasMedia ? mediaPlaceholder(message) : '无文本内容');
-        title.append(heading, detail, body); li.append(title); list.append(li);
+      let scopeText = '';
+      if (!r.ok && targetChat) {
+        const trimmedQ = String(q || '').trim();
+        const extraFilters = Boolean(String(sender || '').trim() || (type && type !== 'all') || range.from || range.until);
+        let indexHits = [];
+        if (trimmedQ && !extraFilters && typeof window.bridge.searchIndexQuery === 'function') {
+          const idx = await window.bridge.searchIndexQuery({ q: trimmedQ, scopes: ['whatsapp'], kind: 'message', chatId: targetChat.id, offset: 0 }).catch(() => null);
+          if (revision !== workspaceRevision) return;
+          if (idx?.ok && Array.isArray(idx.hits)) {
+            indexHits = idx.hits
+              .filter((hit) => hit.messageId)
+              .map((hit) => ({
+                chat: targetChat,
+                message: {
+                  id: hit.messageId,
+                  body: hit.body || '',
+                  senderName: hit.sender || '',
+                  time: hit.ts ? new Date(hit.ts * 1000).toISOString() : '',
+                  timestamp: hit.ts || 0,
+                },
+              }));
+          }
+        }
+        const loadedHits = typeof searchLoadedWaMessages === 'function'
+          ? searchLoadedWaMessages({ q, sender, type, ...range })
+          : [];
+        const byId = new Map();
+        for (const item of [...indexHits, ...loadedHits]) {
+          if (item?.message?.id && !byId.has(item.message.id)) byId.set(item.message.id, item);
+        }
+        r = { ok: true, hits: [...byId.values()], more: false };
+        scopeText = indexHits.length
+          ? `${chatLabel(targetChat)} · 来自本机索引与当前已加载消息（Web 缓存未开启）。`
+          : `${chatLabel(targetChat)} · 当前 Web 缓存未开启，仅检索当前已加载消息。`;
       }
+      if (!r.ok) { note.textContent = r.error; return; }
+      if (scopeText) $('workspaceSearchScope').textContent = scopeText;
+      else if (r.coverage) $('workspaceSearchScope').textContent = targetChat
+        ? `${chatLabel(targetChat)} · 当前 Web 本机缓存：${r.coverage.count} 条可检索记录${r.coverage.count ? ` · ${recordSpan([{ timestamp: r.coverage.first }, { timestamp: r.coverage.last }])}` : ''}。`
+        : `当前 Web 本机缓存：${r.coverage.count} 条可检索记录${r.coverage.count ? ` · ${recordSpan([{ timestamp: r.coverage.first }, { timestamp: r.coverage.last }])}` : ''}。未缓存的历史不在范围内。`;
+      waSearchState = { revision, payload, count: r.hits.length, more: !!r.more, busy: false };
+      note.textContent = r.hits.length
+        ? (r.more ? `已显示 ${r.hits.length} 条（向下滚动加载更多）` : `共 ${r.hits.length} 条结果`)
+        : '在当前检索范围内没有匹配记录。';
+      appendWorkspaceResultRows(list, r.hits);
     } catch (err) { if (revision === workspaceRevision) note.textContent = err.message || '搜索失败'; }
     finally { button.disabled = false; }
   };
@@ -745,8 +878,20 @@ function bindWorkspace() {
   };
   $('btnCancelExportRun').onclick = () => $('btnCancelExport').click();
   $('btnCloseExportRun').onclick = $('btnCloseExportComplete').onclick = () => $('exportDialog').close();
-  $('btnOpenExportFile').onclick = () => { if (exportCompletedJobId) void window.bridge.openExportTask(exportCompletedJobId); };
-  $('btnRevealExportFile').onclick = () => { if (exportCompletedJobId) void window.bridge.showExportTask(exportCompletedJobId); };
+  $('btnOpenExportFile').onclick = async () => {
+    if (!exportCompletedJobId) return;
+    try {
+      const r = await window.bridge.openExportTask(exportCompletedJobId);
+      if (r && !r.ok) notifyApp(r.error || '无法打开导出文件。', 'error');
+    } catch { notifyApp('无法打开导出文件。', 'error'); }
+  };
+  $('btnRevealExportFile').onclick = async () => {
+    if (!exportCompletedJobId) return;
+    try {
+      const r = await window.bridge.showExportTask(exportCompletedJobId);
+      if (r && !r.ok) notifyApp(r.error || '无法在 Finder 中显示导出文件。', 'error');
+    } catch { notifyApp('无法在 Finder 中显示导出文件。', 'error'); }
+  };
   window.bridge.onExportProgress?.((event) => {
     const {id,stage,phase,done,processed,total,percent,phasePercent,detail,indeterminate: unknown} = event;
     if (exportJobId === id && $('exportDialog').open && !$('btnCancelExport').disabled) {
@@ -816,11 +961,17 @@ function bindWorkspace() {
         item.setAttribute('aria-pressed', String(item === button));
       }
       $(row.dataset.choiceTarget).value = button.dataset.value;
+      if (workspaceSearchChat && $('workspaceSearchDialog')?.open && row.dataset.choiceTarget === 'workspaceType') {
+        void $('workspaceSearchForm').onsubmit({ preventDefault() {} });
+      }
     };
   }
   for (const button of document.querySelectorAll('.date-choices .choice')) button.onclick = () => {
     searchDays = Number(button.dataset.days);
     markChoice('.date-choices .choice', button);
+    if (workspaceSearchChat && $('workspaceSearchDialog')?.open) {
+      void $('workspaceSearchForm').onsubmit({ preventDefault() {} });
+    }
   };
   for (const button of document.querySelectorAll('[data-export-days]')) button.onclick = () => {
     exportDays = button.dataset.exportDays === 'custom' ? 'custom' : Number(button.dataset.exportDays);

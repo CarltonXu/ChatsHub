@@ -32,47 +32,52 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
   let restoreState='idle',restoreError=null,restoreStarted=false,permissionDenied=false;
   const denied=e=>['EACCES','EPERM','permission_denied'].includes(e?.code||e?.message);
   let mediaAudit, mediaDraft, mediaProof, keyProof, activeDirectory;
-  let historySearch, configuredRoot, selecting = false;
+  let historySearch, configuredRoot, selecting = false, closingSearch = Promise.resolve();
   function stopHistorySearch(job=historySearch) {
-    if(!job)return;
+    if(!job)return Promise.resolve();
     if(historySearch===job)historySearch=null;
     job.controller.abort();
-    if(job.iterator)void job.iterator.return().catch(()=>{});
+    if(!job.iterator)return Promise.resolve();
+    const done=Promise.resolve(job.iterator.return()).catch(()=>{});
+    closingSearch=closingSearch.then(()=>done);
+    return done;
   }
-  let voiceJobs=new Map(), voiceCache=new Map(), speechBusy=false;
+  let voiceJobs=new Map(), voiceCache=new Map(), speechState={busy:false};
   async function readVoiceAsset(s,input,transcribe){
     const key=JSON.stringify([input.chatId,input.id]);
     const live=()=>s===source&&input.connectionId===connectionId;
-    if(transcribe&&speechBusy)throw new Error('source_busy');
-    if(transcribe)speechBusy=true;
-    try{
-      let asset=voiceCache.get(key);
-      if(!asset){
-        let pending=voiceJobs.get(key);
-        if(!pending){
-          if(voiceJobs.size>=2)throw new Error('source_busy');
-          const jobs=voiceJobs;
-          pending=(async()=>{
-            const bytes=await s.voice(input.id,input.chatId,input.timestamp);
-            if(!live())throw new Error('source_changed');
-            const audio=await decodeVoiceInWorker(bytes);
-            if(!live())throw new Error('source_changed');
-            let total=audio.wav.length;for(const item of voiceCache.values())total+=item.wav.length;
-            while(voiceCache.size&&(voiceCache.size>=8||total>16*1024**2)){const first=voiceCache.keys().next().value;total-=voiceCache.get(first).wav.length;voiceCache.delete(first);}
-            voiceCache.set(key,audio);return audio;
-          })().finally(()=>jobs.delete(key));
-          jobs.set(key,pending);
-        }
-        asset=await pending;
+    const speech=speechState;
+    let asset=voiceCache.get(key);
+    if(!asset){
+      let pending=voiceJobs.get(key);
+      if(!pending){
+        if(voiceJobs.size>=2)throw new Error('source_busy');
+        const jobs=voiceJobs;
+        pending=(async()=>{
+          const bytes=await s.voice(input.id,input.chatId,input.timestamp);
+          if(!live())throw new Error('source_changed');
+          const audio=await decodeVoiceInWorker(bytes);
+          if(!live())throw new Error('source_changed');
+          let total=audio.wav.length;for(const item of voiceCache.values())total+=item.wav.length;
+          while(voiceCache.size&&(voiceCache.size>=8||total>16*1024**2)){const first=voiceCache.keys().next().value;total-=voiceCache.get(first).wav.length;voiceCache.delete(first);}
+          voiceCache.set(key,audio);return audio;
+        })().finally(()=>jobs.delete(key));
+        jobs.set(key,pending);
       }
-      if(!live())throw new Error('source_changed');
-      if(transcribe){
+      asset=await pending;
+    }
+    if(!live())throw new Error('source_changed');
+    if(transcribe){
+      if(asset.transcript)return {ok:true,text:asset.transcript,durationMs:asset.durationMs};
+      if(speech.busy)throw new Error('source_busy');
+      speech.busy=true;
+      try{
         asset.transcript ||= await transcribeWechatVoice(resources,asset.wav);
         if(!live())throw new Error('source_changed');
         return {ok:true,text:asset.transcript,durationMs:asset.durationMs};
-      }
-      return {ok:true,url:`data:audio/wav;base64,${asset.wav.toString('base64')}`,durationMs:asset.durationMs};
-    }finally{if(transcribe)speechBusy=false;}
+      }finally{speech.busy=false;}
+    }
+    return {ok:true,url:`data:audio/wav;base64,${asset.wav.toString('base64')}`,durationMs:asset.durationMs};
   }
   function shareAdapter(s){
     const current=connectionId;
@@ -126,6 +131,7 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
     image_not_loaded: '此图片已不在会话读取范围内，请重新打开会话。',
     image_too_large: '图片超过本机 8 MB 的预览上限。',
     source_busy: '本机微信读取正忙，请稍后重试。',
+    source_changed: '微信来源已切换。',
     ENOENT: '未找到 db_storage/session/session.db，请确认该账号已登录并在本机留有记录。',
     EACCES: '无法读取微信目录。请在 macOS 隐私设置中授权后重新打开 ChatsHub。',
     EPERM: '无法读取微信目录。请在 macOS 隐私设置中授权后重新打开 ChatsHub。',
@@ -144,14 +150,20 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
     stopWatching?.(); stopWatching = null;
     const monitor=nativeMonitor;nativeMonitor=null;
     clearTimeout(changeTimer); changeTimer = null;
-    stopHistorySearch(); unshare(); videos?.revoke(connectionId);
+    await stopHistorySearch(); unshare(); videos?.revoke(connectionId);
     const previous = source; source = null; connectionId = null; unreadAccount = null; activeDirectory = null;
-    voiceJobs=new Map();voiceCache=new Map();
+    voiceJobs=new Map();voiceCache=new Map();speechState={busy:false};
     mediaDraft = mediaProof = keyProof = null; await Promise.all([monitor?.stop(),previous?.stop()]);
   };
-  ipcMain.handle('bridge:wx-status', status);
-  ipcMain.handle('bridge:wx-sip-status', async () => ({ sip: await readSipStatus() }));
-  ipcMain.handle('bridge:wx-check-permission', async (_event, index) => {
+  const isAllowed = (event) => {
+    const win = window?.();
+    return !!win && !win.isDestroyed?.() && event?.sender === win.webContents && !!event?.senderFrame && event.senderFrame === win.webContents.mainFrame;
+  };
+  const handle = (channel, fn, fallback = () => ({ ok: false, error: '此操作不可用。' })) =>
+    ipcMain.handle(channel, (event, ...args) => (isAllowed(event) ? fn(event, ...args) : fallback()));
+  handle('bridge:wx-status', status, () => status());
+  handle('bridge:wx-sip-status', async () => ({ sip: await readSipStatus() }));
+  handle('bridge:wx-check-permission', async (_event, index) => {
     const directory = Number.isInteger(index) ? accounts[index]?.directory : null;
     if (busy || closing || !directory) return { ok: false, error: '请选择当前微信账号。' };
     try { await probeWechatAccount(directory); return { ok: true }; }
@@ -165,7 +177,7 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
       return { ...status(), ok: false, code: ['EACCES', 'EPERM'].includes(e.code) ? 'permission_denied' : 'not_readable', error: failure[e.code] || failure[e.message] || '无法读取微信账号目录。' };
     }
   };
-  ipcMain.handle('bridge:wx-environment', async () => {
+  handle('bridge:wx-environment', async () => {
     if (busy || closing || selecting) return { ...status(), ok: false, error: '请等当前操作完成。' };
     selecting = true;
     try {
@@ -173,13 +185,13 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
       return { ...report, host, pathMode: configuredRoot ? 'custom' : 'default', layout: accounts.length ? 'found' : report.code || 'not_readable' };
     } finally { selecting = false; }
   });
-  ipcMain.handle('bridge:wx-discover', async () => {
+  handle('bridge:wx-discover', async () => {
     if (busy || closing || selecting) return status();
     selecting = true;
     configuredRoot = null;
     try { return await discover(defaultRoot); } finally { selecting = false; }
   });
-  ipcMain.handle('bridge:wx-select', async () => {
+  handle('bridge:wx-select', async () => {
     if (busy || closing || selecting) return status();
     selecting = true;
     try {
@@ -234,7 +246,7 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
     }
     finally { busy = false; }
   }
-  ipcMain.handle('bridge:wx-open', (_event, index, key, remember) => {
+  handle('bridge:wx-open', (_event, index, key, remember) => {
     const directory = Number.isInteger(index) ? accounts[index]?.directory : null;
     if (!directory) return { ...status(), ok: false, error: '请先选择一个微信账号。' };
     return connect(() => ({ directory, key }), remember === true).then((result) => {
@@ -263,8 +275,8 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
     restoreError = result.ok ? result.warning || null : result.error || failure.saved_unavailable;
     publish();
   }
-  ipcMain.handle('bridge:wx-reconnect', reconnect);
-  ipcMain.handle('bridge:wx-recheck-access', async()=>{
+  handle('bridge:wx-reconnect', reconnect);
+  handle('bridge:wx-recheck-access', async()=>{
     if(busy||closing||selecting)return {ok:false,error:'请等当前操作完成。'};
     if(!source&&credentials?.saved()){
       const result=await reconnect();
@@ -276,16 +288,16 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
     try{await probeWechatAccount(directory);const page=await current.conversations(1,0,{refresh:true});if(!page?.ok)throw new Error('db_read_failed');if(source!==current)return {ok:false,error:'来源已切换。'};permissionDenied=false;publish();return {ok:true,...status()};}
     catch(e){if(source===current){permissionDenied=denied(e);publish();}return {ok:false,error:failure[e.code]||failure[e.message]||'微信数据库仍不可读。'};}
   });
-  ipcMain.handle('bridge:wx-forget', () => {
+  handle('bridge:wx-forget', () => {
     if (busy || sharing) return { ...status(), ok: false, error: '请等当前操作完成。' };
     try { credentials?.forget(); unshare(); keyProof = null; restoreState = 'idle'; restoreError = null; permissionDenied=false; publish(); return status(); } catch { return { ...status(), ok: false, error: failure.forget_failed }; }
   });
-  ipcMain.handle('bridge:wx-disconnect', async () => {
+  handle('bridge:wx-disconnect', async () => {
     if (busy) return { ...status(), ok: false, error: '请等当前操作完成。' };
     await close(); restoreState = 'idle'; restoreError = null; permissionDenied=false; publish(); return status();
   });
   let sharing = false;
-  ipcMain.handle('bridge:wx-share', async (_event, enabled, expected) => {
+  handle('bridge:wx-share', async (_event, enabled, expected) => {
     if (typeof enabled !== 'boolean' || !expected || expected !== connectionId || !source?.ready() || closing) {
       return { ...status(), ok: false, error: '微信连接已变更，请重新检查连接。' };
     }
@@ -323,23 +335,36 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
       if(current===source&&denied(e)){permissionDenied=true;publish();return {ok:false,code:'permission_denied',error:failure[e.code]||failure[e.message]};}
       return { ok: false, code: Object.hasOwn(failure, e.message) ? e.message : 'read_failed', error: failure[e.message] || '微信读取未完成，请重试。' }; }
   };
-  ipcMain.handle('bridge:wx-search', async (_event, input) => {
+  handle('bridge:wx-search', async (_event, input) => {
     if(!input?.connectionId||input.connectionId!==connectionId)return {ok:false,error:'微信来源已切换。'};
     const accountSearch=input.scope==='account';
-    if((!accountSearch&&(typeof input.id!=='string'||!input.id||input.id.length>512))||typeof input.q!=='string'||!input.q.trim()||input.q.length>200||
-      typeof input.requestId!=='string'||!input.requestId||input.requestId.length>64)return {ok:false,error:'请输入 1 至 200 字的搜索词。'};
+    const category = ['all','files','media','links','music','miniPrograms','channels'].includes(input.category) ? input.category : 'all';
+    const memberId = typeof input.memberId === 'string' && !input.memberId.includes('\0') ? input.memberId.trim().slice(0, 128) : '';
+    const memberName = typeof input.memberName === 'string' && !input.memberName.includes('\0') ? input.memberName.trim().slice(0, 120) : '';
+    const memberMe = input.memberMe === true;
+    const from = Number.isSafeInteger(input.from) && input.from >= 0 && input.from <= 253402300800 ? input.from : 0;
+    const until = Number.isSafeInteger(input.until) && input.until >= 0 && input.until <= 253402300800 ? input.until : 0;
+    if (from && until && from >= until) return { ok: false, error: '结束日期不能早于开始日期。' };
+    const q = typeof input.q === 'string' ? input.q : '';
+    const hasFilter = Boolean(category !== 'all' || memberId || memberName || memberMe || from || until);
+    if((!accountSearch&&(typeof input.id!=='string'||!input.id||input.id.length>512))||q.length>200||(!q.trim()&&!hasFilter)||
+      typeof input.requestId!=='string'||!input.requestId||input.requestId.length>64)return {ok:false,error:'请输入 1 至 200 字的搜索词，或选择筛选条件。'};
     let job=historySearch;
     if(input.continue===true){
       if(job?.id!==input.requestId||job.connectionId!==connectionId)return {ok:false,error:'搜索已结束，请重新搜索。'};
     }else{
-      stopHistorySearch(job);
+      await stopHistorySearch(job);
+      await closingSearch;
+      if(input.connectionId!==connectionId)return {ok:false,error:'微信来源已切换。'};
       job=historySearch={id:input.requestId,connectionId,controller:new AbortController()};
     }
     if(job.busy)return {ok:false,error:'正在读取搜索结果。'};
     job.busy=true;
     try{
       const reply=await read(async(s)=>{
-        if(!job.iterator)job.iterator=s.workspaceSearch(input.q,{chatId:accountSearch?null:input.id,signal:job.controller.signal,checkpointMs:4000,
+        if(!job.iterator)job.iterator=s.workspaceSearch(q,{chatId:accountSearch?null:input.id,signal:job.controller.signal,checkpointMs:4000,
+          range:{...(from?{from}:{}),...(until?{until}:{})},
+          filters:{category,memberId,memberName,memberMe},
           progress:coverage=>{if(historySearch===job)onSearchProgress({...coverage,requestId:job.id});}});
         const step=await job.iterator.next();
         return step.value||{ok:false,error:'搜索已结束，请重新搜索。'};
@@ -348,8 +373,13 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
       return reply;
     }finally{job.busy=false;}
   });
-  ipcMain.handle('bridge:wx-search-cancel', (_event,id)=>{if(historySearch?.id===id)stopHistorySearch();});
-  ipcMain.handle('bridge:wx-message-window',(_event,input)=>{
+  handle('bridge:wx-group-members', (_event, input) => {
+    if (!input?.connectionId || input.connectionId !== connectionId) return stale();
+    if (typeof input.chatId !== 'string' || !input.chatId || input.chatId.length > 512) return { ok: false, error: '无效会话。' };
+    return read(s => s.groupMembers(input.chatId));
+  });
+  handle('bridge:wx-search-cancel', (_event,id)=>{if(historySearch?.id===id)void stopHistorySearch();}, () => undefined);
+  handle('bridge:wx-message-window',(_event,input)=>{
     if(!input?.connectionId||input.connectionId!==connectionId)return stale();
     if(typeof input.chatId!=='string'||!input.chatId||input.chatId.length>512||
       typeof input.id!=='string'||!/^[a-f0-9]{32}$/.test(input.id))return {ok:false,error:'消息引用无效。'};
@@ -361,17 +391,17 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
     return { ...status(), directory, account: directory ? path.basename(path.basename(directory)==='db_storage' ? path.dirname(directory) : directory) : null,
       autoConnect: saved && credentials.autoConnect?.() !== false };
   };
-  ipcMain.handle('bridge:wx-account-status', accountStatus);
-  ipcMain.handle('bridge:wx-account-autoconnect', (_event, enabled) => {
+  handle('bridge:wx-account-status', accountStatus, () => accountStatus());
+  handle('bridge:wx-account-autoconnect', (_event, enabled) => {
     try { credentials.setAutoConnect(enabled); return { ok:true,...accountStatus() }; }
     catch { return { ok:false,...accountStatus(),error:'未能更改启动选项，请先安全保存账号密钥。' }; }
   });
-  ipcMain.handle('bridge:wx-account-health', () => read(async (s)=>{
+  handle('bridge:wx-account-health', () => read(async (s)=>{
     await probeWechatAccount(activeDirectory);
     const check = await s.conversations(1);
     return {ok:true, total:check.total, readable:check.ok === true};
   }));
-  ipcMain.handle('bridge:wx-db-key', async (_event, input) => {
+  handle('bridge:wx-db-key', async (_event, input) => {
     if (busy || selecting || closing) return {ok:false,error:'请等当前操作完成。'};
     if (input?.action === 'save') {
       const proof = keyProof;
@@ -404,8 +434,8 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
   });
   const offsetOf = (x) => Number.isSafeInteger(x) && x >= 0 && x <= 100000 ? x : 0;
   const stale = () => ({ ok: false, code: 'source_changed', error: '微信来源已切换。' });
-  ipcMain.handle('bridge:wx-chats', (_event, expected, refresh = false, light = false) => !expected || expected !== connectionId ? stale() : read((s) => s.conversations('all', 0, { includeAvatars: light !== true, refresh: refresh === true })));
-  ipcMain.handle('bridge:wx-messages', (_event, id, offset, expected, requestedLimit, interactive) => {
+  handle('bridge:wx-chats', (_event, expected, refresh = false, light = false) => !expected || expected !== connectionId ? stale() : read((s) => s.conversations('all', 0, { includeAvatars: light !== true, refresh: refresh === true })));
+  handle('bridge:wx-messages', (_event, id, offset, expected, requestedLimit, interactive) => {
     if (!expected || expected !== connectionId) return stale();
     if (typeof id !== 'string' || !id || id.length > 512) return { ok: false, error: '请选择一个有效的微信会话。' };
     const limit = Number.isSafeInteger(requestedLimit) ? Math.max(1, Math.min(100, requestedLimit)) : 100;
@@ -413,14 +443,14 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
     if (anchor && (!Number.isSafeInteger(anchor.before) || anchor.before < 1 || anchor.before > 2147483647 || !Number.isSafeInteger(anchor.skip) || anchor.skip < 1 || anchor.skip > 100000)) return { ok:false, error:'历史读取位置无效，请重新打开会话。' };
     return read((s) => s.messages(id, limit, offsetOf(offset), { includeAvatars: false, interactive: interactive === true, anchor }));
   });
-  ipcMain.handle('bridge:wx-profile', (_event, expected) => !expected || expected !== connectionId ? stale()
+  handle('bridge:wx-profile', (_event, expected) => !expected || expected !== connectionId ? stale()
     : read(async (s) => ({ ok: true, ...await s.profile() })));
-  ipcMain.handle('bridge:wx-chat-avatars', (_event, ids, expected) => {
+  handle('bridge:wx-chat-avatars', (_event, ids, expected) => {
     if (!expected || expected !== connectionId) return stale();
     if(!Array.isArray(ids)||ids.length<1||ids.length>8||ids.some(id=>typeof id!=='string'||!id.length||id.length>512))return {ok:false,error:'会话头像请求无效。'};
     return read(async s=>({ok:true,avatars:await s.chatAvatars?.(ids)||{}}));
   });
-  ipcMain.handle('bridge:wx-message-avatars', (_event, id, usernames, expected) => {
+  handle('bridge:wx-message-avatars', (_event, id, usernames, expected) => {
     if (!expected || expected !== connectionId) return stale();
     if (typeof id !== 'string' || !id || id.length > 512 || !Array.isArray(usernames) || usernames.length > 100) return { ok:false, error:'头像请求无效。' };
     return read(async (s) => {
@@ -428,15 +458,16 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
       catch { return { ok:false, error:'群成员头像读取失败。' }; }
     });
   });
-  ipcMain.handle('bridge:wx-image', (_event, input) => {
+  handle('bridge:wx-image', (_event, input) => {
     if (!input?.connectionId || input.connectionId !== connectionId) return { ok: false, error: '微信来源已切换。' };
     if (typeof input.chatId !== 'string' || !/^[a-f0-9]{32}$/.test(input.id || '')) return { ok: false, error: '图片引用不可用。' };
+    const timestamp = Number.isSafeInteger(input.timestamp) && input.timestamp > 0 && input.timestamp < 2147483647 ? input.timestamp : undefined;
     return read(async (s) => {
-      const asset = await s.image(input.id, input.chatId, input.quality === 'original');
+      const asset = await s.image(input.id, input.chatId, input.quality === 'original', timestamp);
       return input.connectionId === connectionId ? { ok:true, url:asset.url, quality:asset.quality } : stale();
     });
   });
-  ipcMain.handle('bridge:wx-video', (_event, input) => {
+  handle('bridge:wx-video', (_event, input) => {
     if (!videos || !input?.connectionId || input.connectionId !== connectionId || typeof input.chatId !== 'string' || typeof input.id !== 'string' || !/^[a-f0-9]{32}$/.test(input.id)) return { ok: false, error: '此视频引用已失效。' };
     return read(async (s) => {
       const asset = await s.video(input.id,input.chatId,{refresh:input.refresh===true,timestamp:input.timestamp});
@@ -480,7 +511,7 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
       return readVoiceAsset(s,input,input.action==='transcribe');
     });
   });
-  ipcMain.handle('bridge:wx-sticker', async (_event, input) => {
+  handle('bridge:wx-sticker', async (_event, input) => {
     if (!stickers || !input?.connectionId || input.connectionId !== connectionId || typeof input.chatId !== 'string' || !/^[a-f0-9]{32}$/.test(input.id || '')) return { ok:false, error:'表情引用已失效，请重新打开会话。' };
     try {
       const record = await read((s) => ({ root:s.mediaAccount?.(), sticker:s.sticker(input.id,input.chatId) }));
@@ -490,8 +521,8 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
       return input.connectionId === connectionId ? { ok:true, url } : stale();
     } catch (error) { return { ok:false, code:error.message === 'sticker_missing' ? 'sticker_missing' : 'sticker_http', error:error.message === 'sticker_missing' ? '表情未缓存在本机。可先在微信打开表情。' : '表情资源暂时无法下载，请稍后重试。' }; }
   });
-  ipcMain.handle('bridge:wx-media-chats', (_event,expected)=>!expected || expected!==connectionId ? stale() : read((s)=>s.conversations('all')));
-  ipcMain.handle('bridge:wx-media-status', async (_event, expected) => {
+  handle('bridge:wx-media-chats', (_event,expected)=>!expected || expected!==connectionId ? stale() : read((s)=>s.conversations('all')));
+  handle('bridge:wx-media-status', async (_event, expected) => {
     if (expected !== connectionId) return stale();
     const current = source;
     try {
@@ -514,12 +545,12 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
         statusError: '部分图片解密状态暂不可读取。' };
     }
   });
-  ipcMain.handle('bridge:wx-media-reveal-xor', (_event, expected) => {
+  handle('bridge:wx-media-reveal-xor', (_event, expected) => {
     if (!expected || expected !== connectionId || !source?.ready()) return stale();
     const saved = mediaCredentials?.read(source.mediaAccount());
     return typeof saved?.xor === 'string' && saved.xor !== '' ? { ok: true, xor: saved.xor } : { ok: false };
   });
-  ipcMain.handle('bridge:wx-media-audit', async (_event, input) => {
+  handle('bridge:wx-media-audit', async (_event, input) => {
     if (!source || !input?.connectionId || input.connectionId !== connectionId) return { ok: false, error: '微信来源已切换。' };
     if (!['inspect','detect','test'].includes(input.action)) return { ok: false, error: '不支持的图片检测操作。' };
     const current = source;
@@ -543,7 +574,7 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
     mediaDraft = draft;
     setTimeout(()=>{ if (mediaDraft===draft) mediaDraft=null; },300000).unref();
   }
-  ipcMain.handle('bridge:wx-image-keys', (_event, input) => {
+  handle('bridge:wx-image-keys', (_event, input) => {
     if (!input?.connectionId || input.connectionId !== connectionId) return stale();
     if (mediaAudit === source) return { ok:false,error:'请等待当前图片检测完成。' };
     if (input.clear !== true) return {ok:false,error:'请先测试会话图片，再确认保存。'};
@@ -553,7 +584,7 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
       return {ok:true};
     });
   });
-  ipcMain.handle('bridge:wx-image-test', async (_event,input)=>{
+  handle('bridge:wx-image-test', async (_event,input)=>{
     if (!input?.connectionId || input.connectionId!==connectionId) return stale();
     const current=source;
     if (mediaAudit===current) return {ok:false,error:'请等待当前图片检测完成。'};
@@ -591,7 +622,7 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
       });
     } finally { if (mediaAudit===current) mediaAudit=null; }
   });
-  ipcMain.handle('bridge:wx-image-save', (_event,input)=>{
+  handle('bridge:wx-image-save', (_event,input)=>{
     if (!input?.connectionId || input.connectionId!==connectionId) return stale();
     const proof=mediaProof;
     if (mediaAudit===source || !proof || proof.token!==input.token || proof.chatId!==input.chatId || proof.until<Date.now()) return {ok:false,error:'请重新测试所选会话的图片。'};

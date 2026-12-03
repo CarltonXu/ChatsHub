@@ -40,7 +40,28 @@ function clearConversationBadge(root, chatId) {
   if (active?.dataset.chatId === chatId) updateConversationBadge(active, 0);
 }
 
+const conversationListDelegates = new WeakMap();
+
+function bindConversationListDelegate(root) {
+  if (conversationListDelegates.has(root) || typeof root.addEventListener !== 'function') return null;
+  const state = { rowsById: new Map(), open: null };
+  conversationListDelegates.set(root, state);
+  root.addEventListener('click', (event) => {
+    const button = event.target?.closest?.('button.chat-row');
+    if (!button || !root.contains(button)) return;
+    const li = button.closest?.('li[data-chat-id]') || button.parentElement;
+    const row = li?.dataset?.chatId ? state.rowsById.get(li.dataset.chatId) : null;
+    if (row) state.open?.(row);
+  });
+  return state;
+}
+
 function renderConversationGroups(root, rows, { provider, activeId, query, totals, expansion, open, onAvatar, unreadFor = (row) => nativeUnread(row) || 0 }) {
+  const delegate = bindConversationListDelegate(root) || conversationListDelegates.get(root);
+  if (delegate) {
+    delegate.rowsById.clear();
+    delegate.open = open;
+  }
   const fragment = document.createDocumentFragment();
   const groups = Object.keys(conversationGroups(provider));
   const buckets = Object.fromEntries(groups.map((key) => [key, []]));
@@ -61,6 +82,7 @@ function renderConversationGroups(root, rows, { provider, activeId, query, total
     summary.addEventListener('click', () => { if (!query) expansion.set(key, !section.open); });
     const list = document.createElement('ul');
     for (const row of items) {
+      if (delegate) delegate.rowsById.set(row.id, row);
       const li = document.createElement('li');
       li.dataset.chatId = row.id;
       const name = row.name || row.id;
@@ -80,7 +102,7 @@ function renderConversationGroups(root, rows, { provider, activeId, query, total
       button.innerHTML = `<span class="chat-row-main"><span class="chat-row-top"><span class="chat-row-name">${escapeHtml(name)}</span><time class="chat-row-time">${escapeHtml(chatTime(row.lastMessageTime))}</time></span><span class="chat-row-bottom"><span class="chat-row-preview">${escapeHtml(prefix + preview)}</span></span></span>`;
       button.prepend(avatarWrap);
       updateConversationBadge(button,unreadFor(row));
-      button.onclick = () => open(row);
+      if (!delegate) button.onclick = () => open(row);
       li.append(button); list.append(li);
     }
     if (!items.length) { const empty = document.createElement('li'); empty.className = 'conversation-group-empty'; empty.textContent = total ? '继续加载以查看本分类' : '暂无会话'; list.append(empty); }

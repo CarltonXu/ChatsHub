@@ -5,7 +5,10 @@ const { catalog } = require('./api-catalog');
 const {createEvidenceRoutes, sendReaderError}=require('./reader-evidence');
 const { mountQueryRoutes } = require('./api-query');
 const { auditAuthorized, auditResult } = require('./api-audit');
-const { randomUUID, randomBytes, createHmac } = require('node:crypto');
+const { randomUUID, randomBytes, createHmac, createHash, timingSafeEqual } = require('node:crypto');
+const sha256 = (value) => createHash('sha256').update(String(value)).digest();
+const tokenMatches = (presented, expected) => typeof presented === 'string' && typeof expected === 'string' && expected.length > 0
+  && timingSafeEqual(sha256(presented), sha256(`Bearer ${expected}`));
 function sourceError(code, status) { return Object.assign(new Error(code), { status }); }
 const capability=(entry,method)=>typeof entry.adapter[method]==='function'&&entry.adapter.supports?.(method)!==false;
 
@@ -85,7 +88,7 @@ function mountSourceRoutes(app, { token, registry, reader, version, baseUrl = re
     res.set('Cache-Control', 'no-store');
     if (loopbackOnly && !['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress)) return res.status(403).json({ ok: false, error: 'loopback_required' });
     const expected=typeof token==='function'?token():token;
-    if (!expected || req.headers.authorization !== `Bearer ${expected}`) return res.status(401).json({ ok: false, error: 'unauthorized' });
+    if (!expected || !tokenMatches(req.headers.authorization, expected)) return res.status(401).json({ ok: false, error: 'unauthorized' });
     auditAuthorized(res);
     next();
   });

@@ -54,7 +54,25 @@ static int append_text(char **buffer, size_t *length, size_t *capacity, const ch
   return 1;
 }
 
-static int append_cursor_rows(const char *json, int32_t skip, int32_t take, int32_t *seen, char **output, size_t *length, size_t *capacity) {
+static int parse_int32_str(const char *s, int32_t *out, const char **end_out) {
+  if (!s || !*s) return 0;
+  errno = 0;
+  char *end = NULL;
+  long long v = strtoll(s, &end, 10);
+  if (errno || end == s || v < INT32_MIN || v > INT32_MAX) return 0;
+  *out = (int32_t)v;
+  if (end_out) *end_out = end;
+  return 1;
+}
+
+static int parse_pair(const char *s, int32_t *a, int32_t *b) {
+  const char *next = NULL;
+  if (!parse_int32_str(s, a, &next) || *next != ':') return 0;
+  if (!parse_int32_str(next + 1, b, &next) || *next != '\0') return 0;
+  return *a >= 0 && *b >= 0;
+}
+
+static int append_cursor_rows(const char *json, int32_t skip, int32_t take, int64_t *seen, char **output, size_t *length, size_t *capacity) {
   if (!json || json[0] != '[') return 0;
   const char *cursor = json + 1;
   while (*cursor && *cursor != ']') {
@@ -76,7 +94,7 @@ static int append_cursor_rows(const char *json, int32_t skip, int32_t take, int3
         if (--depth == 0) { cursor++; break; }
       }
     }
-    if (cursor <= start || *seen >= skip + take) return 1;
+    if (cursor <= start || *seen >= (int64_t)skip + take) return 1;
     if (*seen >= skip) {
       if (*length > 1 && !append_text(output, length, capacity, ",", 1)) return 0;
       if (!append_text(output, length, capacity, start, (size_t)(cursor - start))) return 0;
@@ -89,16 +107,18 @@ static int append_cursor_rows(const char *json, int32_t skip, int32_t take, int3
 static int read_messages_with_cursor(int64_t handle, const char *session, int32_t limit, int32_t offset, int32_t begin, int32_t end, int32_t ascending,
                                      open_message_cursor open_cursor, fetch_message_batch fetch_batch,
                                      close_message_cursor close_cursor, release_string release, char **out) {
+  if (limit <= 0 || offset < 0) return 0;
   int64_t cursor = 0;
-  if (open_cursor(handle, session, limit > 0 ? limit : 100, ascending, begin, end, &cursor) != 0 || cursor <= 0) return 0;
+  if (open_cursor(handle, session, limit, ascending, begin, end, &cursor) != 0 || cursor <= 0) return 0;
   char *result = NULL;
   size_t result_length = 0, result_capacity = 0;
-  int32_t seen = 0, has_more = 0, ok = append_text(&result, &result_length, &result_capacity, "[", 1);
-  while (ok && seen < offset + limit) {
+  int64_t seen = 0, target_seen = (int64_t)offset + limit;
+  int32_t has_more = 0, ok = append_text(&result, &result_length, &result_capacity, "[", 1);
+  while (ok && seen < target_seen) {
     char *batch = NULL;
     has_more = 0;
     if (fetch_batch(handle, cursor, &batch, &has_more) != 0 || !batch) { ok = 0; if (batch) release(batch); break; }
-    int32_t previous = seen;
+    int64_t previous = seen;
     ok = append_cursor_rows(batch, offset, limit, &seen, &result, &result_length, &result_capacity);
     if (has_more && seen == previous) ok = 0;
     release(batch);
@@ -154,7 +174,7 @@ static int dispatch(void *lib, int64_t handle, sessions list, messages read,
   } else if (!strcmp(action, "archive-open") || !strcmp(action, "search-open")) {
     int32_t begin = 0, end = 0;
     if (archive_cursor && !*archive_cursor && open_cursor && fetch_batch && close_cursor && limit >= 1 && limit <= 500 &&
-        extra && sscanf(extra, "%d:%d", &begin, &end) == 2 && begin >= 0 && end >= 0 &&
+        parse_pair(extra, &begin, &end) &&
         open_cursor(handle, id, limit, !strcmp(action,"archive-open"), begin, end, archive_cursor) == 0 && *archive_cursor > 0) {
       rc = 0; json = strdup("[]"); json_owned = 1;
     } else rc = -1;
@@ -168,9 +188,11 @@ static int dispatch(void *lib, int64_t handle, sessions list, messages read,
       int ok = fprintf(output, "%zu\n", valid ? prefix + length + 1 : 0) > 0;
       if (ok && valid) ok = fputs(start,output) != EOF && fwrite(batch,1,length,output) == length && fputc('}',output) != EOF;
       release(batch);
-      return ok && fflush(output) == 0;
+      if (!valid) { close_cursor(handle, *archive_cursor); *archive_cursor = 0; }
+      return valid && ok && fflush(output) == 0;
     }
     if (batch) release(batch);
+    if (archive_cursor && *archive_cursor) { close_cursor(handle, *archive_cursor); *archive_cursor = 0; }
     rc = -1;
   } else if (!strcmp(action, "archive-close")) {
     rc = archive_cursor && *archive_cursor ? close_cursor(handle,*archive_cursor) : -1;
@@ -193,13 +215,14 @@ static int dispatch(void *lib, int64_t handle, sessions list, messages read,
   } else if (!strcmp(action, "archive-has-table") || !strcmp(action, "archive-count")) {
     // This protocol accepts a hex digest and validated numeric bounds only,
     // never SQL supplied by the renderer or the caller.
-    char digest[33], tail, sql[320];
+    char digest[33], sql[320];
     int32_t begin = 0, end = 0;
     int count = !strcmp(action, "archive-count");
-    int fields = sscanf(id, "%32[0-9a-f]:%d:%d%c", digest, &begin, &end, &tail);
+    int valid_id = strlen(id) > 34 && id[32] == ':' && strspn(id, "0123456789abcdef") >= 32;
+    if (valid_id) memcpy(digest, id, 32), digest[32] = '\0';
     exec_read_query query = (exec_read_query)dlsym(lib, "wcdb_exec_query");
     rc = -1;
-    if (query && extra && *extra && fields == 3 && strlen(digest) == 32 && begin >= 0 && end >= 0) {
+    if (query && extra && *extra && valid_id && parse_pair(id + 33, &begin, &end)) {
       if (count) {
         if (begin && end) snprintf(sql,sizeof(sql),"SELECT count(*) AS count FROM \"Msg_%s\" WHERE create_time >= %d AND create_time <= %d",digest,begin,end);
         else if (begin) snprintf(sql,sizeof(sql),"SELECT count(*) AS count FROM \"Msg_%s\" WHERE create_time >= %d",digest,begin);
@@ -214,7 +237,7 @@ static int dispatch(void *lib, int64_t handle, sessions list, messages read,
     int forward = !strcmp(action,"messages-forward");
     int ranged = strcmp(action, "messages") != 0;
     int32_t begin = 0, end = 0;
-    if (ranged && (!extra || sscanf(extra, "%d:%d", &begin, &end) != 2 || begin < 0 || end < 0)) return 0;
+    if (ranged && !parse_pair(extra, &begin, &end)) return 0;
     if (open_cursor && fetch_batch && close_cursor && read_messages_with_cursor(handle, id, limit, offset, begin, end, forward, open_cursor, fetch_batch, close_cursor, release, &json)) { rc = 0; json_owned = 1; }
     else rc = !ranged && read ? read(handle, id, limit, offset, &json) : -1;
   }
@@ -328,12 +351,17 @@ int main(int argc, char **argv) {
   int ok = 1;
   int64_t archive_cursor = 0;
   if (worker) {
-    char action[32], id[512 * 1024], limit[16], offset[16], extra[PATH_MAX];
-    while (field(action, sizeof(action)) && field(id, sizeof(id)) &&
+    char action[32], limit[16], offset[16], extra[PATH_MAX];
+    char *id = malloc(512 * 1024);
+    if (!id) { shutdown(); return 67; }
+    while (field(action, sizeof(action)) && field(id, 512 * 1024) &&
            field(limit, sizeof(limit)) && field(offset, sizeof(offset)) && field(extra, sizeof(extra))) {
-      if (!dispatch(lib, handle, list, read, open_cursor, fetch_batch, close_cursor, release,
-                    action, id, atoi(limit), atoi(offset), extra, output, 1, &archive_cursor)) { ok = 0; break; }
+      int32_t lim = 0, off = 0;
+      if (!parse_int32_str(limit, &lim, NULL) || !parse_int32_str(offset, &off, NULL) ||
+          !dispatch(lib, handle, list, read, open_cursor, fetch_batch, close_cursor, release,
+                    action, id, lim, off, extra, output, 1, &archive_cursor)) { ok = 0; break; }
     }
+    free(id);
   } else {
     ok = dispatch(lib, handle, list, read, open_cursor, fetch_batch, close_cursor, release,
                   argv[3], argv[4], atoi(argv[5]), atoi(argv[6]), argc == 10 ? argv[9] : NULL, output, 0, NULL);

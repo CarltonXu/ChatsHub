@@ -49,10 +49,16 @@ function openWechatCredentials(file, storage, accessFile = `${file}.access`) {
     },
     setApiAccess(directory, enabled) {
       const entry = load();
-      if (!entry || entry.directory !== directory) return false;
-      if ((entry.apiAccess === true) !== (enabled === true)) write({ ...entry, apiAccess: enabled === true });
-      writeAccess(directory, enabled);
-      return true;
+      if (entry && entry.directory === directory) {
+        if ((entry.apiAccess === true) !== (enabled === true)) write({ ...entry, apiAccess: enabled === true });
+        writeAccess(directory, enabled);
+        return true;
+      }
+      if (!enabled && directory && loadAccess()?.directory === directory) {
+        writeAccess(directory, false);
+        return true;
+      }
+      return false;
     },
     read() {
       const entry = load();
@@ -67,8 +73,11 @@ function openWechatCredentials(file, storage, accessFile = `${file}.access`) {
       if (!available() || !validKey(key) || !path.isAbsolute(directory)) throw new Error('secure_storage_unavailable');
       try {
         const previous = load();
-        write({ directory, secret: storage.encryptString(key).toString('base64'), autoConnect: previous?.autoConnect !== false,
-          apiAccess: (previous?.directory === directory && previous.apiAccess === true) || loadAccess()?.directory === directory });
+        const access = loadAccess();
+        const sameSaved = previous?.directory === directory;
+        const apiAccess = (sameSaved && previous.apiAccess === true) || (access?.directory === directory);
+        if (access && access.directory !== directory) writeAccess(directory, false);
+        write({ directory, secret: storage.encryptString(key).toString('base64'), autoConnect: previous?.autoConnect !== false, apiAccess });
       } catch {
         throw new Error('secure_storage_unavailable');
       }

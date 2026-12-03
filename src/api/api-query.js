@@ -52,6 +52,7 @@ function mountQueryRoutes(app,{registry,publicMessage}) {
     // Database adapters can continue beyond the recent UI window. A bounded
     // scan returns a continuation rather than interpreting an empty batch as no match.
     const scan=opts.exactPage?1:source.capabilities.messagePagination?8:1;
+    const scanBudget=source.provider==='whatsapp'&&source.mode==='web'?12000:Infinity;
     do{
       const cursor=next;
       const page=await read(opts.limit-records.length,cursor);
@@ -63,7 +64,7 @@ function mountQueryRoutes(app,{registry,publicMessage}) {
       records.push(...matched);
       next=page.nextOffset>cursor&&page.nextOffset<=100000?page.nextOffset:null;
       windowEnd=page.nextOffset==null&&(page.complete===true||(page.complete===undefined&&source.capabilities.messagePagination));
-    }while(next!=null&&records.length<opts.limit&&pages<scan);
+    }while(next!=null&&records.length<opts.limit&&pages<scan&&scanned<scanBudget);
     const messages=records.sort((a,b)=>(a.timestamp||0)-(b.timestamp||0)).map(row=>publicMessage(row,sourceId,conversationId));
     const filtered=pages>1?'read_pages':'current_page';
     return {sourceId,conversationId,title,messages,nextOffset:next,coverage:{scope,filtered,pages,offset:opts.offset,scanned,returned:messages.length,
@@ -89,7 +90,7 @@ function mountQueryRoutes(app,{registry,publicMessage}) {
       const cached=context.partial===true;
       return json(res,{ok:true,sourceId:body.sourceId,conversationId:body.conversationId,messageId,messages,coverage:{scope:cached?context.scope:'message_neighborhood',...(cached?{state:'partial'}:{}),returned:messages.length}});
     }
-    const page = await readPage(body,{...opts,exactPage:true,limit:body.limit ?? 200});
+    const page = await readPage(body,{...opts,exactPage:true,limit:body.limit ?? 200,q:'',direction:'all',messageTypes:types,from:0,until:0});
     const at = page.messages.findIndex((row)=>row.id === messageId);
     if (at < 0) throw fail('message_not_in_page',404);
     const messages=page.messages.slice(Math.max(at-before,0),at+after+1);
@@ -102,8 +103,8 @@ function mountQueryRoutes(app,{registry,publicMessage}) {
       const name = m.senderName || (m.fromMe ? '我' : '未知成员'), kind=typeOf(m);
       senders.set(name,(senders.get(name) || 0)+1); messageTypes.set(kind,(messageTypes.get(kind) || 0)+1);
     }
-    res.json(auditResult(res,{ok:true,...page,count:messages.length,first:messages.find((m)=>m.timestamp)?.timestamp ?? null,last:messages.at(-1)?.timestamp ?? null,
-      senders:[...senders].map(([name,count])=>({name,count})).sort((a,b)=>b.count-a.count),messageTypes:Object.fromEntries(messageTypes)}));
+    json(res,{ok:true,...page,count:messages.length,first:messages.find((m)=>m.timestamp)?.timestamp ?? null,last:messages.at(-1)?.timestamp ?? null,
+      senders:[...senders].map(([name,count])=>({name,count})).sort((a,b)=>b.count-a.count),messageTypes:Object.fromEntries(messageTypes)});
   });
   post('/query/report',async(body,res)=>{
     const opts=options(body,['format','maxPages']);const format=body.format??'markdown', maxPages=body.maxPages??3;
@@ -146,10 +147,16 @@ function mountQueryRoutes(app,{registry,publicMessage}) {
     const {messages,title:pageTitle,...page}=first;
     title ||= pageTitle || '会话';
     const seen=new Set(messages.map((m)=>m.id));
+    let approxBytes = messages.reduce((sum, m) => sum + (typeof m.body === 'string' ? Buffer.byteLength(m.body) : 0) + 256, 0);
+    if (approxBytes > 5 * 1024 * 1024) throw fail('response_too_large', 413);
     let pages=1, next=first.nextOffset;
     while (pages<maxPages && Number.isInteger(next) && next>opts.offset && next<=100000 && !res.destroyed) {
       const batch=await readPage(body,{...opts,exactPage:true,offset:next});
-      for (const m of batch.messages) if (!seen.has(m.id)) { seen.add(m.id); messages.push(m); }
+      for (const m of batch.messages) if (!seen.has(m.id)) {
+        approxBytes += (typeof m.body === 'string' ? Buffer.byteLength(m.body) : 0) + 256;
+        if (approxBytes > 5 * 1024 * 1024) throw fail('response_too_large', 413);
+        seen.add(m.id); messages.push(m);
+      }
       page.coverage.scanned+=batch.coverage.scanned;
       page.coverage.sourceWindowExhausted=batch.coverage.sourceWindowExhausted;
       pages++;

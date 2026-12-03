@@ -13,20 +13,30 @@ function sqliteFailure(stderr) {
   if (/unable to open database file|readonly database|permission denied/i.test(stderr)) return 'index_access';
   return 'index_failed';
 }
-const query = (db,sql) => new Promise((resolve,reject) => {
-  const child = spawn('/usr/bin/sqlite3',['-batch','-bail','-json','-init','/dev/null',db],{stdio:['pipe','pipe','pipe']});
+const writeTails = new Map();
+const execQuery = (db, sql) => new Promise((resolve, reject) => {
+  const child = spawn('/usr/bin/sqlite3', ['-batch', '-bail', '-json', '-init', '/dev/null', db], { stdio: ['pipe', 'pipe', 'pipe'] });
   let output = '', stderr = '', settled = false;
-  const finish = (err,data) => { if (settled) return; settled=true; clearTimeout(timer); if (err) reject(new Error(err)); else resolve(data); };
-  const timer = setTimeout(() => {child.kill();finish('index_timeout');},30000);
+  const finish = (err, data) => { if (settled) return; settled = true; clearTimeout(timer); if (err) reject(new Error(err)); else resolve(data); };
+  const timer = setTimeout(() => { child.kill(); finish('index_timeout'); }, 30000);
+  timer.unref?.();
   child.stdout.setEncoding('utf8');
-  child.stdout.on('data',(s)=>{output+=s;if(output.length>16*1024**2){child.kill();finish('index_output');}});
+  child.stdout.on('data', (s) => { output += s; if (output.length > 16 * 1024 ** 2) { child.kill(); finish('index_output'); } });
   child.stderr.setEncoding('utf8');
-  child.stderr.on('data',(s)=>{if(stderr.length<2048) stderr+=(s.slice(0,2048-stderr.length));});
-  child.stdin.on('error',()=>{});
-  child.on('error',()=>finish('index_unavailable'));
-  child.on('close',(n)=>{try{if(n!==0) finish(sqliteFailure(stderr)); else finish(null,output.trim()?JSON.parse(output):[]);}catch{finish('index_response');}});
-  child.stdin.end(`.timeout 5000\n${sql}\n`);
+  child.stderr.on('data', (s) => { if (stderr.length < 2048) stderr += (s.slice(0, 2048 - stderr.length)); });
+  child.stdin.on('error', () => {});
+  child.on('error', () => finish('index_unavailable'));
+  child.on('close', (n) => { try { if (n !== 0) finish(sqliteFailure(stderr)); else finish(null, output.trim() ? JSON.parse(output) : []); } catch { finish('index_response'); } });
+  child.stdin.end(`.timeout 5000\n.output /dev/null\nPRAGMA trusted_schema=OFF;\n.output stdout\n${sql}\n`);
 });
+const query = (db, sql) => {
+  if (!/\b(INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP|ALTER|BEGIN)\b/i.test(sql)) return execQuery(db, sql);
+  const prev = writeTails.get(db) || Promise.resolve();
+  const next = prev.then(() => execQuery(db, sql));
+  const tail = next.catch(() => {});
+  writeTails.set(db, tail);
+  return next.finally(() => { if (writeTails.get(db) === tail) writeTails.delete(db); });
+};
 const schema = `CREATE TABLE IF NOT EXISTS assets(gen TEXT,id TEXT,rel TEXT,name TEXT,kind TEXT,folder TEXT,chat TEXT,chatName TEXT,preview INTEGER,inventory INTEGER,size INTEGER,allocated INTEGER,time INTEGER,links INTEGER,fingerprint TEXT,physical TEXT,digest TEXT DEFAULT '',PRIMARY KEY(gen,id));
 CREATE INDEX IF NOT EXISTS storage_size ON assets(gen,size DESC,id);
 CREATE INDEX IF NOT EXISTS storage_time ON assets(gen,time DESC,id);
@@ -52,7 +62,7 @@ CREATE TABLE IF NOT EXISTS unlocked(id TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS storage_selection(token TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(token,id));`;
 async function init(db) {
   const file = await fs.open(db,'a',0o600); await file.close();
-  await query(db,schema);
+  await query(db,`.output /dev/null\nPRAGMA journal_mode=WAL;\n.output stdout\n${schema}`);
 }
 const values = (g,r) => `(${[g,r.id,r.rel,r.name,r.kind,r.folder,r.chat,r.chatName].map(text).join(',')},${[+r.preview,+!!r.inventory,r.size,r.allocated,r.time,r.links].map((v)=>uint(v)).join(',')},${text(r.fingerprint)},${text(r.physical)})`;
 const attachmentNameValues=(gen,r)=>{

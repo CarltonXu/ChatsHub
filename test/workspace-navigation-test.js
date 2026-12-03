@@ -12,6 +12,7 @@ assert.match(html,/window\.bridge\?\.integratedTitleBar.*integrated-titlebar/);
 assert.match(css,/\.integrated-titlebar #sidebar \{ padding-block-start: 32px/);
 assert.doesNotMatch(html + css, /window-drag-edge|--window-drag-height/);
 assert.match(html, /id="chatConnectionBanner" data-window-drag/);
+assert.match(html, /id="chatPermissionPanel"[\s\S]*?<header class="chat-permission-header" data-window-drag>/);
 assert.equal([...html.matchAll(/<header class="(?:inbox-header|thread-header)" data-window-drag>/g)].length,4);
 assert.doesNotMatch(css,/\.integrated-titlebar (?:#app|#content) \{[^}]*padding(?:-block-start|-top)\s*:/);
 assert.match(css,/\.workspace-header h2, \.inbox-page-heading h2 \{[^}]*font-size:\s*var\(--page-title-size\)/);
@@ -40,7 +41,7 @@ assert.match(css,/\.nav-badge \{ position:absolute;/);
 assert.equal([...rail.matchAll(/class="nav-outline"/g)].length,6);
 assert.equal([...rail.matchAll(/class="nav-solid"/g)].length,6);
 assert.match(css,/\.nav-item svg \{ width: 24px; height: 24px;/);
-assert.match(css,/#sidebar \.nav-item\.active \.nav-solid \{[^}]*fill: #4bd499; stroke: none/);
+assert.match(css,/#sidebar \.nav-item\.active \.nav-solid \{[^}]*fill: var\(--ui-accent\); stroke: none/);
 assert.match(css,/#sidebar \.nav-solid \{ display: none; \}/);
 assert.doesNotMatch(css,/\.nav-item\.active[^{}]*\{[^}]*box-shadow\s*:/);
 assert.doesNotMatch(css,/\.nav-item\.active[^{}]*\{[^}]*(?:background|border-color)\s*:/);
@@ -67,6 +68,11 @@ assert.match(chatPage, /id="chatWxInWx"[\s\S]+?id="wxChatSearch"/);
 assert.equal([...chatPage.matchAll(/class="chat-foot inbox-foot"/g)].length,2);
 assert.equal([...chatPage.matchAll(/class="chat-foot thread-foot"/g)].length,2);
 assert.match(chatPage, /id="wxLatestMessages" class="thread-jump thread-jump-end"[^>]*aria-controls="wxMessages"/);
+for (const toolsId of ['threadTools', 'wxThreadTools']) {
+  const block = chatPage.match(new RegExp(`id="${toolsId}"[\\s\\S]*?</header>`))?.[0] || '';
+  assert.ok(block.indexOf('class="thread-view-switch"') < block.indexOf('class="thread-actions"'));
+  assert.match(block, /<circle cx="10\.8" cy="10\.8" r="6\.4"\/>[\s\S]*?<kbd class="kbd-hint">⌘F<\/kbd>/);
+}
 const closeButtons = [...html.matchAll(/<button type="button" data-close-dialog="([^"]+)" class="dialog-close" aria-label="关闭">([\s\S]*?)<\/button>/g)];
 assert.equal(closeButtons.length, 5);
 assert.doesNotMatch(html, /<dialog id="summaryDialog"/);

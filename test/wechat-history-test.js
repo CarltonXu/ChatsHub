@@ -50,6 +50,31 @@ async function main() {
   const deepPage=(await deep.next()).value;
   assert.equal(deepPage.hasMore,false);assert.equal(deepPage.coverage.scanned,2240);
   assert.equal(deepPage.hits[0].message.senderName,'目标成员');
+
+  const typedRows = [
+    { id: 'f1', type: 'document', timestamp: 100, senderId: 'u1', senderName: '刘训', body: '方案.docx', attachment: { name: '方案.docx', size: 102400 } },
+    { id: 'm1', type: 'image', timestamp: 99, senderId: 'u2', senderName: '张三', hasMedia: true, body: '' },
+    { id: 'l1', type: 'structured', timestamp: 98, senderId: 'u1', senderName: '刘训', rich: { kind: 'share', label: '链接', title: '文档站点', url: 'https://docs.example.test' }, body: '文档站点' },
+    { id: 'l2', type: 'chat', timestamp: 97, senderId: 'u2', senderName: '张三', body: '请看 https://status.example.test/run' },
+    { id: 'mu1', type: 'structured', timestamp: 96, senderId: 'u1', senderName: '刘训', rich: { kind: 'music', label: '音乐', title: '晴天', publisher: 'QQ音乐' }, body: '晴天' },
+    { id: 'mp1', type: 'structured', timestamp: 95, senderId: 'u2', senderName: '张三', rich: { kind: 'miniProgram', label: '小程序', title: '日程助手', publisher: '日程' }, body: '日程助手' },
+    { id: 'ch1', type: 'structured', timestamp: 94, senderId: 'u1', senderName: '刘训', rich: { kind: 'channel', label: '视频号', title: '发布会回放', publisher: '云团队' }, body: '发布会回放' },
+  ];
+  const runFilter = async (filters, input = '') => (await searchWechatWorkspace({
+    chats: [{ id: 'g@chatroom', name: '攻坚组', isGroup: true }],
+    input,
+    filters,
+    account: false,
+    async *readPages() { yield typedRows; },
+  }).next()).value.hits.map((h) => h.message.id);
+  assert.deepEqual(await runFilter({ category: 'files' }), ['f1']);
+  assert.deepEqual(await runFilter({ category: 'media' }), ['m1']);
+  assert.deepEqual(await runFilter({ category: 'links' }), ['l1', 'l2']);
+  assert.deepEqual(await runFilter({ category: 'music' }), ['mu1']);
+  assert.deepEqual(await runFilter({ category: 'miniPrograms' }), ['mp1']);
+  assert.deepEqual(await runFilter({ category: 'channels' }), ['ch1']);
+  assert.deepEqual(await runFilter({ category: 'all', memberId: 'u1' }), ['f1', 'l1', 'mu1', 'ch1']);
+  assert.deepEqual(await runFilter({ category: 'files', memberId: 'u1' }), ['f1']);
   console.log('WeChat history passed: deep pages, summary bounds, time filtering, partial and canceled reads.');
 }
 main().catch((error) => { console.error(error); process.exitCode = 1; });

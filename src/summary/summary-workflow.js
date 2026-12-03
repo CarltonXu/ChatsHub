@@ -82,10 +82,15 @@ async function runBatches(job, ask, progress) {
   return level[0];
 }
 
-function registerSummary({ ipcMain, store, history, currentSource, confirm, notify }) {
+function registerSummary({ ipcMain, window, store, history, currentSource, confirm, notify }) {
   let job = null, references = null, modelBusy = false;
   const tasks = new Map();
-  const wrap = (callback) => async (_event, data) => {
+  const isAllowed = (event) => {
+    const win = window?.();
+    return !!win && !win.isDestroyed?.() && event?.sender === win.webContents && !!event?.senderFrame && event.senderFrame === win.webContents.mainFrame;
+  };
+  const wrap = (callback) => async (event, data) => {
+    if (!isAllowed(event)) return { ok: false, error: '此操作不可用。' };
     try { return { ok: true, ...await callback(data) }; } catch (e) { return { ok: false, error: e.message }; }
   };
   const setTask = (j,status,extra={}) => {
@@ -193,6 +198,7 @@ function registerSummary({ ipcMain, store, history, currentSource, confirm, noti
     while(tasks.size>60) tasks.delete(tasks.keys().next().value);
     setTask(j,'reading');
     j.timer = setTimeout(() => { if (job === j) cancel('failed','摘要任务超时。'); }, 15 * 60_000);
+    j.timer.unref?.();
     try {
       const raw = await bound.service.readSummaryHistory(j.chatId, range, MAX_ROWS, (count) => { ensureCurrent(j); send(j.id, 'read', count); }, j.controller.signal);
       ensureCurrent(j);
@@ -226,6 +232,7 @@ function registerSummary({ ipcMain, store, history, currentSource, confirm, noti
       const records = [...j.evidence].reverse();
       const ref = references = { id: j.refId, bound: j.bound, chatId: j.chatId, records };
       ref.timer = setTimeout(() => { if (references === ref) clearReferences(); }, 30 * 60_000);
+      ref.timer.unref?.();
       const output={...result,scope:j.scope};
       j.phase='saving';
       clearTimeout(j.timer);
@@ -252,7 +259,7 @@ function registerSummary({ ipcMain, store, history, currentSource, confirm, noti
   }));
   return {
     isRunning: () => !!job && ['reading','running'].includes(tasks.get(job.id)?.status),
-    invalidate() { cancel(); clearReferences(); },
+    invalidate() { if (job && job.phase !== 'saving') cancel(); clearReferences(); },
     context(refId, chatId, id, provider = 'whatsapp') {
       if (!references || references.bound.provider !== provider || references.id !== refId || references.chatId !== chatId || !sourceMatches(references.bound)) return null;
       const at = references.records.findIndex((m) => m.id === id);

@@ -93,10 +93,11 @@ async function main() {
     } };
     let approve = false, readyAt = 'session-one', wxReady = 'wx-one', wxAccount='wx-fixture';
     const historyFile=path.join(tmp,'summary.bin'), history=createSummaryHistory(historyFile,storage);
-    const workflow = registerSummary({ ipcMain: { handle: (name, cb) => handlers.set(name, cb) }, store, history,
+    const frame = {}, webContents = { mainFrame: frame }, event = { sender: webContents, senderFrame: frame };
+    const workflow = registerSummary({ ipcMain: { handle: (name, cb) => handlers.set(name, cb) }, window: () => ({ webContents }), store, history,
       currentSource: (provider) => provider === 'wechat' ? { service: wx, readyAt: wxReady, account:wxAccount, mode:'local' } : { service, readyAt, account: 'test' },
       confirm: async () => approve, notify: () => {} });
-    const invoke = (name, input) => handlers.get(`bridge:${name}`)(null, input);
+    const invoke = (name, input) => handlers.get(`bridge:${name}`)(event, input);
     const tested = await invoke('summary-model-test', { ...fields, id: stored.id, key: '' });
     assert.ok(tested.ok && tested.record.tested);
     assert.equal(tested.defaultId, stored.id);

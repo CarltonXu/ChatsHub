@@ -80,15 +80,17 @@ test('archive detail distinguishes known and unknown progress and keeps range an
   assert.deepEqual(bars(detail).map(n=>n.attrs['aria-valuenow']),['25','65']);
 });
 
-test('refresh keeps page, selected record and scrolled detail and exposes the full file path',async()=>{
+test('refresh keeps selected record and scrolled detail and exposes the full file path',async()=>{
   const rows=Array.from({length:35},(_,i)=>done(i+1));
   const {$,window}=harness({exportTasks:async()=>({ok:true,tasks:rows})});
-  await window.refreshExportTasks();$('taskNext').onclick();$('taskList').children[5].onclick();
-  const record=$('taskList').children[5].dataset.taskId;
-  assert.equal($('taskPage').textContent,'2 / 2 页 · 35 条');
+  await window.refreshExportTasks();$('taskList').children[25].onclick();
+  const record=$('taskList').children[25].dataset.taskId;
+  assert.equal($('taskList').children.length,35);
+  assert.equal($('taskPage').textContent,'共 35 条');
   $('taskDetail').scrollTop=80;
   rows.push(done(36));await window.refreshExportTasks();
-  assert.equal($('taskPage').textContent,'2 / 2 页 · 36 条');
+  assert.equal($('taskList').children.length,36);
+  assert.equal($('taskPage').textContent,'共 36 条');
   assert.equal($('taskList').children.find(b=>b.attrs['aria-pressed']==='true').dataset.taskId,record);
   assert.equal($('taskDetail').scrollTop,80);assert.match(texts($('taskDetail')),/\/downloads\/项目 10\.html/);
   assert.deepEqual($('taskDetailActions').children.map(el=>el.textContent),['打开文件','在 Finder 中显示','移除记录']);
@@ -116,4 +118,18 @@ test('navigation badge follows pushed task counts without opening the task page'
   assert.match(button.attrs['aria-label'],/2 项正在运行/);
   initial(0);await settle();assert.equal(badge.textContent,'2','an older initial reply cannot hide the live badge');
   receive(0);assert.equal(badge.hidden,true);assert.equal(button.attrs['aria-label'],'任务');
+});
+
+test('task header places category tabs inline before search with responsive icon collapse and vertical flex cards',()=>{
+  const path=require('node:path');
+  const html=fs.readFileSync(path.join(__dirname,'../renderer/index.html'),'utf8');
+  const css=fs.readFileSync(path.join(__dirname,'../renderer/styles.css'),'utf8');
+  const topRow=html.match(/<div class="task-pane-top-row"[\s\S]*?<div class="task-filter-row">/)?.[0]||'';
+  assert.ok(topRow,'task-pane-top-row exists');
+  assert.ok(topRow.indexOf('class="task-types"')<topRow.indexOf('id="taskSearchBox"'));
+  assert.equal([...topRow.matchAll(/data-task-type="(?:summary|export|backup)"[\s\S]*?<svg\b/g)].length,3);
+  assert.match(css,/\.task-pane-top\s*\{[^}]*container-type:\s*inline-size;[^}]*container-name:\s*task-top;/);
+  assert.match(css,/@container task-top \(max-width:\s*296px\)/);
+  assert.match(css,/\.task-list\s*\{[^}]*display:\s*flex;\s*flex-direction:\s*column;/);
+  assert.match(css,/\.task-row\s*\{[^}]*display:\s*flex;\s*flex-direction:\s*column;[^}]*height:\s*auto;\s*min-height:\s*54px;[^}]*overflow:\s*hidden;/);
 });

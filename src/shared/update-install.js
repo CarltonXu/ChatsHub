@@ -84,7 +84,13 @@ function createMacUpdateInstaller({execPath,swapPath,resultPath,runCommand=run,s
         await runCommand('/usr/bin/ditto',[source,candidate],{timeout:120000});
       }catch(error){if(['ENOSPC','EACCES','EPERM','EROFS'].includes(error.code))throw error;throw fail('image');}
       finally{
-        if(mounted){await runCommand('/usr/bin/hdiutil',['detach',mount],{timeout:30000});mounted=false;}
+        if(mounted){
+          try{await runCommand('/usr/bin/hdiutil',['detach',mount],{timeout:30000});mounted=false;}
+          catch{
+            try{await runCommand('/usr/bin/hdiutil',['detach','-force',mount],{timeout:30000});mounted=false;}
+            catch{}
+          }
+        }
       }
       await verifyBundle({candidate,current,version,runCommand});
       const swap=path.join(scratch,'update-swap');
@@ -92,6 +98,12 @@ function createMacUpdateInstaller({execPath,swapPath,resultPath,runCommand=run,s
       const previous=prepared;
       prepared={version,current,candidate,scratch,swap};committed=true;
       if(previous)await fs.rm(previous.scratch,{recursive:true,force:true}).catch(()=>{});
+    }catch(error){
+      if(['ENOSPC','EACCES','EPERM','EROFS','ENOENT'].includes(error.code)&&!['disk','location','image','signature'].includes(error.code)){
+        if(['EACCES','EPERM','EROFS'].includes(error.code))throw fail('location');
+        throw fail(error.code==='ENOSPC'?'disk':'image');
+      }
+      throw error;
     }finally{
       // Never recursively remove a directory that still contains a mounted image.
       if(scratch&&!committed&&!mounted)await fs.rm(scratch,{recursive:true,force:true}).catch(()=>{});
@@ -108,7 +120,7 @@ function createMacUpdateInstaller({execPath,swapPath,resultPath,runCommand=run,s
       await new Promise((resolve,reject)=>{child.once('error',reject);child.once('spawn',resolve);});
       child.unref();prepared=null;
       return true;
-    }catch{return false;}
+    }catch{await discard();return false;}
   }
   async function discard(){
     const previous=prepared;prepared=null;

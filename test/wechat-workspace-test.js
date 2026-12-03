@@ -3,8 +3,9 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const listSource = fs.readFileSync(require.resolve('../renderer/conversation-list.js'),'utf8');
-const ui = listSource.slice(0,listSource.indexOf('function updateConversationBadge')) + ['conversation-unread','wechat-emoji','message-edge','wechat-recall','wechat-media-cache','wechat-ui'].map((name) => fs.readFileSync(require.resolve(`../renderer/${name}.js`),'utf8')).join('\n');
+const ui = listSource.slice(0,listSource.indexOf('function updateConversationBadge')) + ['conversation-unread','wechat-emoji','message-edge','wechat-recall','wechat-media-cache','wechat-credentials-ui','wechat-ui'].map((name) => fs.readFileSync(require.resolve(`../renderer/${name}.js`),'utf8')).join('\n');
 const renderer = fs.readFileSync(require.resolve('../renderer/renderer.js'),'utf8');
+const styles = fs.readFileSync(require.resolve('../renderer/styles.css'),'utf8');
 const html = fs.readFileSync(require.resolve('../renderer/index.html'),'utf8');
 const tick = () => new Promise((resolve)=>setImmediate(resolve));
 function element() {
@@ -28,6 +29,9 @@ async function main() {
   const elements=new Map();
   const $=(id)=>{ if(!elements.has(id)) elements.set(id,element()); return elements.get(id); };
   $('wxWorkspace').hidden=true;
+  const filesCategoryBtn=element();filesCategoryBtn.dataset.wxCategory='files';
+  const mediaCategoryBtn=element();mediaCategoryBtn.dataset.wxCategory='media';
+  $('wxSearchCategories').children=[filesCategoryBtn,mediaCategoryBtn];
   let onStatus, onDataChanged, openChat, openOther, fetches=0, reads=0, failNext=false, changed=false, liveCallback, fallback, refreshGate, liveListGate, historyMode = false, historyReads = [];
   const notices=[],clearedBadges=[],documentActions=[],voiceActions=[],players=[],observerByRoot=new Map(),avatarRequests=[],richLinks=[],copiedAccounts=[],searchInputs=[],windowInputs=[];
   let imageMode=false,imageReads=0,imageGate;const png='data:image/png;base64,AA==';
@@ -54,10 +58,17 @@ async function main() {
     wxOpenLink:async(input)=>{richLinks.push(input);return {ok:true};},
     wxSearch:async input=>{
       searchInputs.push(input);
+      if(input.category==='files'&&!input.continue)return {ok:true,hasMore:true,coverage:{totalConversations:1,checkedConversations:1,failedConversations:0,scanned:10,matches:1},
+        hits:[{kind:'message',conversation:{id:'other',name:'另一个会话'},message:{id:'f1',senderName:'刘训',senderId:'u1',type:'document',attachment:{name:'报告.docx',size:2048},timestamp:9}}]};
+      if(input.category==='files'&&input.continue)return {ok:true,hasMore:false,coverage:{totalConversations:1,checkedConversations:1,failedConversations:0,scanned:25,matches:2},
+        hits:[{kind:'message',conversation:{id:'other',name:'另一个会话'},message:{id:'f2',senderName:'刘训',senderId:'u1',type:'document',attachment:{name:'清单.xlsx',size:4096},timestamp:8}}]};
+      if(input.category==='media')return {ok:true,hasMore:false,coverage:{totalConversations:1,checkedConversations:1,failedConversations:0,scanned:10,matches:1},
+        hits:[{kind:'message',conversation:{id:'other',name:'另一个会话'},message:{id:'0123456789abcdef0123456789abcdef',senderName:'刘训',senderId:'u1',type:'image',timestamp:9}}]};
       if(!input.continue)return {ok:true,hits:[],hasMore:true,coverage:{scanned:3000,matches:0}};
       return {ok:true,hasMore:false,coverage:{totalConversations:2,checkedConversations:2,failedConversations:0,scanned:8100,matches:1},
         hits:[{kind:'message',conversation:{id:'other',name:'另一个会话'},message:{id:'old',senderName:'李明',senderId:'author',body:'历史里的命中',timestamp:9}}]};
     },
+    wxGroupMembers:async()=>({ok:true,members:[{id:'u1',name:'刘训'}]}),
     wxMessageWindow:async input=>{
       windowInputs.push(input);
       return {ok:true,targetId:input.id,nextAnchor:{before:8,skip:1},messages:[{id:'before',timestamp:8,type:'chat',body:'前文'},{id:input.id,timestamp:9,type:'chat',body:'历史里的命中'},{id:'after',timestamp:10,type:'chat',body:'后文'}]};
@@ -222,10 +233,10 @@ async function main() {
   messageStream.listeners.wheel({deltaY:-30}); await tick();
   assert.equal(historyReads.length,3,'stop at the database boundary');
   assert.equal(dateRows().length,1,'history pages on the same day share a separator');
-  $('wxMessageSearch').value='未知标签'; $('wxMessageSearch').oninput();
-  assert.match($('wxMessageNote').textContent,/匹配 1 \/ 3/);
+  $('wxMessageSearch').value='未知标签';
+  assert.ok(messageRows().every((row)=>!row.hidden),'typing in the thread search input must not hide loaded rows');
   assert.equal(dateRows().length,1);
-  $('wxMessageSearch').value=''; $('wxMessageSearch').oninput();
+  $('wxMessageSearch').value='';
   messageStream.scrollHeight = 700;
   messageStream.scrollTop = 50;
   messageStream.listeners.scroll();
@@ -310,10 +321,34 @@ async function main() {
   assert.equal($('wxSearchDialog').open,false);assert.equal(windowInputs[0].id,'old');
   assert.deepEqual(messageRows().map(row=>row.dataset.messageId),['before','old','after']);
   assert.ok(messageRows()[1].classList.contains('wx-search-jump-target'));assert.equal($('wxLatestMessages').hidden,false);
-  $('wxSearchHistory').onclick();$('wxQuery').value='命中';$('wxSearchForm').onsubmit({preventDefault(){}});await tick();
+  $('wxMessageSearch').onclick();$('wxQuery').value='命中';$('wxSearchForm').onsubmit({preventDefault(){}});await tick();
+  assert.equal($('wxQuery').value,'命中');
   assert.equal(searchInputs[1].continue,true);assert.equal(searchInputs[1].requestId,searchInputs[0].requestId);
   assert.equal(searchInputs[2].scope,'conversation');assert.equal(searchInputs[2].id,'other');assert.equal(searchInputs[3].continue,true);
-  assert.match($('wxSearchScope').textContent,/全部本机历史/);$('wxSearchDialog').close();
+  assert.match($('wxSearchScope').textContent,/全部本机历史/);
+  assert.match(styles,/\.wx-search-avatar img\s*\{[^}]*position\s*:\s*absolute;\s*inset\s*:\s*0;/,'search hit avatar overlays fallback initials cleanly');
+  assert.match(styles,/\.workspace-form \.wx-search-field input\s*\{[^}]*width:\s*auto;[^}]*flex:\s*1\b/,'search input stays inline on the same row as chips and lens');
+  assert.match(styles,/\.workspace-form \.wx-popover-search input\s*\{[^}]*width:\s*auto;[^}]*flex:\s*1\b/,'member filter input stays inline on the same row as lens');
+  assert.match(html,/<button[^>]*id="wxSearchSubmit"[^>]*\bhidden\b/,'search submit button stays hidden for instant search bar');
+  assert.match(html,/class="wx-search-lens"[\s\S]*id="wxQuery"/,'leading search lens precedes wxQuery input');
+  assert.equal(html.includes('id="wxSearchNext"'),false,'manual pagination buttons are replaced by infinite scroll');
+  $('wxQuery').value='';
+  filesCategoryBtn.onclick();await tick();
+  assert.equal(searchInputs.at(-1).category,'files');
+  assert.equal(searchInputs.at(-1).q,'');
+  assert.ok($('wxSearchResults').children[0].children[0].children[0].classList.contains('is-file-icon'));
+  assert.match($('wxSearchResults').children[0].textContent,/报告\.docx.*2\.0K/);
+  $('wxSearchResults').scrollHeight=600;$('wxSearchResults').clientHeight=200;$('wxSearchResults').scrollTop=380;
+  $('wxSearchResults').listeners.scroll();await tick();
+  assert.equal(searchInputs.at(-1).continue,true);
+  assert.equal($('wxSearchResults').children.length,2,'scroll appends next batch without clearing');
+  assert.match($('wxSearchNote').textContent,/共 2 条结果/);
+  mediaCategoryBtn.onclick();await tick();await tick();
+  assert.equal(searchInputs.at(-1).category,'media');
+  assert.ok($('wxSearchResults').classList.contains('is-media-grid'));
+  assert.equal($('wxSearchResults').children[0].children[0].className,'wx-media-tile');
+  assert.ok(imageReads>=2,'media category hydrates image thumbnails');
+  $('wxSearchDialog').close();
   $('wxLatestMessages').onclick();await tick();
   assert.ok(!messageRows().some(row=>row.dataset.messageId==='old'),'latest view replaces the historical window');
   $('wxWorkspace').hidden=true;

@@ -157,7 +157,7 @@ async function createWechatSource({ directory, resources, staging, key, reader, 
   });
   let imageKeys, imageVerified = false;
   const images = new Map(), videos = new Map(), documents = new Map(), stickers = new Map(), voices = new Map();
-  const stop = async () => { active = false; for (const worker of exportReaders) void worker.stop(); for (const job of [foreground, ...background]) job?.reject(new Error('source_changed')); foreground = undefined; background.length = 0; await nativeReader?.stop(); await running; key = ''; imageKeys?.aes.fill(0); imageKeys = undefined; images.clear(); videos.clear(); documents.clear(); stickers.clear(); voices.clear(); if (temp) await fs.rm(temp, { recursive: true, force: true }); };
+  const stop = async () => { active = false; await Promise.allSettled([...exportReaders].map((worker) => worker.stop())); for (const job of [foreground, ...background]) job?.reject(new Error('source_changed')); foreground = undefined; background.length = 0; await nativeReader?.stop(); await running; key = ''; imageKeys?.aes.fill(0); imageKeys = undefined; images.clear(); videos.clear(); documents.clear(); stickers.clear(); voices.clear(); if (temp) await fs.rm(temp, { recursive: true, force: true }); };
   try {
     let db, account, root;
     if (direct) ({ db, account, root } = await accountDatabase(directory));
@@ -190,8 +190,8 @@ async function createWechatSource({ directory, resources, staging, key, reader, 
       if (!direct) return;
       // Secondary metadata is bounded and optional; failure must not hide readable messages.
       const batch = [...new Set(usernames.filter((id) => idOk(id) && !store.has(id)))].slice(0, 120);
-      if (!batch.length || (store===names&&store.size>=4096)) return;
-      if(store!==names)while(store.size+batch.length>4096)store.delete(store.keys().next().value);
+      if (!batch.length) return;
+      while (store.size + batch.length > 4096) store.delete(store.keys().next().value);
       try {
         const raw = await lookup(resources, db, key, 'names', JSON.stringify(batch), 0, 0, account);
         const entries = Array.isArray(raw) ? raw.map((r) => [session(r).id, value(r, ['remark','nickname','displayName','display_name','name'])]) : Object.entries(raw || {});
@@ -292,7 +292,7 @@ async function createWechatSource({ directory, resources, staging, key, reader, 
         return { ok: true, chat: { id, name: names.get(id) || chats.find((c)=>c.id===id)?.name, isGroup:id.endsWith('@chatroom') }, coverage: direct ? 'local_account_page' : 'local_snapshot_page', messages, nextOffset: hasMore ? offset + limit : null, nextAnchor };
       }, interactive);
     };
-    async function* workspaceSearch(input,{chatId,signal,progress,range={},pageSize,checkpointMs}){
+    async function* workspaceSearch(input,{chatId,signal,progress,range={},filters={},pageSize,checkpointMs}){
       const check=()=>{signal.throwIfAborted();if(!active)throw new Error('source_changed');};
       check();
       const worker=nativeReader?createWechatReader({resources,db,key,account}):null;
@@ -342,6 +342,18 @@ async function createWechatSource({ directory, resources, staging, key, reader, 
               check();
               yield rows.map((row,i)=>{
                 const m=message(row,id,searchNames,null,parsed[i],grouped);
+                if (direct && m.type === 'image') {
+                  images.set(m.id, imageLocator(row, m.timestamp, id, parsed[i].content));
+                  while (images.size > 1200) images.delete(images.keys().next().value);
+                }
+                if (direct && m.type === 'video') {
+                  videos.set(m.id, videoLocator(parsed[i].content, m.timestamp, id));
+                  while (videos.size > 1200) videos.delete(videos.keys().next().value);
+                }
+                if (direct && parsed[i].document) {
+                  documents.set(m.id, { ...parsed[i].document, timestamp: m.timestamp, chatId: id });
+                  while (documents.size > 1200) documents.delete(documents.keys().next().value);
+                }
                 return {...m,contactName:searchNames.get(m.fromMe?account:m.senderId)};
               });
               if(!more)break;
@@ -349,7 +361,7 @@ async function createWechatSource({ directory, resources, staging, key, reader, 
           }finally{if(!signal.aborted)await worker.query('archive-close').catch(()=>{});}
         }
         check();
-        yield* searchWechatWorkspace({chats:catalog,readPages,input,signal,progress,account:!chatId,range,pageSize,checkpointMs});
+        yield* searchWechatWorkspace({chats:catalog,readPages,input,filters,signal,progress,account:!chatId,range,pageSize,checkpointMs});
       }finally{
         signal.removeEventListener('abort',stop);
         if(worker){exportReaders.delete(worker);await worker.stop();}

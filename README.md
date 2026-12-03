@@ -1,4 +1,4 @@
-# ChatsHub v2.2.12 — 本地会话工作台（Mac 桌面版）
+# ChatsHub v2.2.35 — 本地会话工作台（Mac 桌面版）
 
 **自动归档**：从「设置 → 自动归档」创建微信或 WhatsApp Desktop 计划；在「任务 → 归档任务」查看进度。归档可用浏览器离线打开，详见 [自动归档说明](docs/automatic-archive.md)。
 
