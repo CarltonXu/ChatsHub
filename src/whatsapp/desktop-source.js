@@ -8,6 +8,7 @@ const os = require('node:os');
 const { pathToFileURL } = require('node:url');
 const {groupId,normalizeMembers}=require('./reader-group');
 const {documentTypes,sourceIdentity}=require('../archive/attachment-formats');
+const {SQLITE_BIN,sqliteInitArgs}=require('../shared/sqlite-bin');
 const archiveMediaKinds={jpg:'image',jpeg:'image',png:'image',gif:'image',webp:'image',avif:'image',heic:'image',heif:'image',tif:'image',tiff:'image',mp4:'video',mov:'video',m4a:'audio',wav:'audio',ogg:'audio',opus:'audio',mp3:'audio'};
 const archivePlayable=new Set(['jpg','png','gif','webp','avif','mp4','m4a','wav','ogg','mp3']);
 const run = promisify(execFile);
@@ -156,7 +157,7 @@ function createDesktopSource(filename = defaultDesktopPath()) {
   }
   function permissionError(){return Object.assign(new Error('没有权限读取本地数据库。请授权后重新检测，或选择你有权读取的副本。'),{code:'permission_denied'});}
   async function query(sql) {
-    const { stdout } = await run('/usr/bin/sqlite3', ['-batch', '-bail', '-readonly', '-json', '-init', '/dev/null', filename, `PRAGMA query_only=ON; ${sql}`], {
+    const { stdout } = await run(SQLITE_BIN, ['-batch', '-bail', '-readonly', '-json', ...sqliteInitArgs(), filename, `PRAGMA query_only=ON; ${sql}`], {
       timeout: 12000, maxBuffer: 16 * 1024 * 1024,
     }).catch(async (err) => {
       try { const handle = await fs.open(filename, 'r'); await handle.close(); }

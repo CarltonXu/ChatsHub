@@ -54,10 +54,7 @@ async function decodeVoice(bytes){
   if(!format)throw failure('voice_format');
   // macOS Speech can read WAVE and system-supported MPEG audio containers.
   if(format!=='ogg')return {bytes,extension:{wav:'wav',mov:'m4a',mp3:'mp3'}[format]};
-  let ffmpeg;
-  for(const file of ['/opt/homebrew/bin/ffmpeg','/usr/local/bin/ffmpeg','/usr/bin/ffmpeg']){
-    try{await fs.access(file,constants.X_OK);ffmpeg=file;break;}catch{}
-  }
+  const ffmpeg = await require('../shared/ffmpeg-bin').resolveFfmpegBin();
   if(!ffmpeg)throw failure('voice_decoder_unavailable');
   const wav=await new Promise((resolve,reject)=>{
     const child=spawn(ffmpeg,['-nostdin','-hide_banner','-loglevel','error','-protocol_whitelist','pipe','-threads','1','-f','ogg','-i','pipe:0','-map','0:a:0','-vn','-sn','-dn','-ac','1','-ar','16000','-c:a','pcm_s16le','-f','wav','pipe:1'],{stdio:['pipe','pipe','ignore']});

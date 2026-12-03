@@ -37,10 +37,56 @@ function invokeWithDirectories(bin,args,source,pending){
     });
   });
 }
+async function winCall(action, root, rel, hold, full, short) {
+  const sourcePath = path.join(root, rel);
+  const stagePath = path.join(hold, path.basename(rel));
+  const from = action === 'restore' ? stagePath : sourcePath;
+  const to = action === 'restore' ? sourcePath : stagePath;
+  let st;
+  try { st = await fs.lstat(from, { bigint: true }); } catch (e) {
+    return e.code === 'ENOENT' ? 'file_missing' : ['EACCES', 'EPERM'].includes(e.code) ? 'stage_access' : 'path_changed';
+  }
+  if (!st.isFile()) return 'file_type_changed';
+  if (st.nlink !== 1n) return 'hardlink';
+  const expectedDev = `${st.dev}:${st.ino}:`;
+  if (action === 'restore') {
+    if (!String(full).startsWith(expectedDev)) return 'file_changed';
+  }
+  try {
+    await fs.access(to);
+    return 'destination_exists';
+  } catch {}
+  try {
+    await fs.rename(from, to);
+  } catch (e) {
+    if (e.code === 'EXDEV') return 'different_volume';
+    if (e.code === 'EEXIST') return 'destination_exists';
+    if (e.code === 'ENOENT') return 'file_missing';
+    if (['EACCES', 'EPERM'].includes(e.code)) return 'stage_access';
+    if (['EBUSY', 'ETXTBSY'].includes(e.code)) return 'stage_busy';
+    return 'move_failed';
+  }
+  try {
+    const after = await fs.lstat(to, { bigint: true });
+    if (!after.isFile() || after.nlink !== 1n) return 'recovery_needed';
+    if (action === 'restore' && !`${after.dev}:${after.ino}:`.startsWith(expectedDev)) {
+      await fs.rename(to, from).catch(() => {});
+      return 'file_changed';
+    }
+    void short;
+    return 'ok';
+  } catch {
+    return 'recovery_needed';
+  }
+}
+
 const nativeCall=(bin)=>async(action,root,rel,hold,cap,full,short)=>{
   if(!['stage','restore'].includes(action)||!classify(rel)||!/^[a-f0-9]{32}$/.test(cap)||path.basename(hold)!==cap||!path.isAbsolute(hold))throw new Error('path_changed');
   const parent=path.dirname(path.join(root,rel));
   if(!path.isAbsolute(root)||!inside(root,parent))throw new Error('path_changed');
+  if (process.platform === 'win32') {
+    return winCall(action, root, rel, hold, full, short);
+  }
   const source=await pinDirectory(parent,'source_dir');
   let stage;
   try{

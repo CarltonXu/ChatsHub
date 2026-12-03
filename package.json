@@ -27,6 +27,9 @@
   "scripts": {
     "build": "npm run dist",
     "dist": "node scripts/build.js",
+    "dist:mac": "node scripts/build.js --mac",
+    "dist:mac:x64": "node scripts/build.js --mac --arch x64",
+    "dist:win": "node scripts/build.js --win",
     "predist": "node scripts/stub-dmg-license.js",
     "smoke": "node test/smoke-test.js",
     "start": "electron .",

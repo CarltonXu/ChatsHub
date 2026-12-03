@@ -2,6 +2,26 @@
 
 // Electron's nativeTheme updates prefers-color-scheme, including system changes.
 (async () => {
+  if (window.bridge?.platform === 'win32') {
+    document.documentElement.classList.add('platform-win32');
+    for (const kbd of document.querySelectorAll('.kbd-hint')) {
+      if (kbd.textContent.includes('⌘')) kbd.textContent = kbd.textContent.replaceAll('⌘', 'Ctrl+');
+    }
+    for (const el of document.querySelectorAll('[title*="⌘"]')) {
+      el.title = el.title.replaceAll('⌘', 'Ctrl+');
+    }
+    const textUpdates = [
+      ['autoLaunchLabel', '登录 Windows 时启动 ChatsHub'],
+      ['autoLaunchDescription', '启动后留在系统托盘，不自动打开主窗口'],
+      ['storageFinder', '在文件资源管理器中显示'],
+    ];
+    for (const [id, text] of textUpdates) {
+      const node = document.getElementById(id);
+      if (node) node.textContent = text;
+    }
+    const wxSub = document.querySelector('#wxConfig .source-panel-head .hint');
+    if (wxSub) wxSub.textContent = '只读这台电脑上的微信数据库';
+  }
   const picker = document.getElementById('appearancePicker');
   const note = document.getElementById('appearanceNote');
   const options = [...picker.querySelectorAll('input[type="radio"]')];

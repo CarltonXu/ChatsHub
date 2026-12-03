@@ -4,11 +4,12 @@ const path = require('node:path');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { createHash } = require('node:crypto');
+const { SQLITE_BIN, sqliteInitArgs } = require('../shared/sqlite-bin');
 const execute = promisify(execFile);
 const ident = (value) => '"' + value.replaceAll('"','""') + '"';
 const sql = async (file, query) => {
   try {
-    const { stdout } = await execute('/usr/bin/sqlite3', ['-batch','-bail','-readonly','-json','-init','/dev/null',file,`PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; ${query}`], { timeout: 5000, maxBuffer: 16 * 1024 ** 2 });
+    const { stdout } = await execute(SQLITE_BIN, ['-batch','-bail','-readonly','-json',...sqliteInitArgs(),file,`PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; ${query}`], { timeout: 5000, maxBuffer: 16 * 1024 ** 2 });
     return stdout.trim() ? JSON.parse(stdout) : [];
   } catch { throw new Error('sqlite_schema'); }
 };

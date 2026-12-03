@@ -128,4 +128,49 @@ function createMacUpdateInstaller({execPath,swapPath,resultPath,runCommand=run,s
   }
   return {preflight,prepare,restart,discard};
 }
-module.exports={createMacUpdateInstaller,verifyBundle,installedBundle};
+
+function createWinUpdateInstaller({ execPath, tempDir = require('node:os').tmpdir(), startProcess = spawn } = {}) {
+  let prepared = null;
+  async function preflight() {
+    if (!execPath || /\\Temp\\/i.test(execPath)) throw fail('location');
+    return path.dirname(execPath);
+  }
+  async function prepare(file, version) {
+    await preflight();
+    if (!file || !file.toLowerCase().endsWith('.exe')) throw fail('image');
+    const stat = await fs.stat(file).catch(() => null);
+    if (!stat?.isFile() || stat.size < 1024) throw fail('image');
+    const fh = await fs.open(file, 'r');
+    const magic = Buffer.alloc(2);
+    try { await fh.read(magic, 0, 2, 0); } finally { await fh.close(); }
+    if (magic.toString('ascii') !== 'MZ') throw fail('signature');
+    const scratch = await fs.mkdtemp(path.join(tempDir, 'chatshub-win-update-'));
+    const staged = path.join(scratch, path.basename(file));
+    await fs.copyFile(file, staged);
+    const previous = prepared;
+    prepared = { version, file: staged, scratch };
+    if (previous) await fs.rm(previous.scratch, { recursive: true, force: true }).catch(() => {});
+  }
+  async function restart(version) {
+    if (!prepared || prepared.version !== version) return false;
+    const { file } = prepared;
+    try {
+      const child = startProcess(file, [], { detached: true, stdio: 'ignore' });
+      await new Promise((resolve, reject) => { child.once('error', reject); child.once('spawn', resolve); });
+      child.unref();
+      prepared = null;
+      return true;
+    } catch {
+      await discard();
+      return false;
+    }
+  }
+  async function discard() {
+    const previous = prepared;
+    prepared = null;
+    if (previous) await fs.rm(previous.scratch, { recursive: true, force: true }).catch(() => {});
+  }
+  return { preflight, prepare, restart, discard };
+}
+
+module.exports={createMacUpdateInstaller,createWinUpdateInstaller,verifyBundle,installedBundle};

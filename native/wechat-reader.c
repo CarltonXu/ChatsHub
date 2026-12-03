@@ -1,16 +1,46 @@
 /* Narrow WCDB adapter. Key enters on stdin; never use argv or environment for secrets. */
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <psapi.h>
+#include <io.h>
+#include <fcntl.h>
+#define dlopen(path, flags) ((void *)LoadLibraryA(path))
+#define dlsym(lib, sym) ((void *)GetProcAddress((HMODULE)(lib), (sym)))
+#define dup _dup
+#define dup2 _dup2
+#define fdopen _fdopen
+#define open _open
+#define close _close
+#define STDOUT_FILENO 1
+#define STDERR_FILENO 2
+#ifndef PATH_MAX
+#define PATH_MAX 4096
+#endif
+#else
 #include <dlfcn.h>
 #include <fcntl.h>
+#include <unistd.h>
+#include <sys/resource.h>
+#endif
 #include <limits.h>
 #include <stdint.h>
 #include <inttypes.h>
 #include <errno.h>
-
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
-#include <sys/resource.h>
+#ifdef _WIN32
+#define strdup _strdup
+static int win_asprintf(char **out, const char *fmt, const char *arg) {
+  int n = _scprintf(fmt, arg);
+  if (n < 0) return -1;
+  *out = malloc((size_t)n + 1);
+  if (!*out) return -1;
+  return snprintf(*out, (size_t)n + 1, fmt, arg);
+}
+#define asprintf win_asprintf
+#endif
 
 typedef int32_t (*lifecycle)(void);
 typedef int32_t (*monitor_name)(char **);
@@ -199,8 +229,22 @@ static int dispatch(void *lib, int64_t handle, sessions list, messages read,
     if (archive_cursor) *archive_cursor = 0;
     if (rc == 0) { json = strdup("[]"); json_owned = 1; }
   } else if (!strcmp(action, "archive-metrics")) {
-    struct rusage usage;
     char data[128];
+#ifdef _WIN32
+    PROCESS_MEMORY_COUNTERS pmc;
+    FILETIME ftCreate, ftExit, ftKernel, ftUser;
+    HANDLE self = GetCurrentProcess();
+    if (K32GetProcessMemoryInfo(self, &pmc, sizeof(pmc)) && GetProcessTimes(self, &ftCreate, &ftExit, &ftKernel, &ftUser)) {
+      ULARGE_INTEGER k, u;
+      k.LowPart = ftKernel.dwLowDateTime; k.HighPart = ftKernel.dwHighDateTime;
+      u.LowPart = ftUser.dwLowDateTime; u.HighPart = ftUser.dwHighDateTime;
+      long long cpu_ms = (long long)((k.QuadPart + u.QuadPart) / 10000ULL);
+      snprintf(data, sizeof(data), "[{\"readerPeakRssBytes\":%llu,\"readerCpuMs\":%lld}]",
+               (unsigned long long)pmc.PeakWorkingSetSize, cpu_ms);
+      rc = 0; json = strdup(data); json_owned = 1;
+    } else { rc = -1; }
+#else
+    struct rusage usage;
     rc = getrusage(RUSAGE_SELF,&usage);
     if (rc == 0) {
       long long rss = (long long)usage.ru_maxrss;
@@ -212,6 +256,7 @@ static int dispatch(void *lib, int64_t handle, sessions list, messages read,
                (usage.ru_utime.tv_usec + usage.ru_stime.tv_usec)/1000);
       json = strdup(data); json_owned = 1;
     }
+#endif
   } else if (!strcmp(action, "archive-has-table") || !strcmp(action, "archive-count")) {
     // This protocol accepts a hex digest and validated numeric bounds only,
     // never SQL supplied by the renderer or the caller.
@@ -319,8 +364,15 @@ static int field(char *out, size_t cap) {
 
 int main(int argc, char **argv) {
   if (argc != 9 && argc != 10) return 64;
+#ifdef _WIN32
+  _setmode(_fileno(stdin), _O_BINARY);
+  _setmode(_fileno(stdout), _O_BINARY);
+  FILE *output = fdopen(dup(STDOUT_FILENO), "wb");
+  int quiet = open("NUL", _O_WRONLY);
+#else
   FILE *output = fdopen(dup(STDOUT_FILENO), "w");
   int quiet = open("/dev/null", O_WRONLY);
+#endif
   if (!output || quiet < 0 || dup2(quiet, STDOUT_FILENO) < 0 || dup2(quiet, STDERR_FILENO) < 0) return 65;
   close(quiet);
   void *lib = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);

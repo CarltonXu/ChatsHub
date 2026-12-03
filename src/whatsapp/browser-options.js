@@ -11,25 +11,84 @@ const controls = [
   ['system-brave','Brave Browser','com.brave.Browser'],
   ['system-chromium','Chromium','org.chromium.Chromium'],
 ];
+const winBrowsers = {
+  'system-chrome': {
+    progId: /^ChromeHTML/i,
+    paths: (env) => [
+      env.ProgramFiles && path.join(env.ProgramFiles, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+      env['ProgramFiles(x86)'] && path.join(env['ProgramFiles(x86)'], 'Google', 'Chrome', 'Application', 'chrome.exe'),
+      env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+    ],
+  },
+  'system-edge': {
+    progId: /^MSEdgeHTM/i,
+    paths: (env) => [
+      env['ProgramFiles(x86)'] && path.join(env['ProgramFiles(x86)'], 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+      env.ProgramFiles && path.join(env.ProgramFiles, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+      env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+    ],
+  },
+  'system-brave': {
+    progId: /^BraveHTML/i,
+    paths: (env) => [
+      env.ProgramFiles && path.join(env.ProgramFiles, 'BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe'),
+      env['ProgramFiles(x86)'] && path.join(env['ProgramFiles(x86)'], 'BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe'),
+      env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, 'BraveSoftware', 'Brave-Browser', 'Application', 'brave.exe'),
+    ],
+  },
+  'system-chromium': {
+    progId: /^ChromiumHTM/i,
+    paths: (env) => [
+      env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, 'Chromium', 'Application', 'chrome.exe'),
+      env.ProgramFiles && path.join(env.ProgramFiles, 'Chromium', 'Application', 'chrome.exe'),
+    ],
+  },
+};
 const modes = new Set(['auto',...controls.map(([mode])=>mode)]);
-function executable(file) {
-  try { fs.accessSync(file,fs.constants.X_OK); return fs.statSync(file).isFile(); } catch { return false; }
+function executable(file, platform = process.platform) {
+  try {
+    if (platform !== 'win32') fs.accessSync(file, fs.constants.X_OK);
+    return fs.statSync(file).isFile();
+  } catch { return false; }
 }
 let defaultBrowserLookup;
-function getSystemBrowser() {
-  if (process.platform !== 'darwin') return null;
-  if (defaultBrowserLookup && Date.now() < defaultBrowserLookup.until) return defaultBrowserLookup.browser;
-  const script = `ObjC.import('AppKit');
+function getSystemBrowser({ platform = process.platform, execSync = execFileSync } = {}) {
+  if (defaultBrowserLookup && Date.now() < defaultBrowserLookup.until && defaultBrowserLookup.platform === platform) {
+    return defaultBrowserLookup.browser;
+  }
+  let browser = null;
+  if (platform === 'darwin') {
+    const script = `ObjC.import('AppKit');
 const url=$.NSWorkspace.sharedWorkspace.URLForApplicationToOpenURL($.NSURL.URLWithString('https://web.whatsapp.com/'));
 let info=null;
 if (url && !url.isNil()) {const bundle=$.NSBundle.bundleWithURL(url); if (bundle && !bundle.isNil()) info={id:ObjC.unwrap(bundle.bundleIdentifier), executable:ObjC.unwrap(bundle.executablePath)};}
 JSON.stringify(info);`;
-  let browser = null;
-  try { browser=JSON.parse(execFileSync('/usr/bin/osascript',['-l','JavaScript','-e',script],{encoding:'utf8',timeout:1800,maxBuffer:8192,stdio:['ignore','pipe','ignore']})); } catch { /* Finder/Launch Services may be unavailable under sandbox. */ }
-  defaultBrowserLookup={browser,until:Date.now()+30000};
+    try { browser=JSON.parse(execSync('/usr/bin/osascript',['-l','JavaScript','-e',script],{encoding:'utf8',timeout:1800,maxBuffer:8192,stdio:['ignore','pipe','ignore']})); } catch { /* Finder/Launch Services may be unavailable under sandbox. */ }
+  } else if (platform === 'win32') {
+    try {
+      const out = execSync('reg.exe', ['query', 'HKCU\\Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\https\\UserChoice', '/v', 'ProgId'], {
+        encoding: 'utf8', timeout: 1800, maxBuffer: 8192, stdio: ['ignore', 'pipe', 'ignore'],
+      });
+      const match = /ProgId\s+REG_SZ\s+(\S+)/i.exec(out);
+      if (match) {
+        const progId = match[1];
+        const entry = Object.entries(winBrowsers).find(([, spec]) => spec.progId.test(progId));
+        browser = { id: entry ? entry[0] : progId, executable: null };
+      }
+    } catch {}
+  }
+  defaultBrowserLookup={browser, platform, until:Date.now()+30000};
   return browser;
 }
-function findBrowsers({home=os.homedir(), canRun=executable, systemDefault=getSystemBrowser()} = {}) {
+function findBrowsers({home=os.homedir(), env=process.env, platform=process.platform, canRun=(f)=>executable(f, platform), systemDefault=getSystemBrowser({ platform })} = {}) {
+  if (platform === 'win32') {
+    const installed = controls.flatMap(([mode, label]) => {
+      const spec = winBrowsers[mode];
+      const file = (spec?.paths(env) || []).filter(Boolean).find(canRun);
+      return file ? [{ mode, label, executablePath: file, systemDefault: systemDefault?.id === mode }] : [];
+    });
+    return { installed, hasIncompatibleDefault: !!systemDefault?.id && !controls.some(([mode]) => mode === systemDefault.id) };
+  }
   const installed = controls.flatMap(([mode,label,id]) => {
     const defaultFile = systemDefault?.id === id && typeof systemDefault.executable === 'string' && path.isAbsolute(systemDefault.executable) ? systemDefault.executable : null;
     const file = [defaultFile,...['/Applications',path.join(home,'Applications')].map((base)=>path.join(base,`${label}.app`,'Contents','MacOS',label))].filter(Boolean).find(canRun);

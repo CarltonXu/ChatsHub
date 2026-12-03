@@ -44,7 +44,8 @@ function parseAdvice(raw,known){
 }
 function createStorageIntelligence({store,vision,dialog,window,configGet,configSave,fetcher=fetch}){
   const buttonOptions={buttons:['取消','继续'],defaultId:0,cancelId:0,noLink:true};
-  const config=()=>({rules:'',advice:'',images:'vision',ocr:'vision',...configGet()});
+  const isMac = process.platform === 'darwin';
+  const config=()=>({rules:'',advice:'',images:isMac?'vision':'hash',ocr:isMac?'vision':'off',...configGet(),...(isMac?{}:{ocr:'off'})});
   function adviceTarget(){
     const models=store(),id=config().advice;
     if(!id)throw new Error('advice_model_unavailable');
@@ -59,7 +60,7 @@ function createStorageIntelligence({store,vision,dialog,window,configGet,configS
       const advice=typeof input?.advice==='string'&&input.advice.length<120?input.advice:'';
       if(rules&&!store().get(rules)?.tested)throw new Error('model_unavailable');
       if(advice&&!store().get(advice)?.tested)throw new Error('model_unavailable');
-      const next={rules,advice,images:['hash','off'].includes(input?.images)?input.images:'vision',ocr:input?.ocr==='off'?'off':'vision'};
+      const next={rules,advice,images:isMac?(['hash','off'].includes(input?.images)?input.images:'vision'):(input?.images==='off'?'off':'hash'),ocr:isMac?(input?.ocr==='off'?'off':'vision'):'off'};
       configSave(next);return next;
     },
     async authorizeAdvice(count,live){

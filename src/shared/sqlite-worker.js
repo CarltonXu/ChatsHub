@@ -3,7 +3,7 @@
 const { spawn } = require('node:child_process');
 const { randomBytes } = require('node:crypto');
 
-const SQLITE_BIN = '/usr/bin/sqlite3';
+const { SQLITE_BIN, sqliteInitArgs } = require('./sqlite-bin');
 
 function createSqliteSession(file, { timeoutMs = 15000, maxBytes = 12 * 1024 * 1024, readonly = false, busyTimeoutMs = 4000, idleMs = 30000 } = {}) {
   let state = null;
@@ -62,7 +62,7 @@ function createSqliteSession(file, { timeoutMs = 15000, maxBytes = 12 * 1024 * 1
 
   const ensureWorker = () => {
     if (state && !state.exited) return state;
-    const args = ['-batch', '-bail', '-json', '-init', '/dev/null', ...(readonly ? ['-readonly'] : []), file];
+    const args = ['-batch', '-bail', '-json', ...sqliteInitArgs(), ...(readonly ? ['-readonly'] : []), file];
     const child = spawn(SQLITE_BIN, args, { stdio: ['pipe', 'pipe', 'pipe'] });
     const session = { child, exited: false, active: null, done: null };
     state = session;

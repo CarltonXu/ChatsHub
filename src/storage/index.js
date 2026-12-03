@@ -1,7 +1,14 @@
 'use strict';
 const fs = require('node:fs/promises');
 const { spawn } = require('node:child_process');
-const {sensitiveTerms}=require('./policy');
+const { SQLITE_BIN, SQLITE_NULL, sqliteInitArgs } = (() => {
+  try { return require('../shared/sqlite-bin'); }
+  catch {
+    const isWin = process.platform === 'win32';
+    const nul = isWin ? 'NUL' : '/dev/null';
+    return { SQLITE_BIN: isWin ? 'sqlite3.exe' : '/usr/bin/sqlite3', SQLITE_NULL: nul, sqliteInitArgs: () => ['-init', nul] };
+  }
+})();
 const {attachmentKey,attachmentAlias}=require('./files');
 const text = (s) => `CAST(X'${Buffer.from(String(s ?? '')).toString('hex')}' AS TEXT)`;
 const uint = (n, max = Number.MAX_SAFE_INTEGER) => Number.isSafeInteger(n) && n > 0 ? Math.min(max,n) : 0;
@@ -14,8 +21,9 @@ function sqliteFailure(stderr) {
   return 'index_failed';
 }
 const writeTails = new Map();
+const {sensitiveTerms}=require('./policy');
 const execQuery = (db, sql) => new Promise((resolve, reject) => {
-  const child = spawn('/usr/bin/sqlite3', ['-batch', '-bail', '-json', '-init', '/dev/null', db], { stdio: ['pipe', 'pipe', 'pipe'] });
+  const child = spawn(SQLITE_BIN, ['-batch', '-bail', '-json', ...sqliteInitArgs(), db], { stdio: ['pipe', 'pipe', 'pipe'] });
   let output = '', stderr = '', settled = false;
   const finish = (err, data) => { if (settled) return; settled = true; clearTimeout(timer); if (err) reject(new Error(err)); else resolve(data); };
   const timer = setTimeout(() => { child.kill(); finish('index_timeout'); }, 30000);
@@ -27,7 +35,7 @@ const execQuery = (db, sql) => new Promise((resolve, reject) => {
   child.stdin.on('error', () => {});
   child.on('error', () => finish('index_unavailable'));
   child.on('close', (n) => { try { if (n !== 0) finish(sqliteFailure(stderr)); else finish(null, output.trim() ? JSON.parse(output) : []); } catch { finish('index_response'); } });
-  child.stdin.end(`.timeout 5000\n.output /dev/null\nPRAGMA trusted_schema=OFF;\n.output stdout\n${sql}\n`);
+  child.stdin.end(`.timeout 5000\n.output ${SQLITE_NULL}\nPRAGMA trusted_schema=OFF;\n.output stdout\n${sql}\n`);
 });
 const query = (db, sql) => {
   if (!/\b(INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP|ALTER|BEGIN)\b/i.test(sql)) return execQuery(db, sql);

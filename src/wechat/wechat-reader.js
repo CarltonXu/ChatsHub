@@ -27,8 +27,16 @@ function createWechatReader({ resources, db, key, account = '', spawnWorker = sp
     if (kill) state.child.kill('SIGKILL');
   }
   function start() {
-    const child = spawnWorker(path.join(resources, 'wechat-reader'), [path.join(resources, 'libwcdb_api.dylib'), db, 'worker', '', '0', '0', resources, account], {
-      stdio: ['pipe', 'pipe', 'ignore'], cwd: resources, env: { PATH: '/usr/bin:/bin', LANG: 'en_US.UTF-8' },
+    const isWin = process.platform === 'win32';
+    const bin = path.join(resources, isWin ? 'wechat-reader.exe' : 'wechat-reader');
+    const lib = isWin
+      ? (require('node:fs').existsSync(path.join(resources, 'wcdb_api.dll')) ? path.join(resources, 'wcdb_api.dll') : path.join(resources, 'libwcdb_api.dll'))
+      : path.join(resources, 'libwcdb_api.dylib');
+    const env = isWin
+      ? { SystemRoot: process.env.SystemRoot || 'C:\\Windows', PATH: `${resources};${process.env.SystemRoot || 'C:\\Windows'}\\System32` }
+      : { PATH: '/usr/bin:/bin', LANG: 'en_US.UTF-8' };
+    const child = spawnWorker(bin, [lib, db, 'worker', '', '0', '0', resources, account], {
+      stdio: ['pipe', 'pipe', 'ignore'], cwd: resources, env,
     });
     const state = worker = { child, request: null, closed: false };
     workers.add(state);

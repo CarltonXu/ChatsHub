@@ -3,6 +3,7 @@ const fs=require('node:fs/promises');
 const {spawn}=require('node:child_process');
 const {sql,regular}=require('../backup/store');
 const {createSqliteSession}=require('../shared/sqlite-worker');
+const {SQLITE_BIN,sqliteInitArgs}=require('../shared/sqlite-bin');
 const schema=`
 CREATE TABLE IF NOT EXISTS prefs(key TEXT PRIMARY KEY,value TEXT);
 CREATE TABLE IF NOT EXISTS chats(scope TEXT NOT NULL,id TEXT NOT NULL,name TEXT NOT NULL,isGroup INTEGER NOT NULL,stamp INTEGER NOT NULL,PRIMARY KEY(scope,id));
@@ -18,7 +19,7 @@ CREATE TRIGGER IF NOT EXISTS ix_update AFTER UPDATE OF body,sender,file ON items
  INSERT INTO words(rowid,body,sender,file) VALUES(new.key,new.body,new.sender,new.file); END;`;
 function run(file,statement,read=false){
   return new Promise((resolve,reject)=>{
-    const p=spawn('/usr/bin/sqlite3',['-batch','-bail','-json','-init','/dev/null',...(read?['-readonly']:[]),file],{stdio:['pipe','pipe','ignore']});
+    const p=spawn(SQLITE_BIN,['-batch','-bail','-json',...sqliteInitArgs(),...(read?['-readonly']:[]),file],{stdio:['pipe','pipe','ignore']});
     const output=[];let bytes=0,error;
     const limit=setTimeout(()=>{error=new Error('索引操作超时');p.kill();},15000);limit.unref?.();
     p.stdout.on('data',b=>{bytes+=b.length;if(bytes>12*1024*1024){error=new Error('索引响应过大');p.kill();}else output.push(b);});

@@ -415,6 +415,8 @@ code, pre { font-family: var(--mono); }
 /* Only the sidebar reserves space for the macOS traffic lights. The content
    starts at the window edge and its own headers provide the drag region. */
 .integrated-titlebar #sidebar { padding-block-start: 32px; }
+.integrated-titlebar.platform-win32 #sidebar { padding-block-start: 14px; }
+.integrated-titlebar.platform-win32 :is(.workspace-header, .chat-permission-header, .thread-header) { padding-inline-end: 148px; }
 .integrated-titlebar:not(:has(dialog[open])) [data-window-drag] {
   -webkit-app-region: drag; app-region: drag; user-select: none;
 }

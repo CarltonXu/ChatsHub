@@ -20,6 +20,14 @@ async function readSipStatus({ platform = process.platform, run = execute } = {}
 }
 
 async function inspectWechatHost({ platform = process.platform, arch = process.arch, run = execute } = {}) {
+  if (platform === 'win32') {
+    let clientRunning = null;
+    try {
+      const { stdout } = await run('tasklist', ['/NH', '/FO', 'CSV'], { timeout: 2500, maxBuffer: 65536 });
+      clientRunning = /"(?:WeChat|Weixin)\.exe"/i.test(stdout) || null;
+    } catch {}
+    return { platform, arch, version: require('node:os').release(), clientVersion: null, clientRunning };
+  }
   if (platform !== 'darwin') return { platform, arch, version: null, clientVersion: null, clientRunning: null };
   const text = async (file, args) => {
     try { const { stdout } = await run(file, args, { timeout: 2500, maxBuffer: 8192 }); return stdout.trim(); }

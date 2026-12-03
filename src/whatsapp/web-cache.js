@@ -9,11 +9,11 @@ const literal = (s) => `CAST(X'${Buffer.from(String(s)).toString('hex')}' AS TEX
 const stamp = (value) => Math.max(0, Math.trunc(Number(value)) || 0);
 const packed = (value) => literal(JSON.stringify(value));
 const groupKind = (id) => id.endsWith('@g.us') ? 1 : 0;
-const sqlite = '/usr/bin/sqlite3';
+const { SQLITE_BIN: sqlite, SQLITE_NULL, sqliteInitArgs } = require('../shared/sqlite-bin');
 
 function execute(filename, sql, { write = false } = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawn(sqlite, ['-batch', '-bail', '-json', '-init', '/dev/null', filename], { stdio: ['pipe', 'pipe', 'ignore'] });
+    const child = spawn(sqlite, ['-batch', '-bail', '-json', ...sqliteInitArgs(), filename], { stdio: ['pipe', 'pipe', 'ignore'] });
     let output = '', bytes = 0;
     const timer = setTimeout(() => { child.kill(); reject(new Error('cache_timeout')); }, 15000);
     timer.unref?.();
@@ -31,7 +31,7 @@ function execute(filename, sql, { write = false } = {}) {
       try { resolve(output.trim() ? JSON.parse(output) : []); } catch { reject(new Error('cache_response_invalid')); }
     });
     const secure = write ? 'PRAGMA secure_delete=ON;\n' : '';
-    child.stdin.end(`.timeout 4000\n.output /dev/null\n${secure}.output stdout\n${sql}\n`);
+    child.stdin.end(`.timeout 4000\n.output ${SQLITE_NULL}\n${secure}.output stdout\n${sql}\n`);
   });
 }
 

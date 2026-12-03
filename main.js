@@ -316,13 +316,25 @@ async function apiFetch(pathname, init) {
 }
 
 // ---- 窗口 -------------------------------------------------------------------
+function windowOverlayColors() {
+  return nativeTheme.shouldUseDarkColors
+    ? { color: '#1e1e1f', symbolColor: '#e4e4e8', height: 36 }
+    : { color: '#ffffff', symbolColor: '#181a1a', height: 36 };
+}
+
 function createWindow() {
+  const startHidden = !!process.argv?.includes('--hidden');
   mainWindow = new BrowserWindow({
     width: 1020,
     height: 740,
     minWidth: 880,
     minHeight: 620,
     title: 'ChatsHub',
+    show: !startHidden,
+    ...(process.platform === 'win32' ? {
+      icon: path.join(typeof app !== 'undefined' && app?.isPackaged ? process.resourcesPath : path.join(__dirname, 'build'), 'ChatsHub.ico'),
+      autoHideMenuBar: true,
+    } : {}),
     ...(process.platform === 'darwin' ? {
       titleBarStyle: 'hidden',
       trafficLightPosition: { x: 9, y: 10 },
@@ -392,6 +404,10 @@ function loadBrandImage(filename) {
 function getTrayIcon() {
   // macOS tints the template against the actual menu bar, independently of
   // the application's theme (e.g. light ChatsHub on a dark desktop).
+  if (process.platform === 'win32') {
+    const ico = loadBrandImage('ChatsHub.ico');
+    if (!ico.isEmpty()) return ico;
+  }
   const img = loadBrandImage('tray.png');
   if (process.platform === 'darwin' && !img.isEmpty()) img.setTemplateImage(true);
   return img;
@@ -572,6 +588,14 @@ async function switchDataSource(source, filename) {
   });
 }
 
+function applyLoginItem(enabled) {
+  if (process.platform === 'win32') {
+    app.setLoginItemSettings({ openAtLogin: enabled, args: enabled ? ['--hidden'] : [] });
+  } else {
+    app.setLoginItemSettings({ openAtLogin: enabled, openAsHidden: true });
+  }
+}
+
 function setAutoLaunch(enabled) {
   const previous = config.autoLaunch;
   config.autoLaunch = enabled;
@@ -581,7 +605,7 @@ function setAutoLaunch(enabled) {
     config.autoLaunch = previous;
     throw e;
   }
-  app.setLoginItemSettings({ openAtLogin: enabled, openAsHidden: true });
+  applyLoginItem(enabled);
   logLine(`[app] 开机自启：${enabled ? '已开启' : '已关闭'}`);
   refreshTray();
   return app.getLoginItemSettings().openAtLogin;
@@ -719,8 +743,8 @@ async function testApi(input) {
 function registerIpc() {
   const {createUpdateChecker}=require('./src/shared/release-updates');
   const {createUpdateDownloader}=require('./src/shared/update-download');
-  const {createMacUpdateInstaller}=require('./src/shared/update-install');
-  const supported=app.isPackaged&&process.platform==='darwin'&&process.arch==='arm64';
+  const {createMacUpdateInstaller,createWinUpdateInstaller}=require('./src/shared/update-install');
+  const supported=app.isPackaged&&((process.platform==='darwin'&&['arm64','x64'].includes(process.arch))||(process.platform==='win32'&&['x64','arm64'].includes(process.arch)));
   const updates=createUpdateChecker({version:APP_VERSION,supported});
   const resultPath=path.join(app.getPath('userData'),'app-update-result');
   let restartWarning=null, restarting=false;
@@ -729,12 +753,13 @@ function registerIpc() {
     if(['swap','timeout','launch'].includes(value))restartWarning=value;
     fs.unlinkSync(resultPath);
   }catch{}
-  const macInstaller=createMacUpdateInstaller({execPath:process.execPath,resultPath,
-    swapPath:path.join(process.resourcesPath,'wechat-runtime','update-swap')});
+  const updateInstaller=process.platform==='win32'
+    ?createWinUpdateInstaller({execPath:process.execPath})
+    :createMacUpdateInstaller({execPath:process.execPath,resultPath,swapPath:path.join(process.resourcesPath,'wechat-runtime','update-swap')});
   let offered=null;
-  const installer=createUpdateDownloader({temp:app.getPath('temp'),preflight:macInstaller.preflight,prepare:macInstaller.prepare,
+  const installer=createUpdateDownloader({temp:app.getPath('temp'),preflight:updateInstaller.preflight,prepare:updateInstaller.prepare,
     emit:state=>push('bridge:update-download-state',state)});
-  discardAppUpdate=async()=>{await installer.stop({wait:false});await macInstaller.discard();};
+  discardAppUpdate=async()=>{await installer.stop({wait:false});await updateInstaller.discard();};
   const view=()=>({...updates.state(),update:offered,download:installer.state(),restartWarning});
   const isMainRendererFrame=event=>!!mainWindow&&!mainWindow.isDestroyed()&&event?.sender===mainWindow.webContents&&
     !!event?.senderFrame&&event.senderFrame===mainWindow.webContents.mainFrame;
@@ -767,7 +792,7 @@ function registerIpc() {
     if(!updateRequestAllowed(event)||restarting||isQuitting||offered?.version!==version||installer.state().status!=='ready')return {ok:false};
     if(lifecycleBusy||runningTaskCount())return {ok:false,error:'busy'};
     restarting=true;
-    if(!await macInstaller.restart(version)){restarting=false;installer.invalidate();return {ok:false,error:'launch'};}
+    if(!await updateInstaller.restart(version)){restarting=false;installer.invalidate();return {ok:false,error:'launch'};}
     setImmediate(()=>void quitApp());
     return {ok:true};
   });
@@ -842,7 +867,11 @@ function registerIpc() {
   };
   backup=registerBackup({ipcMain,window:()=>mainWindow,dialog,shell,home:app.getPath('userData'),sourceFor:archiveSource,
     foregroundBusy:()=>!!exportController?.isBusy(),notify:()=>{push('bridge:backup-change',{});publishTaskCount();},isBlockedPath:dir=>{
-      const roots=[wechat.current().service?.mediaAccount?.(),service?.backupDesktop?.()?.mediaRoot?.(),path.join(app.getPath('home'),'Library','Containers'),path.join(app.getPath('home'),'Library','Group Containers')].filter(Boolean);
+      const roots=[wechat.current().service?.mediaAccount?.(),service?.backupDesktop?.()?.mediaRoot?.(),
+        ...(process.platform==='darwin'?[path.join(app.getPath('home'),'Library','Containers'),path.join(app.getPath('home'),'Library','Group Containers')]:[]),
+        ...(process.platform==='win32'?[path.join(app.getPath('documents'),'xwechat_files'),path.join(app.getPath('documents'),'WeChat Files'),
+          process.env.APPDATA?path.join(process.env.APPDATA,'Tencent'):null,process.env.LOCALAPPDATA?path.join(process.env.LOCALAPPDATA,'Packages'):null]:[]),
+      ].filter(Boolean);
       return roots.some(root=>{const rel=path.relative(root,dir);return !rel||(!path.isAbsolute(rel)&&rel!=='..'&&!rel.startsWith('..'+path.sep));});
     }});
   const knownWechatIndexes=new WeakSet();
@@ -866,7 +895,7 @@ function registerIpc() {
   powerMonitor.on('resume',backup.wake);
   wechatStorage = registerStorage({ipcMain,dialog,shell,videos:videoTokens,window:()=>mainWindow,connection:()=>wechat.current(),
     page:path.join(__dirname,'renderer','index.html'),home:app.getPath('userData'),
-    helper:path.join(app.isPackaged ? path.join(process.resourcesPath,'wechat-runtime') : path.join(__dirname,'build','wechat-runtime'),'wechat-storage'),
+    helper:path.join(app.isPackaged ? path.join(process.resourcesPath,'wechat-runtime') : path.join(__dirname,'build',process.platform==='win32'?'wechat-runtime-win':'wechat-runtime'),process.platform==='win32'?'wechat-storage.exe':'wechat-storage'),
     intelligence,imageFingerprint:(bytes)=>{
       const image=nativeImage.createFromBuffer(bytes);
       return image.isEmpty()?null:fingerprint(image.resize({width:9,height:8}).toBitmap());
@@ -1215,13 +1244,14 @@ else app.whenReady().then(async () => {
   nativeTheme.on('updated', () => {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.setBackgroundColor(nativeTheme.shouldUseDarkColors ? '#181b1b' : '#ffffff');
+      if (process.platform === 'win32') mainWindow.setTitleBarOverlay?.(windowOverlayColors());
     }
     syncDockIcon();
   });
   logLine(`[app] ChatsHub v${APP_VERSION} 启动`);
   // 恢复开机自启设置（与上次保存一致）
   if (config.autoLaunch !== app.getLoginItemSettings().openAtLogin) {
-    app.setLoginItemSettings({ openAtLogin: !!config.autoLaunch, openAsHidden: true });
+    applyLoginItem(!!config.autoLaunch);
   }
   protocol.handle(MEDIA_SCHEME, (request) => videoTokens.serve(request));
   registerIpc();

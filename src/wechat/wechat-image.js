@@ -112,12 +112,7 @@ async function convertWxgf(data, signal) {
     if (at >= 0) selected = data.subarray(at);
   }
   if (!selected) throw error('image_format');
-  const ffmpeg = await (async () => {
-    for (const file of ['/opt/homebrew/bin/ffmpeg','/usr/local/bin/ffmpeg','/usr/bin/ffmpeg']) {
-      try { await fs.access(file, constants.X_OK); return file; } catch { /* optional system decoder */ }
-    }
-    return null;
-  })();
+  const ffmpeg = await require('../shared/ffmpeg-bin').resolveFfmpegBin();
   if (!ffmpeg) throw error('image_wxgf');
   return new Promise((resolve,reject) => {
     const child = spawn(ffmpeg,['-nostdin','-hide_banner','-loglevel','error','-threads','1','-max_pixels','16000000','-f','hevc','-i','pipe:0','-frames:v','1','-vf','scale=min(1920\\,iw):-2','-c:v','png','-threads','1','-f','image2pipe','pipe:1'], { stdio:['pipe','pipe','ignore'] });

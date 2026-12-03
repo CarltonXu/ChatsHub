@@ -10,7 +10,19 @@ const versionParts=value=>{
 };
 const compare=(a,b)=>a[0]-b[0]||a[1]-b[1]||a[2]-b[2];
 
-function findUpdate(releases,current){
+function updateAssetCandidates(label, { platform = process.platform, arch = process.arch } = {}) {
+  if (platform === 'win32') {
+    return [
+      `ChatsHub-Setup-${label}-${arch}.exe`,
+      `ChatsHub-Setup-${label}.exe`,
+      `chatshub-${label}-win-${arch}.exe`,
+      `chatshub-${label}-win-${arch}.zip`,
+    ];
+  }
+  return [`chatshub-${label}-${arch}.dmg`, `ChatsHub-${label}-${arch}.dmg`];
+}
+
+function findUpdate(releases, current, target = {}) {
   const installed=versionParts(current);
   if(!installed||!Array.isArray(releases))throw new Error('invalid_release_feed');
   let best=null;
@@ -20,7 +32,7 @@ function findUpdate(releases,current){
         ||compare(version,installed)<=0||best&&compare(version,best.parts)<=0)continue;
     const label=version.join('.'), tag=`v${label}`;
     const assets=Array.isArray(release.assets)?release.assets:[];
-    const asset=[`chatshub-${label}-arm64.dmg`,`ChatsHub-${label}-arm64.dmg`].map(candidate=>
+    const asset=updateAssetCandidates(label, target).map(candidate=>
       assets.find(a=>a?.name===candidate&&a.state==='uploaded'&&Number.isSafeInteger(a.size)&&a.size>0&&a.size<=maxDmgBytes)).find(Boolean);
     if(release.tag_name!==tag||!asset)continue;
     const base=`${downloads}/download/${tag}`;
@@ -54,4 +66,4 @@ function createUpdateChecker({version,supported,fetcher=fetch,now=Date.now}){
   }
   return {check,state:()=>state};
 }
-module.exports={findUpdate,createUpdateChecker,maxDmgBytes};
+module.exports={findUpdate,createUpdateChecker,updateAssetCandidates,maxDmgBytes};

@@ -136,7 +136,9 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
     EACCES: '无法读取微信目录。请在 macOS 隐私设置中授权后重新打开 ChatsHub。',
     EPERM: '无法读取微信目录。请在 macOS 隐私设置中授权后重新打开 ChatsHub。',
   };
-  const hasRuntime = require('node:fs').existsSync(path.join(resources, 'wechat-reader'));
+  const readerBin = path.join(resources, process.platform === 'win32' ? 'wechat-reader.exe' : 'wechat-reader');
+  const readerAccessMode = process.platform === 'win32' ? constants.F_OK : constants.X_OK;
+  const hasRuntime = require('node:fs').existsSync(readerBin);
   const status = () => {
     const saved = credentials?.saved() || false;
     return { connected: !!source?.ready(), accounts: accounts.map(({ label }) => label), shared: !!unregister, hasRuntime, connectionId, unreadAccount, saved,
@@ -169,7 +171,17 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
     try { await probeWechatAccount(directory); return { ok: true }; }
     catch (error) { return { ok: false, code: ['EACCES', 'EPERM'].includes(error.code) ? 'permission_denied' : 'not_readable', error: failure[error.code] || failure[error.message] || '无法打开该账号的本地数据库。' }; }
   });
-  const defaultRoot = path.join(require('node:os').homedir(), 'Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files');
+  const defaultRoot = (() => {
+    const home = require('node:os').homedir();
+    if (process.platform === 'win32') {
+      const candidates = [
+        path.join(home, 'Documents', 'xwechat_files'),
+        path.join(home, 'Documents', 'WeChat Files'),
+      ];
+      return candidates.find((p) => require('node:fs').existsSync(p)) || candidates[0];
+    }
+    return path.join(home, 'Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files');
+  })();
   const discover = async (directory) => {
     try { accounts = await listWechatAccounts(directory); return status(); }
     catch (e) {
@@ -206,7 +218,7 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
     busy = true;
     try {
       const { directory, key } = load();
-      try { await access(path.join(resources, 'wechat-reader'), constants.X_OK); } catch { throw new Error('reader_unavailable'); }
+      try { await access(readerBin, readerAccessMode); } catch { throw new Error('reader_unavailable'); }
       const next = await openSource({ directory, key, resources, direct: true });
       if (closing) { await next.stop(); return { ok: false }; }
       if (requireSave) { try { credentials.remember(directory,key); } catch (error) { await next.stop(); throw error; } }
@@ -421,7 +433,7 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
     busy = true;
     let test;
     try {
-      try { await access(path.join(resources,'wechat-reader'),constants.X_OK); } catch { throw new Error('reader_unavailable'); }
+      try { await access(readerBin, readerAccessMode); } catch { throw new Error('reader_unavailable'); }
       test = await openSource({directory,key,resources,direct:true});
       if (closing) return {ok:false,error:'应用正在关闭。'};
       const token = randomUUID();

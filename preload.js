@@ -39,7 +39,10 @@ const subscribe = (channel, fn) => (cb) => {
 };
 
 contextBridge.exposeInMainWorld('bridge', {
+  platform: process.platform,
+  arch: process.arch,
   integratedTitleBar: process.platform === 'darwin',
+  shortcutPrefix: process.platform === 'darwin' ? '⌘' : 'Ctrl+',
   getAppUpdateState: () => ipcRenderer.invoke('bridge:update-state'),
   onAppUpdateState: subscribe('bridge:update-available-state', (cb, state) => cb(state)),
   restartAppUpdate: version => ipcRenderer.invoke('bridge:update-restart',version),

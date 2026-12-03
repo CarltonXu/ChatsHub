@@ -12,7 +12,7 @@ const { exportRecord, writeAsset, imageFromData, markdownHeader, markdownRow, cs
 const viewer = require('./chunked-archive-viewer');
 const {scheduleMedia,limiter} = require('./media-scheduler');
 const { phaseProgress, estimateArchiveBytes } = require('./export-progress');
-const execute = promisify(execFile);
+const { createZipArchive, verifyZipArchive, sortTabFile } = require('./platform-archive-tools');
 const fail = (code) => Object.assign(new Error(code), { code });
 
 async function withSink(filename, fn, onWrite = ()=>{}) {
@@ -136,8 +136,7 @@ async function saveStreamConversationArchive(plan, destination, {
       report({stage:'messages',phase:'reading',processed:scanned,total:0,written:staged,indeterminate:true,detail:`正在按时间整理本机记录 · ${ns(staged)} 条`});
       orderedSpool = path.join(staging,'ordered.ndjson');
       try {
-        await execute('/usr/bin/sort',['-s','-S','32M','--parallel','1','-T',staging,'-t','\t','-k1,1n','-k2,2','-o',orderedSpool,spool],
-          {env:{...process.env,LC_ALL:'C'},signal,timeout:1800000});
+        await sortTabFile(spool, orderedSpool, { staging, keys: ['-k1,1n', '-k2,2'], signal, timeout: 1800000 });
       } catch (error) {
         check();
         if (error.code === 'ENOSPC' || /no space left on device/i.test(error.stderr || '')) throw fail('ENOSPC');
@@ -211,8 +210,7 @@ async function saveStreamConversationArchive(plan, destination, {
       }
     }
     async function sortMedia(input,output,keys) {
-      try { await execute('/usr/bin/sort',['-s','-S','32M','--parallel','1','-T',staging,'-t','\t',...keys,'-o',output,input],
-        {env:{...process.env,LC_ALL:'C'},signal,timeout:1800000}); }
+      try { await sortTabFile(input, output, { staging, keys, signal, timeout: 1800000 }); }
       catch (error) {
         check();
         if (error.code==='ENOSPC' || /no space left on device/i.test(error.stderr || '')) throw fail('ENOSPC');
@@ -409,13 +407,13 @@ async function saveStreamConversationArchive(plan, destination, {
           if (packingActive && Number.isFinite(size)) {packedBytes=size;report(packing);}
         } finally { checking=false; }
       },1000);
-      try { await execute('/usr/bin/ditto',['-c','-k','--norsrc',root,output],{timeout:1800000,signal}); }
+      try { await createZipArchive(root, output, { timeout: 1800000, signal }); }
       finally { packingActive=false;clearInterval(sampler); }
       packedBytes = (await fs.stat(output)).size;
       await fs.chmod(output,0o600);
       check();
       report({stage:'compress',phase:'compressing',processed:count,total:0,indeterminate:true,detail:'正在校验 ZIP…'});
-      await execute('/usr/bin/unzip',['-tq',output],{timeout:1800000,signal});
+      await verifyZipArchive(output, { timeout: 1800000, signal });
     }
     measure('packAndVerifyMs');
     check();

@@ -12,7 +12,7 @@ const { renderHtml } = require('./conversation-archive-html');
 const viewer = require('./chunked-archive-viewer');
 const {documentTypes,sourceIdentity}=require('./attachment-formats');
 const { archiveFileStem } = require('../shared/workspace-tools');
-const execute = promisify(execFile);
+const { createZipArchive } = require('./platform-archive-tools');
 const TYPES = ['text','image','video','audio','document','other'];
 const LIMIT = 512 * 1024 * 1024, ASSET_LIMIT = 128 * 1024 * 1024;
 const fail = (code) => Object.assign(new Error(code), { code });
@@ -282,7 +282,7 @@ async function saveConversationExport(plan, destination, { resolveAsset, isCurre
       ({ info, count, included, missing } = await stageConversationExport(plan, root, { resolveAsset, check, signal, progress }));
       progress({ stage:'compress', phase:'compressing', processed:count, total:count, percent:96, detail:'正在压缩 ZIP' }); check();
       const archive = path.join(staging,'out.zip');
-      await execute('/usr/bin/ditto',['-c','-k','--norsrc',root,archive],{timeout:120000,signal});
+      await createZipArchive(root, archive, { timeout: 120000, signal });
       check();
       await fs.chmod(archive,0o600);
       await fs.copyFile(archive,tmp,constants.COPYFILE_EXCL);
@@ -327,7 +327,7 @@ async function saveBatchConversationExport(jobs, destination, { resolveAsset, is
     await fs.writeFile(path.join(root,'README.txt'),`ChatsHub 批量导出\n会话数：${jobs.length}\n请按各会话目录内的 ${formats.join(' / ')}（详见 manifest.json）阅读。\n`,{mode:0o600});
     progress({stage:'compress'}); check();
     const archive=path.join(staging,'out.zip');
-    await execute('/usr/bin/ditto',['-c','-k','--norsrc',root,archive],{timeout:120000,signal});
+    await createZipArchive(root, archive, { timeout: 120000, signal });
     await fs.chmod(archive,0o600); await fs.copyFile(archive,tmp,constants.COPYFILE_EXCL); check(); await fs.rename(tmp,destination);
     return {ok:true,count:jobs.length,completed,included,missing};
   } finally { await fs.unlink(tmp).catch(()=>{}); await fs.rm(staging,{recursive:true,force:true}).catch(()=>{}); }

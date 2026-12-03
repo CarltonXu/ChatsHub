@@ -5,6 +5,7 @@ dist/
 .DS_Store
 
 build/wechat-runtime/
+build/wechat-runtime-win/
 .env
 .env.*
 !.env.example

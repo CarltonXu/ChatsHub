@@ -5,7 +5,7 @@ const { spawn } = require('node:child_process');
 const { randomUUID, createHash } = require('node:crypto');
 const { constants } = require('node:fs');
 const {archivedExtensions}=require('../archive/attachment-formats');
-const sqlite = '/usr/bin/sqlite3';
+const { SQLITE_BIN: sqlite, sqliteInitArgs } = require('../shared/sqlite-bin');
 const hash = data => createHash('sha256').update(data).digest('hex');
 const sql = value => value == null ? 'NULL' : Number.isSafeInteger(value) ? String(value) : `CAST(X'${Buffer.from(String(value)).toString('hex')}' AS TEXT)`;
 const schema = `
@@ -45,7 +45,7 @@ async function sqlRun(file, command, {read=false,signal}={}) {
   signal?.throwIfAborted();
   if(read)await regular(file);
   return new Promise((resolve,reject)=>{
-    const child=spawn(sqlite,['-batch','-bail','-init','/dev/null','-json',...(read?['-readonly']:[]),file],{signal});
+    const child=spawn(sqlite,['-batch','-bail',...sqliteInitArgs(),'-json',...(read?['-readonly']:[]),file],{signal});
     const chunks=[];let size=0,stderr='',error;
     child.on('error',e=>{error=e;});child.stdin.on('error',()=>{});
     child.stdout.on('data',b=>{size+=b.length;if(size>64*1024**2){error=new Error('归档查询结果超过安全上限。');child.kill();}else chunks.push(b);});

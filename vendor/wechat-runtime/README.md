@@ -10,5 +10,26 @@ source files. Their presence does not imply an additional license grant.
 | `libWCDB.dylib` | `7291a600a802e3b3ffbcb0dce3eeeff6a0833e75c3c6d8680e881903147ec5a5` |
 | `libwcdb_api.dylib` | `faeab540a24c82abf2bd218302d3333782ed4e04bca4ffd63641e0562a9b53ee` |
 
-The build checks both hashes and probes the runtime without opening any
+The seven files in `win32-x64/` are unmodified copies from
+`Wxw-Gu/TraceMemo`, revision `151756e6c4f84fb78636685da6f486e25cdab44b`,
+under `resources/wcdb/win32/x64/` and `resources/runtime/win32/`.
+
+| File | SHA-256 |
+| --- | --- |
+| `WCDB.dll` | `e6c371b728b29ec4aeb2e5fe1297f08e5d01260b3566f14c17bda4a0ecba68e4` |
+| `wcdb_api.dll` | `49188903b902bccfc887629a57fb749ad83e4ac5858e42a8393b6dc7056ed6a9` |
+| `SDL2.dll` | `de23db1694a3c7a4a735e7ecd3d214b2023cc2267922c6c35d30c7fc7370d677` |
+| `msvcp140.dll` | `def46aa6a8f72f27bafac0c43334419486a4d1dcdb6c479a8ef7034b3e1fa4cb` |
+| `msvcp140_1.dll` | `2dd670f874562fbdca5b022df1943d70a57ba91fde559280e3a1daebe4db2380` |
+| `vcruntime140.dll` | `184146852727a9db4eea06178716bec3cdbb1015c911f6b0f915b184ad7775b2` |
+| `vcruntime140_1.dll` | `e6bfb3662ab4b1969a73441dbe35c96d51441b6bff8cf1fe7430bd5b246ca605` |
+
+`win32-x64/sqlite3.exe` is extracted from the official SQLite precompiled
+Windows x64 tools (`sqlite-tools-win-x64-3540100.zip`, public domain):
+
+| File | SHA-256 |
+| --- | --- |
+| `sqlite3.exe` | `3627c4ce2632949ee6d795c92e0a33f68fb30235f0a55a7719f0636414d8e1d3` |
+
+The build checks all hashes and probes the runtime without opening any
 account data. The generated helpers and staging directory remain untracked.
