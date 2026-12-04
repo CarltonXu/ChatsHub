@@ -63,20 +63,17 @@ jobs:
           node scripts/build.js --mac --arch "${{ matrix.arch }}"
           mkdir review-packages
           if [[ "${{ matrix.arch }}" == "x64" ]]; then
-            zip="$(ls dist/ChatsHub-"$version"*mac.zip | head -n 1)"
             dmg="dist/chatshub-$version-x64.dmg"
             unpacked_app="$(ls -d dist/mac*/ChatsHub.app | head -n 1)"
           else
-            zip="dist/ChatsHub-$version-arm64-mac.zip"
             dmg="dist/chatshub-$version-arm64.dmg"
             unpacked_app="dist/mac-arm64/ChatsHub.app"
           fi
-          unzip -tq "$zip"
           hdiutil verify "$dmg"
-          extracted="$(mktemp -d)"
-          trap 'rm -rf "$extracted"' EXIT
-          ditto -x -k "$zip" "$extracted"
-          app="$extracted/ChatsHub.app"
+          mounted="$(mktemp -d)"
+          trap 'hdiutil detach "$mounted" -force 2>/dev/null || true; rm -rf "$mounted"' EXIT
+          hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$mounted" "$dmg"
+          app="$mounted/ChatsHub.app"
           codesign --verify --deep --strict --verbose=2 "$app"
           signature="$(codesign -dv --verbose=4 "$app" 2>&1)"
           if [[ "$CHATSHUB_DEVELOPER_ID" == 1 ]]; then
@@ -98,8 +95,9 @@ jobs:
             lipo -archs "$runtime/wechat-reader" | grep -qw 'x86_64'
             lipo -archs "$runtime/update-swap" | grep -qw 'x86_64'
           fi
-          mv "$zip" "$dmg" review-packages/
-          (cd review-packages && shasum -a 256 -- *.zip *.dmg > "SHA256SUMS-mac-${{ matrix.arch }}.txt")
+          hdiutil detach "$mounted"
+          mv "$dmg" review-packages/
+          (cd review-packages && shasum -a 256 -- *.dmg > "SHA256SUMS-mac-${{ matrix.arch }}.txt")
       - uses: actions/upload-artifact@v4
         with:
           name: ChatsHub-macos-${{ matrix.arch }}
@@ -139,13 +137,10 @@ jobs:
           node scripts/build.js --win --arch x64
           New-Item -ItemType Directory -Force -Path review-packages-win | Out-Null
           $exe = "dist/ChatsHub-Setup-$version-x64.exe"
-          $zip = "dist/chatshub-$version-win-x64.zip"
           if (!(Test-Path $exe)) { throw "Missing installer: $exe" }
-          if (!(Test-Path $zip)) { throw "Missing zip: $zip" }
-          tar.exe -tf $zip | Out-Null
-          Move-Item $exe, $zip review-packages-win/
+          Move-Item $exe review-packages-win/
           Push-Location review-packages-win
-          Get-FileHash -Algorithm SHA256 *.exe, *.zip | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path -Leaf $_.Path)" } | Set-Content -Encoding utf8 SHA256SUMS-win.txt
+          Get-FileHash -Algorithm SHA256 *.exe | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path -Leaf $_.Path)" } | Set-Content -Encoding utf8 SHA256SUMS-win.txt
           Pop-Location
       - uses: actions/upload-artifact@v4
         with:

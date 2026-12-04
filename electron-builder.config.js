@@ -34,18 +34,12 @@ const macArch = process.env.BUILD_MAC_ARCH ? process.env.BUILD_MAC_ARCH.split(',
 const macTargets =
   process.env.BUILD_TARGET_OVERRIDE === 'zip'
     ? [{ target: 'zip', arch: macArch }]
-    : [
-        { target: 'dmg', arch: macArch },
-        { target: 'zip', arch: macArch },
-      ];
+    : [{ target: 'dmg', arch: macArch }];
 const winArch = process.env.BUILD_WIN_ARCH ? process.env.BUILD_WIN_ARCH.split(',').filter(Boolean) : ['x64', 'arm64'];
 const winTargets =
   process.env.BUILD_TARGET_OVERRIDE === 'zip'
     ? [{ target: 'zip', arch: winArch }]
-    : [
-        { target: 'nsis', arch: winArch },
-        { target: 'zip', arch: winArch },
-      ];
+    : [{ target: 'nsis', arch: winArch }];
 
 module.exports = {
   appId: 'com.muse.chatshub',
