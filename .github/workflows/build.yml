@@ -136,7 +136,7 @@ jobs:
           }
           node scripts/build.js --win --arch x64
           New-Item -ItemType Directory -Force -Path review-packages-win | Out-Null
-          $exe = "dist/ChatsHub-Setup-$version-x64.exe"
+          $exe = "dist/ChatsHub-$version-x64.exe"
           if (!(Test-Path $exe)) { throw "Missing installer: $exe" }
           Move-Item $exe review-packages-win/
           Push-Location review-packages-win

@@ -77,16 +77,16 @@ test('release-updates matches Windows NSIS installers for x64 and arm64', () => 
       published_at: '2026-12-01T00:00:00Z',
       body: 'Windows support',
       assets: [
-        { name: 'ChatsHub-Setup-2.3.0-x64.exe', state: 'uploaded', size: 80_000_000 },
-        { name: 'ChatsHub-Setup-2.3.0-arm64.exe', state: 'uploaded', size: 78_000_000 },
+        { name: 'ChatsHub-2.3.0-x64.exe', state: 'uploaded', size: 80_000_000 },
+        { name: 'ChatsHub-2.3.0-arm64.exe', state: 'uploaded', size: 78_000_000 },
         { name: 'chatshub-2.3.0-arm64.dmg', state: 'uploaded', size: 90_000_000 },
       ],
     },
   ];
   const winX64 = findUpdate(releases, '2.2.35', { platform: 'win32', arch: 'x64' });
-  assert.equal(winX64?.filename, 'ChatsHub-Setup-2.3.0-x64.exe');
+  assert.equal(winX64?.filename, 'ChatsHub-2.3.0-x64.exe');
   const winArm64 = findUpdate(releases, '2.2.35', { platform: 'win32', arch: 'arm64' });
-  assert.equal(winArm64?.filename, 'ChatsHub-Setup-2.3.0-arm64.exe');
+  assert.equal(winArm64?.filename, 'ChatsHub-2.3.0-arm64.exe');
   const macX64Releases = [
     {
       tag_name: 'v2.3.0',

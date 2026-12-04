@@ -69,7 +69,7 @@ module.exports = {
     requestedExecutionLevel: 'asInvoker',
   },
   nsis: {
-    artifactName: 'ChatsHub-Setup-${version}-${arch}.${ext}',
+    artifactName: 'ChatsHub-${version}-${arch}.${ext}',
     oneClick: false,
     perMachine: false,
     allowToChangeInstallationDirectory: true,

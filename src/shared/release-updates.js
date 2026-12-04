@@ -13,6 +13,8 @@ const compare=(a,b)=>a[0]-b[0]||a[1]-b[1]||a[2]-b[2];
 function updateAssetCandidates(label, { platform = process.platform, arch = process.arch } = {}) {
   if (platform === 'win32') {
     return [
+      `ChatsHub-${label}-${arch}.exe`,
+      `chatshub-${label}-${arch}.exe`,
       `ChatsHub-Setup-${label}-${arch}.exe`,
       `ChatsHub-Setup-${label}.exe`,
       `chatshub-${label}-win-${arch}.exe`,
