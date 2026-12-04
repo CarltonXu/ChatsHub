@@ -46,10 +46,16 @@ async function verifyBundle({candidate,current,version,runCommand=run}){
     const original=(await describe(current)).stderr;
     const incoming=(await describe(candidate)).stderr;
     const team=original.match(/^TeamIdentifier=([A-Z0-9]{10})$/m)?.[1];
-    if(!team){
-      if(!/^Signature=adhoc$/m.test(original)||!/^Signature=adhoc$/m.test(incoming))throw fail('signature');
-    }else{
+    if(team){
       if(!incoming.split(/\r?\n/).includes(`TeamIdentifier=${team}`))throw fail('signature');
+      const {stdout}=await runCommand('/usr/bin/codesign',['-d','-r-',current]);
+      const requirement=stdout.match(/^(?:# )?designated => (.+)$/m)?.[1];
+      if(!requirement)throw fail('signature');
+      await runCommand('/usr/bin/codesign',['--verify','--strict',`-R=${requirement}`,candidate]);
+    }else if(/^Signature=adhoc$/m.test(original)){
+      if(!/^Signature=adhoc$/m.test(incoming))throw fail('signature');
+    }else{
+      if(/^Signature=adhoc$/m.test(incoming))throw fail('signature');
       const {stdout}=await runCommand('/usr/bin/codesign',['-d','-r-',current]);
       const requirement=stdout.match(/^(?:# )?designated => (.+)$/m)?.[1];
       if(!requirement)throw fail('signature');

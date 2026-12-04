@@ -32,6 +32,16 @@ test('accepts installed bundles only and validates version and designated signin
     return matching(bin,args);
   }});
   assert.equal(checked,true);
+
+  const selfSigned=verifyFixture({original:'Authority=ChatsHub Local Signing\nTeamIdentifier=not set'});
+  let selfSignedChecked=false;
+  await verifyBundle({...target,runCommand:async(bin,args)=>{
+    if(args.includes('-R=identifier "com.muse.chatshub" and anchor apple generic'))selfSignedChecked=true;
+    return selfSigned(bin,args);
+  }});
+  assert.equal(selfSignedChecked,true);
+  await assert.rejects(verifyBundle({...target,runCommand:verifyFixture({original:'Authority=ChatsHub Local Signing\nTeamIdentifier=not set',incoming:'Signature=adhoc'})}),{code:'signature'});
+  await assert.rejects(verifyBundle({...target,runCommand:verifyFixture({original:'Signature=adhoc',incoming:'Authority=ChatsHub Local Signing\nTeamIdentifier=not set'})}),{code:'signature'});
 });
 
 test('prepares a private same-volume app candidate and launches the restart helper only on request',async t=>{

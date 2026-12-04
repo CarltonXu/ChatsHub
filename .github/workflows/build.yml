@@ -40,6 +40,36 @@ jobs:
             echo 'FTS5 trigram unavailable; tests also verify SQLite substring fallback.'
           fi
       - run: npm test
+      - name: Import self-signed macOS signing identity (optional)
+        if: ${{ !(startsWith(github.ref, 'refs/tags/v') && vars.CHATSHUB_DEVELOPER_ID == '1') && secrets.MACOS_SIGNING_P12 != '' }}
+        shell: bash
+        env:
+          MACOS_SIGNING_P12: ${{ secrets.MACOS_SIGNING_P12 }}
+          MACOS_SIGNING_P12_PASSWORD: ${{ secrets.MACOS_SIGNING_P12_PASSWORD }}
+          MACOS_KEYCHAIN_PASSWORD: ${{ secrets.MACOS_KEYCHAIN_PASSWORD }}
+          MACOS_SIGNING_IDENTITY_HINT: ${{ vars.MACOS_SIGNING_IDENTITY }}
+        run: |
+          set -euo pipefail
+          KEYCHAIN="$RUNNER_TEMP/chatshub-signing.keychain-db"
+          P12="$RUNNER_TEMP/signing.p12"
+          KC_PASS="${MACOS_KEYCHAIN_PASSWORD:-$(openssl rand -hex 16)}"
+          printf '%s' "$MACOS_SIGNING_P12" | openssl base64 -d -A > "$P12"
+          security create-keychain -p "$KC_PASS" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KC_PASS" "$KEYCHAIN"
+          security import "$P12" -k "$KEYCHAIN" -P "$MACOS_SIGNING_P12_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KC_PASS" "$KEYCHAIN"
+          security list-keychains -d user -s "$HOME/Library/Keychains/login.keychain-db" "$KEYCHAIN"
+          rm -f "$P12"
+          if [ -n "$MACOS_SIGNING_IDENTITY_HINT" ]; then
+            IDENTITY="$MACOS_SIGNING_IDENTITY_HINT"
+          else
+            IDENTITY="$(security find-identity -p codesigning "$KEYCHAIN" | sed -n 's/.*"\(.*\)".*/\1/p' | head -n 1)"
+          fi
+          test -n "$IDENTITY"
+          echo "Imported macOS signing identity: $IDENTITY"
+          printf 'MACOS_SIGNING_IDENTITY=%s\n' "$IDENTITY" >> "$GITHUB_ENV"
+          printf 'MACOS_SIGNING_KEYCHAIN=%s\n' "$KEYCHAIN" >> "$GITHUB_ENV"
       - name: Build and verify full macOS packages
         shell: bash
         env:
@@ -80,6 +110,9 @@ jobs:
             grep -q '^Authority=Developer ID Application:' <<< "$signature"
             grep -Fxq "TeamIdentifier=$APPLE_TEAM_ID" <<< "$signature"
             xcrun stapler validate "$app"
+          elif [[ -n "${MACOS_SIGNING_IDENTITY:-}" ]]; then
+            grep -Fxq "Authority=$MACOS_SIGNING_IDENTITY" <<< "$signature"
+            codesign -d -r- "$app" 2>&1 | grep -q 'certificate leaf = H"'
           else
             grep -Fxq 'Signature=adhoc' <<< "$signature"
           fi
