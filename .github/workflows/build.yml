@@ -41,7 +41,7 @@ jobs:
           fi
       - run: npm test
       - name: Import self-signed macOS signing identity (optional)
-        if: ${{ !(startsWith(github.ref, 'refs/tags/v') && vars.CHATSHUB_DEVELOPER_ID == '1') && secrets.MACOS_SIGNING_P12 != '' }}
+        if: ${{ !(startsWith(github.ref, 'refs/tags/v') && vars.CHATSHUB_DEVELOPER_ID == '1') }}
         shell: bash
         env:
           MACOS_SIGNING_P12: ${{ secrets.MACOS_SIGNING_P12 }}
@@ -50,6 +50,10 @@ jobs:
           MACOS_SIGNING_IDENTITY_HINT: ${{ vars.MACOS_SIGNING_IDENTITY }}
         run: |
           set -euo pipefail
+          if [ -z "${MACOS_SIGNING_P12:-}" ]; then
+            echo "MACOS_SIGNING_P12 is not configured; using ad-hoc signing."
+            exit 0
+          fi
           KEYCHAIN="$RUNNER_TEMP/chatshub-signing.keychain-db"
           P12="$RUNNER_TEMP/signing.p12"
           KC_PASS="${MACOS_KEYCHAIN_PASSWORD:-$(openssl rand -hex 16)}"
