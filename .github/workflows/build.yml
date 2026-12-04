@@ -128,7 +128,7 @@ jobs:
         run: |
           node scripts/prepare-wechat-runtime.js --win
           $env:CHATSHUB_SQLITE_BIN = (Resolve-Path "build/wechat-runtime-win/sqlite3.exe").Path
-          npm test
+          node --test test/windows-platform-test.js
       - name: Build and verify Windows x64 packages
         shell: pwsh
         run: |

@@ -12,6 +12,8 @@
 #define fdopen _fdopen
 #define open _open
 #define close _close
+#define access _access
+#define R_OK 4
 #define STDOUT_FILENO 1
 #define STDERR_FILENO 2
 #ifndef PATH_MAX

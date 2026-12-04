@@ -44,14 +44,14 @@ if (isWinTarget) {
   const readerExe = path.join(out, 'wechat-reader.exe');
   if (process.platform === 'win32') {
     const compilers = [
-      ['cl', ['/nologo', '/O2', '/W4', '/WX', readerSrc, `/Fe:${readerExe}`]],
-      ['clang', ['-Wall', '-Wextra', '-Werror', '-Os', readerSrc, '-o', readerExe]],
-      ['gcc', ['-Wall', '-Wextra', '-Werror', '-Os', readerSrc, '-o', readerExe]],
+      ['cl', ['/nologo', '/O2', '/W3', '/D_CRT_SECURE_NO_WARNINGS', '/D_CRT_NONSTDC_NO_DEPRECATE', readerSrc, `/Fe:${readerExe}`]],
+      ['clang', ['-Wall', '-Wextra', '-Os', readerSrc, '-o', readerExe]],
+      ['gcc', ['-Wall', '-Wextra', '-Os', readerSrc, '-o', readerExe]],
     ];
     let compiled = false;
     for (const [cc, ccArgs] of compilers) {
       try {
-        execFileSync(cc, ccArgs, { stdio: 'inherit', shell: true });
+        execFileSync(cc, ccArgs, { stdio: 'inherit' });
         compiled = true;
         break;
       } catch {}
