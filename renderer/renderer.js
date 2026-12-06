@@ -53,7 +53,7 @@ const STATE_TEXT = {
 const AGENT_GUIDES = {
   codex: { name: 'Codex', target: '根据当前任务确认安装范围：项目级 .agents/skills 或用户级 ~/.agents/skills。只选择一个目录，避免同名 Skill 重复安装。' },
   claude: { name: 'Claude Code', target: '根据当前任务确认安装范围：项目级 .claude/skills 或用户级 ~/.claude/skills。只选择一个目录。' },
-  openclaw: { name: 'OpenClaw', target: '优先使用当前 Agent 工作区的 skills 目录。先确认实际工作区路径，不要修改其他 Agent 的配置。' },
+  gemini: { name: 'Gemini', target: '根据当前任务确认安装范围：项目级 .gemini/skills 或用户级 ~/.gemini/skills。只选择一个目录，避免同名 Skill 重复安装。' },
   generic: { name: '其他 Agent', target: '先确认此 Agent 支持的 Skill 或项目指令目录。若不支持 Skill，经用户同意可将文件作为项目说明使用；不要声称已注册原生 Skill。' },
 };
 let selectedAgent = 'codex';

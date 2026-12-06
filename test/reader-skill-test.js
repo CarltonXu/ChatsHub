@@ -88,7 +88,9 @@ test('VPN settings are collapsed and do not gate the default install path',()=>{
 test('the Reader diagram shows multiple clients, both directions and example-only data processing',()=>{
   const html=fs.readFileSync(require.resolve('../renderer/index.html'),'utf8');
   const figure=html.match(/<figure class="api-reader-route"[\s\S]*?<\/figure>/)[0];
-  assert.match(figure,/Codex[\s\S]*Claude Code[\s\S]*OpenClaw[\s\S]*其他 Agent/);
+  assert.match(figure,/Codex[\s\S]*Claude Code[\s\S]*Gemini[\s\S]*其他 Agent/);
+  const geminiPrompt=vm.runInContext("agentPrompt({manifest:{name:'chatshub-reader',version:'2.6.0',contentHash:'hash'},baseUrl:'http://127.0.0.1:7001'},AGENT_GUIDES.gemini,{base:'http://127.0.0.1:7001',remote:false})",(()=>{const $=(id)=>{if(!nodes.has(id))nodes.set(id,{dataset:{}});return nodes.get(id);};const nodes=new Map();const ctx=vm.createContext({$,window:{bridge:{}},latestStatus:null,document:{querySelectorAll:()=>[]}});vm.runInContext(source.slice(source.indexOf('const AGENT_GUIDES'),source.indexOf('function fmtTime')),ctx);return ctx;})());
+  assert.match(geminiPrompt,/\.gemini\/skills/);
   assert.match(figure,/发送查询[\s\S]*返回结果[\s\S]*ChatsHub Reader[\s\S]*校验访问权限 · 筛选数据[\s\S]*只读查询[\s\S]*返回数据[\s\S]*仅限已授权来源/);
   assert.match(figure,/结果仅返回发起查询的 Agent[\s\S]*非实时流量/);
   assert.equal((figure.match(/class="reader-node\b/g)||[]).length,3);
