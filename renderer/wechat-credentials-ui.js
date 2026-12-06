@@ -310,7 +310,7 @@ window.bindWechatCredentials = ({
   };
   $('wxDbForget').onclick = async () => {
     if (!await confirmAction({ title: '忘记数据库密钥', message: '忘记已保存的数据库密钥？', detail: '当前连接不会断开，也不会删除微信原始数据。', confirmText: '忘记密钥', danger: true })) return;
-    resetDbEditor(); const r = await change(() => window.bridge.wxForget(), '正在忘记保存的密钥…'); $('wxDbNote').textContent = r?.error || '已忘记保存的密钥。'; void refreshDbSettings();
+    resetDbEditor(); const r = await change(() => window.bridge.wxForget(), '正在忘记保存的密钥…'); if (r && !r.saved && typeof onWechatForgotten === 'function') onWechatForgotten(); $('wxDbNote').textContent = r?.error || '已忘记保存的密钥。'; void refreshDbSettings();
   };
 
   return {

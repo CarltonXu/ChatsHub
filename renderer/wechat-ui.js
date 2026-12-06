@@ -25,30 +25,69 @@ function bindWechat() {
     renderAccessTag($('settingsWxAccess'), shared, 'API ');
     renderAccessAction($('btnSettingsWxShare'), shared, !connected || sharing);
   }
-  let access = null, checkingAccess = false, accessRun = 0, verifying = false, verifyFailed = false;
+  let access = null, checkingAccess = false, accessRun = 0, verifying = false, verification = null;
   const selectedIndex = () => $('wxAccount').value === '' ? null : Number($('wxAccount').value);
   const keyValue = () => $('wxKey').value.trim().replace(/^0x/i, '');
   const readyToOpen = () => !!(status?.hasRuntime && access?.ok && /^[a-f\d]{64}$/i.test(keyValue()));
+  const macDiskSettings = window.bridge.platform === 'darwin';
+  const winPlatform = window.bridge.platform === 'win32';
+  const autoKeyPlatform = macDiskSettings || winPlatform;
+  const autoKeyAvailable = () => autoKeyPlatform && typeof window.bridge.wxAutoKey === 'function' && status?.autoKeySupported !== false;
+  $('wxPermission').hidden = $('wxAutoPermission').hidden = !macDiskSettings;
+  if (autoKeyPlatform) {
+    $('wxModeAutoTitle').textContent = '自动获取密钥';
+    $('wxModeAutoHint').textContent = '从微信客户端自动提取并连接';
+  }
+  let autoBusy = false, autoKeyBusy = false, environmentPassed = false, lastEnvReport = null;
   function renderSetup() {
     const index = selectedIndex(), key = keyValue(), ready = readyToOpen();
+    const canAutoKey = autoKeyAvailable() && !!status?.hasRuntime;
     const states = [
       ['Account', index !== null ? '已选择' : '未选择', index !== null ? 'done' : 'current'],
       ['Permission', checkingAccess ? '检查中…' : access?.ok ? '文件可打开' : access ? '读取未通过' : '待检查', access?.ok ? 'done' : access ? 'error' : index !== null ? 'current' : ''],
       ['Key', /^[a-f\d]{64}$/i.test(key) ? '格式正确' : key ? '格式未完成' : '待填写', /^[a-f\d]{64}$/i.test(key) ? 'done' : access?.ok ? 'current' : ''],
-      ['Verify', verifying ? '验证中…' : verifyFailed ? '验证未通过' : status?.connected ? '已有连接' : '未验证', verifying ? 'current' : verifyFailed ? 'error' : status?.connected ? 'done' : ready ? 'current' : ''],
+      ['Verify', verifying ? '验证中…' : verification?.failed ? '连接失败' : verification ? '已验证' : status?.connected ? '已有连接' : '未验证', verifying ? 'current' : verification?.failed ? 'error' : status?.connected ? 'done' : ready ? 'current' : ''],
     ];
     for (const [step, label, state] of states) {
       $('wxStep' + step).dataset.state = state;
       $('wxStep' + step + 'State').textContent = label;
     }
-    $('wxAccount').disabled = changing || !(status?.accounts?.length);
-    $('wxKey').disabled = changing || !access?.ok || !status?.hasRuntime;
-    $('wxCheckAccess').disabled = changing || checkingAccess || index === null;
-    $('wxOpen').disabled = changing || checkingAccess || !ready;
+    $('wxVerifyNote').textContent = verifying ? '正在打开所选账号的数据库并检查会话…' : verification?.message || '';
+    $('wxAccount').disabled = changing || autoKeyBusy || !(status?.accounts?.length);
+    $('wxKey').disabled = changing || autoKeyBusy || !access?.ok || !status?.hasRuntime;
+    $('wxCheckAccess').disabled = changing || autoKeyBusy || checkingAccess || index === null;
+    $('wxOpen').disabled = changing || autoKeyBusy || checkingAccess || !ready;
     const restoring = status?.restoreState === 'connecting';
     $('wxOpen').disabled ||= restoring;
-    $('wxReconnect').disabled = changing || restoring || !status?.secureStorage;
-    $('wxForget').disabled = changing || restoring;
+    $('wxManualAutoRow').hidden = !canAutoKey || !(status?.accounts?.length);
+    $('wxManualAutoKey').disabled = changing || autoKeyBusy || restoring || !access?.ok || index === null;
+    $('wxAutoStepKey').hidden = !canAutoKey;
+    $('wxAutoNext').hidden = canAutoKey;
+    const autoIndex = $('wxAutoAccount').value === '' ? null : Number($('wxAutoAccount').value);
+    const macBlocked = macDiskSettings && lastEnvReport && (lastEnvReport.macKeyFlow === 'arch-mismatch' || lastEnvReport.sipStatus === 'enabled');
+    const intelNeedsPrep = macDiskSettings && lastEnvReport?.macKeyFlow === 'intel' && lastEnvReport.intelRuntime && (!lastEnvReport.intelRuntime.pythonAvailable || !lastEnvReport.intelRuntime.fridaAvailable);
+    const winHelperMissing = !macDiskSettings && lastEnvReport?.windowsRuntime?.keyHelperReady === false;
+    $('wxIntelPrepare').hidden = !intelNeedsPrep || typeof window.bridge.wxInstallIntelRuntime !== 'function';
+    $('wxIntelPrepare').disabled = autoBusy || autoKeyBusy || changing;
+    $('wxAutoKeyGuideText').textContent = macDiskSettings
+      ? (lastEnvReport?.sipStatus === 'enabled'
+        ? '当前 macOS 系统完整性保护（SIP）已开启，需先在恢复模式终端执行 csrutil disable 并重启后才能自动获取密钥；如已有密钥，可点击「改用已有密钥」手动输入。'
+        : lastEnvReport?.macKeyFlow === 'arch-mismatch'
+          ? '当前在 Apple 芯片 Mac 上运行了 Intel 版本，请改用 arm64 安装包，或点击「改用已有密钥」手动输入。'
+          : 'macOS 自动提取步骤：1. 启动微信并停留在未登录界面（若已登录请先退出，暂不要点登录）；2. 点击「自动获取密钥并连接」并在系统弹窗中输入开机密码授权；3. 授权后回到微信点击「登录」。')
+      : (winHelperMissing
+        ? '当前安装包缺少 Windows 自动取钥助手（wechat-key.exe / wx_key.dll），请点击「改用已有密钥」或安装完整版。'
+        : lastEnvReport?.host?.clientRunning === false
+          ? '当前未检测到微信运行。请先打开 Windows 微信客户端并停留在未登录界面，点击下方「自动获取密钥并连接」后再回到微信登录（若提示权限不足，请以管理员身份运行 ChatsHub）。'
+          : '如微信当前已登录，请先退出当前微信账号，让微信停留在未登录界面；点击「自动获取密钥并连接」后，再在微信窗口点击登录。若提示权限不足，请以管理员身份运行 ChatsHub。');
+    $('wxAutoAccount').disabled = changing || autoKeyBusy || !(status?.accounts?.length);
+    $('wxAutoRemember').disabled = changing || autoKeyBusy;
+    $('wxAutoKeyStart').disabled = changing || autoBusy || autoKeyBusy || restoring || autoIndex === null || !canAutoKey || !!macBlocked || !!intelNeedsPrep || !!winHelperMissing;
+    $('wxAutoKeyCancel').hidden = !autoKeyBusy;
+    $('wxAutoKeyCancel').disabled = !autoKeyBusy;
+    $('wxAutoSwitchManual').disabled = changing || autoKeyBusy;
+    $('wxReconnect').disabled = changing || autoKeyBusy || restoring || !status?.secureStorage;
+    $('wxForget').disabled = changing || autoKeyBusy || restoring;
   }
   const present = (s) => {
     const previousStatus = status;
@@ -68,10 +107,18 @@ function bindWechat() {
     if (accounts.length !== 1) choices.unshift(new Option('请选择微信账号', ''));
     $('wxAccount').replaceChildren(...choices);
     if (sameAccounts && previous && choices.some((option) => option.value === previous)) $('wxAccount').value = previous;
+    const prevAuto = $('wxAutoAccount').value;
+    const autoChoices = accounts.map((label,i) => new Option(label, String(i)));
+    if (accounts.length !== 1) autoChoices.unshift(new Option('请选择微信账号', ''));
+    $('wxAutoAccount').replaceChildren(...autoChoices);
+    if (sameAccounts && prevAuto && autoChoices.some((option) => option.value === prevAuto)) $('wxAutoAccount').value = prevAuto;
     $('wxAccountRow').hidden = !accounts.length;
+    $('wxAutoAccountRow').hidden = !accounts.length;
     $('wxKeyRow').hidden = !s.hasRuntime || !accounts.length;
     $('wxRememberRow').hidden = !s.secureStorage || !accounts.length;
+    $('wxAutoRememberRow').hidden = !s.secureStorage || !accounts.length;
     if ($('wxRememberRow').hidden) $('wxRemember').checked = false;
+    if ($('wxAutoRememberRow').hidden) $('wxAutoRemember').checked = false;
     $('wxSavedActions').hidden = !s.saved || !s.hasRuntime;
     $('wxReconnect').hidden = s.connected;
     $('wxSearchAccount').disabled = $('wxChatSearch').disabled = !s.connected;
@@ -110,7 +157,7 @@ function bindWechat() {
   function showChatConnectionNote() {
     $('wxChatNote').textContent = status?.restoreState === 'connecting' ? '正在用已保存的账号验证本机数据库…'
       : status?.restoreState === 'failed' ? '自动连接失败，请到「设置 → 数据源」查看原因或重试。'
-        : status?.saved ? '微信已断开，可重新连接。' : '尚未连接此 Mac 上的微信账号。';
+        : status?.saved ? '微信已断开，可重新连接。' : '尚未连接本机微信账号。';
   }
   async function checkAccess() {
     const index = selectedIndex(), run = ++accessRun, note = $('wxPermissionNote');
@@ -124,8 +171,8 @@ function bindWechat() {
       const result = await window.bridge.wxCheckPermission(index);
       if (run !== accessRun) return;
       access = result;
-      note.textContent = result.ok ? '能以只读方式打开文件；密钥是否正确仍需在第 4 步验证。'
-        : `${result.error}${result.code === 'permission_denied' ? ' 请在「完全磁盘访问权限」中授权，重开 ChatsHub 后重试。' : ''}`;
+      note.textContent = result.ok ? '能以只读方式打开文件；密钥是否正确仍需在连接时验证。'
+        : `${result.error}${macDiskSettings && result.code === 'permission_denied' ? ' 请在「完全磁盘访问权限」中授权，重开 ChatsHub 后重试。' : ''}`;
     } catch { if (run === accessRun) { access = { ok: false }; note.textContent = '未能检查文件读取权限，请重试。'; } }
     finally { if (run === accessRun) { checkingAccess = false; renderSetup(); } }
   }
@@ -148,7 +195,6 @@ function bindWechat() {
       $('wxPermissionNote').textContent = '只有读取被拒绝时才需要授权。若修改了权限，请完全退出并重开 ChatsHub，再检查。';
     } catch { $('wxPermissionNote').textContent = '请手动打开「系统设置 → 隐私与安全性 → 完全磁盘访问权限」。'; }
   };
-  let autoBusy = false, environmentPassed = false;
   function showMode(manual) {
     $('wxModeAuto').setAttribute('aria-pressed', String(!manual));
     $('wxModeManual').setAttribute('aria-pressed', String(manual));
@@ -157,16 +203,14 @@ function bindWechat() {
     if (manual && selectedIndex() !== null && !access?.ok) void checkAccess();
     if (!manual) { $('wxKey').value = ''; renderSetup(); }
   }
-  $('wxModeAuto').onclick = () => showMode(false);
-  $('wxModeManual').onclick = $('wxAutoToManual').onclick = () => showMode(true);
+  $('wxModeAuto').onclick = () => { if (!autoKeyBusy) showMode(false); };
+  $('wxModeManual').onclick = () => { if (!autoKeyBusy) showMode(true); };
+  $('wxAutoSwitchManual').onclick = () => { if (!autoKeyBusy) { showMode(true); $('wxAccount').focus(); } };
+  $('wxAutoAccount').onchange = () => { $('wxAutoKeyNote').textContent = ''; renderSetup(); };
   $('wxAutoPermission').onclick = async () => {
     try { const result=await window.bridge.openFullDiskAccess();if(!result?.ok)throw Error(); $('wxEnvironmentNote').textContent = '如果已更改授权，请完全退出并重开 ChatsHub，再检查一次。'; }
     catch { $('wxEnvironmentNote').textContent = '请手动打开「系统设置 → 隐私与安全性 → 完全磁盘访问权限」。'; }
   };
-  function autoStage(requirements) {
-    $('wxAutoStepRequirements').hidden = $('wxAutoStepKey').hidden = !requirements;
-    $('wxAutoStepEnvironment').dataset.state = requirements ? 'done' : 'current';
-  }
   async function inspectEnvironment(choose = false) {
     if (autoBusy || changing) return;
     const check = $('wxCheckEnvironment'), chooseDir = $('wxAutoChoose'), next = $('wxAutoNext');
@@ -179,19 +223,29 @@ function bindWechat() {
         const picked = await window.bridge.wxSelect();
         if (picked.canceled) return;
       }
-      autoStage(false);
       environmentPassed = false;
-      accessRun++; access = null; checkingAccess = false; $('wxKey').value = '';
+      accessRun++; access = null; checkingAccess = false; verification = null; $('wxKey').value = '';
       $('wxEnvironmentState').textContent = '检查中…';
       note.textContent = ''; details.hidden = true;
       const r = await window.bridge.wxEnvironment();
+      lastEnvReport = r;
       present(r);
       const host = r.host || {};
-      environmentPassed = host.platform === 'darwin' && !!r.hasRuntime && r.layout === 'found';
+      environmentPassed = ['darwin', 'win32'].includes(host.platform) && !!r.hasRuntime && r.layout === 'found';
+      const sipLabel = { enabled: '已开启（自动取钥前需关闭）', disabled: '已关闭（支持自动取钥）', custom: '自定义配置', unknown: '未识别' }[r.sipStatus] || '未检测';
+      const flowLabel = { 'apple-silicon': 'Apple 芯片原生', intel: 'Intel 原生', 'arch-mismatch': '架构不匹配（请安装 arm64 版）' }[r.macKeyFlow] || '';
       const rows = [
-        ['操作系统', host.platform === 'darwin' ? `macOS ${host.version || '版本未识别'}（${host.arch || '架构未识别'}）` : '不是 macOS 或无法识别'],
+        ['操作系统', host.platform === 'darwin' ? `macOS ${host.version || '版本未识别'}（${host.arch || '架构未识别'}）` : host.platform === 'win32' ? `Windows ${host.version || ''}（${host.arch || '架构未识别'}）` : '系统未识别'],
+        ...(host.platform === 'darwin' ? [
+          ['SIP 状态', sipLabel],
+          ...(flowLabel ? [['运行架构', flowLabel]] : []),
+          ...(r.macKeyFlow === 'intel' && r.intelRuntime ? [['Intel 组件', r.intelRuntime.pythonAvailable && r.intelRuntime.fridaAvailable ? '已准备' : '需准备']] : []),
+        ] : []),
+        ...(host.platform === 'win32' && r.windowsRuntime ? [
+          ['自动取钥', r.windowsRuntime.keyHelperReady ? '已就绪（wx_key.dll）' : '缺少取钥组件'],
+        ] : []),
         ['微信客户端', host.clientVersion || '标准应用目录未检测到版本'],
-        ['微信运行状态', host.clientRunning ? '检测到微信进程，未检查登录状态' : '未确认微信正在运行'],
+        ['微信运行状态', host.clientRunning === true ? '检测到微信进程（自动取钥需停留在未登录界面）' : host.clientRunning === false ? '未检测到微信运行' : '未确认微信正在运行'],
         ['存储路径', r.pathMode === 'custom' ? '手动选择的目录' : '默认微信目录（xwechat_files）'],
         ['数据结构', r.layout === 'found' ? `找到 ${r.accounts.length} 个含账号库的目录，未验证解密` : r.error || '未找到可读账号库'],
         ['读库组件', r.hasRuntime ? '已包含' : '未包含'],
@@ -203,42 +257,105 @@ function bindWechat() {
       }
       details.hidden = false;
       $('wxEnvironmentState').textContent = environmentPassed ? '基础检查通过' : '需处理';
-      note.textContent = environmentPassed ? '可以继续查看取钥条件。客户端版本和登录状态不代表已通过取钥验证。'
-        : r.layout === 'permission_denied' ? '系统拒绝读取。请检查 ChatsHub 的文件访问权限，再重新检查。' : r.error || '请检查系统、读取组件及账号目录。';
+      if (autoKeyAvailable()) {
+        $('wxAutoStepEnvironment').dataset.state = environmentPassed ? 'done' : 'current';
+        $('wxAutoStepKey').dataset.state = environmentPassed ? 'current' : '';
+      }
+      note.textContent = !environmentPassed
+        ? (r.layout === 'permission_denied' ? '系统拒绝读取。请检查 ChatsHub 的文件访问权限，再重新检查。' : r.error || '请检查系统、读取组件及账号目录。')
+        : host.platform === 'darwin' && r.sipStatus === 'enabled'
+          ? '已找到账号目录，但 SIP 已开启；关闭 SIP 后可自动取钥，或点击下方「改用已有密钥」手动连接。'
+          : host.platform === 'darwin' && r.macKeyFlow === 'arch-mismatch'
+            ? '已找到账号目录，但当前在 Apple 芯片上运行了 Intel 版；请改用 arm64 版或手动填写密钥。'
+            : (autoKeyAvailable() ? '找到账号目录，请在下方选择账号并点击「自动获取密钥并连接」。' : '找到账号目录，可以继续使用已有密钥连接。');
     } catch { environmentPassed = false; $('wxEnvironmentState').textContent = '检查失败'; note.textContent = '未能完成检查，请重试。'; }
-    finally { autoBusy = false; $('wxModeManual').disabled = false; check.disabled = chooseDir.disabled = false; check.textContent = '重新检查'; next.disabled = !environmentPassed; }
+    finally { autoBusy = false; $('wxModeManual').disabled = false; check.disabled = chooseDir.disabled = false; check.textContent = '重新检查'; next.disabled = !environmentPassed; renderSetup(); }
   }
   $('wxCheckEnvironment').onclick = () => void inspectEnvironment();
   $('wxAutoChoose').onclick = () => void inspectEnvironment(true);
-  $('wxAutoBack').onclick = () => { autoStage(false); $('wxCheckEnvironment').focus(); };
-  async function showSipStatus() {
-    const button = $('wxCheckSip'), label = $('wxSipState'), note = $('wxAutoRequirements');
-    button.disabled = true; label.textContent = '检测中…';
+  $('wxIntelPrepare').onclick = async () => {
+    if (autoBusy || autoKeyBusy || typeof window.bridge.wxInstallIntelRuntime !== 'function') return;
+    autoBusy = true;
+    $('wxEnvironmentNote').textContent = '正在准备 Intel 连接组件，请保持联网…';
+    renderSetup();
+    const unsubscribe = typeof window.bridge.onWxKeyStatus === 'function'
+      ? window.bridge.onWxKeyStatus((ev) => { if (ev?.message) $('wxEnvironmentNote').textContent = ev.message; })
+      : () => {};
     try {
-      const { sip } = await window.bridge.wxSipStatus();
-      label.textContent = ({ enabled: 'SIP 已开启', disabled: 'SIP 已关闭', custom: 'SIP 为自定义配置' })[sip] || 'SIP 状态未确认';
-      note.textContent = sip === 'enabled' ? 'TraceMemo 的自动取钥方案在 SIP 开启时会停止。ChatsHub 当前不提供该取钥流程；已有密钥时可直接手动连接。'
-        : 'SIP 状态不代表自动取钥可用。当前版本不会尝试取钥；手动连接不检查 SIP。';
-    } catch { label.textContent = 'SIP 状态未确认'; note.textContent = '可以重查；不影响已有密钥的手动连接。'; }
-    finally { button.disabled = false; }
-  }
-  $('wxCheckSip').onclick = showSipStatus;
+      const result = await window.bridge.wxInstallIntelRuntime();
+      if (result?.ok) { autoBusy = false; await inspectEnvironment(); return; }
+      $('wxEnvironmentNote').textContent = result?.error || '未能准备 Intel 连接组件，请重试。';
+    } finally {
+      autoBusy = false;
+      unsubscribe();
+      renderSetup();
+    }
+  };
   $('wxAutoNext').onclick = async () => {
     if (!environmentPassed || autoBusy) return;
-    autoStage(true);
-    await showSipStatus();
+    if (autoKeyAvailable()) { $('wxAutoKeyStart').focus(); return; }
+    showMode(true);
+    $('wxAccount').focus();
   };
+  async function runAutoKeyConnect(index, remember, fromManual = false) {
+    if (autoKeyBusy || changing || index === null || !autoKeyAvailable()) return;
+    autoKeyBusy = true;
+    if (fromManual) { verifying = true; verification = null; }
+    $('wxAutoKeyState').textContent = '获取中…';
+    $('wxAutoStepKey').dataset.state = 'current';
+    $('wxAutoKeyNote').textContent = macDiskSettings ? '正在检查系统环境与微信进程…' : '正在查找微信进程…';
+    if (fromManual) $('wxNote').textContent = '正在自动获取密钥并验证数据库…';
+    renderSetup();
+    const unsubscribe = typeof window.bridge.onWxKeyStatus === 'function'
+      ? window.bridge.onWxKeyStatus((ev) => {
+          if (!autoKeyBusy || !ev?.message) return;
+          $('wxAutoKeyNote').textContent = ev.message;
+          if (fromManual) $('wxVerifyNote').textContent = ev.message;
+        })
+      : () => {};
+    try {
+      const result = await window.bridge.wxAutoKey(index, remember);
+      if (result?.accounts) present(result);
+      const ok = !!result?.ok && !!result?.connected;
+      const msg = ok ? (result.warning || '微信账号库已验证，可以打开会话。') : (result?.error || '未能自动获取数据库密钥，请重试。');
+      $('wxAutoKeyState').textContent = ok ? '已连接' : '未完成';
+      $('wxAutoStepKey').dataset.state = ok ? 'done' : 'error';
+      $('wxAutoKeyNote').textContent = msg;
+      $('wxNote').textContent = msg;
+      if (fromManual) verification = { failed: !ok, message: msg };
+    } catch {
+      const msg = '自动获取密钥未完成，请确认微信仍在运行后重试。';
+      $('wxAutoKeyState').textContent = '未完成';
+      $('wxAutoStepKey').dataset.state = 'error';
+      $('wxAutoKeyNote').textContent = msg;
+      $('wxNote').textContent = msg;
+      if (fromManual) verification = { failed: true, message: msg };
+    } finally {
+      autoKeyBusy = false;
+      verifying = false;
+      unsubscribe();
+      renderSetup();
+    }
+  }
+  $('wxAutoKeyStart').onclick = () => {
+    const idx = $('wxAutoAccount').value === '' ? null : Number($('wxAutoAccount').value);
+    void runAutoKeyConnect(idx, $('wxAutoRemember').checked, false);
+  };
+  $('wxManualAutoKey').onclick = () => {
+    void runAutoKeyConnect(selectedIndex(), $('wxRemember').checked, true);
+  };
+  $('wxAutoKeyCancel').onclick = () => { if (autoKeyBusy) void window.bridge.wxAutoKeyCancel?.(); };
   $('wxCheckAccess').onclick = () => void checkAccess();
   function changeAccount() {
     $('wxKey').value = '';
-    verifyFailed = false;
+    verification = null;
     return checkAccess();
   }
   $('wxAccount').onchange = () => void changeAccount();
-  $('wxKey').oninput = () => { verifyFailed = false; renderSetup(); };
+  $('wxKey').oninput = () => { verification = null; renderSetup(); };
   async function chooseAccounts(action, message) {
     if (changing) return;
-    accessRun++; access = null; checkingAccess = false; verifyFailed = false;
+    accessRun++; access = null; checkingAccess = false; verification = null;
     const result = await change(action, message);
     if (result?.ok === false) {
       access = result;
@@ -248,13 +365,15 @@ function bindWechat() {
   }
   $('wxSelect').onclick = () => chooseAccounts(() => window.bridge.wxSelect(), '请选择微信数据目录…');
   $('wxDiscover').onclick = () => chooseAccounts(() => window.bridge.wxDiscover(), '正在检查默认微信数据目录…');
-  async function verify(action, headline) {
+  async function verify(action, headline, manual = false) {
     if (changing) return;
-    verifying = true; verifyFailed = false; renderSetup();
+    if (manual) { verifying = true; verification = null; renderSetup(); }
     try {
       const result = await change(action, headline);
-      verifyFailed = !result?.ok;
-      if (result?.ok && !result.warning) $('wxNote').textContent = '微信账号库已验证，可以打开会话。';
+      const message = result?.ok ? result.warning || '微信账号库已验证，可以打开会话。'
+        : result?.error || '未能完成验证，请重试。';
+      if (manual) verification = { failed: !result?.ok, message };
+      $('wxNote').textContent = message;
     } finally { verifying = false; renderSetup(); }
   }
   $('wxForm').onsubmit = async (e) => {
@@ -262,10 +381,10 @@ function bindWechat() {
     if (changing || !readyToOpen()) return;
     const index = selectedIndex(), key = keyValue();
     $('wxKey').value = '';
-    await verify(() => window.bridge.wxOpen(index, key, $('wxRemember').checked), '正在用所选账号的密钥验证数据库…');
+    await verify(() => window.bridge.wxOpen(index, key, $('wxRemember').checked), '正在用所选账号的密钥验证数据库…', true);
   };
   $('wxReconnect').onclick = () => verify(() => window.bridge.wxReconnect(), '正在验证已记住的账号…');
-  $('wxForget').onclick = async () => { if (await confirmAction({ title: '忘记微信配置', message: '清除保存的密钥和账号路径？', detail: '不会删除微信数据，也不会断开当前连接。', confirmText: '清除配置', danger: true })) void change(() => window.bridge.wxForget(), '正在清除…'); };
+  $('wxForget').onclick = async () => { if (await confirmAction({ title: '忘记微信配置', message: '清除保存的密钥和账号路径？', detail: '不会删除微信数据，也不会断开当前连接。', confirmText: '清除配置', danger: true })) { const res = await change(() => window.bridge.wxForget(), '正在清除…'); if (res && !res.saved && typeof onWechatForgotten === 'function') onWechatForgotten(); } };
   function filterRows(container, input) {
     const q = input.value.trim().toLocaleLowerCase();
     let count = 0;
@@ -1563,7 +1682,7 @@ function bindWechat() {
     };
     const item={paint};
     for(let i=0;i<4;i++)wave.append(document.createElement('i'));
-    play.append(glyph,wave,time);bar.append(play,convert);box.append(bar,playNote,detail);body.replaceChildren(box);paint('idle');
+    play.append(glyph,wave,time);bar.append(play);if(macDiskSettings)bar.append(convert);box.append(bar,playNote,detail);body.replaceChildren(box);paint('idle');
     play.onclick=async()=>{
       if(!current()||!visible())return;
       if(playingVoice===item){
@@ -1622,9 +1741,9 @@ function bindWechat() {
     note.className='wx-document-note';info.className='wx-document-info';icon.className='wx-document-icon';
     file.type=reveal.type='button';icon.setAttribute('aria-hidden','true');icon.textContent=ext.length>4?'文件':ext;
     title.textContent=name;title.title=name;
-    meta.textContent=[size,canOpen?'打开文件':'在 Finder 中显示'].filter(Boolean).join(' · ');
-    file.setAttribute('aria-label',`${canOpen?'打开文件':'在 Finder 中显示'}：${name}`);
-    reveal.textContent='在 Finder 中显示';reveal.hidden=!canOpen;
+    meta.textContent=[size,canOpen?'打开文件':'在文件夹中显示'].filter(Boolean).join(' · ');
+    file.setAttribute('aria-label',`${canOpen?'打开文件':'在文件夹中显示'}：${name}`);
+    reveal.textContent='在文件夹中显示';reveal.hidden=!canOpen;
     note.hidden=true;note.setAttribute('role','status');
     info.append(title,meta);file.append(icon,info);card.append(file,reveal,note);body.replaceChildren(card);
     const launch=async(action)=>{

@@ -224,6 +224,7 @@ function loadConfig() {
     console.error('读取配置失败，使用默认配置：', e.message);
     config = { token: '', autoLaunch: false };
   }
+  if (process.platform === 'win32' && config.source === 'desktop') config.source = 'web';
   if (!config.token) {
     // 首次运行：生成随机 Token（与旧服务的 .env 完全无关）
     config.token = crypto.randomBytes(32).toString('hex');
@@ -316,12 +317,6 @@ async function apiFetch(pathname, init) {
 }
 
 // ---- 窗口 -------------------------------------------------------------------
-function windowOverlayColors() {
-  return nativeTheme.shouldUseDarkColors
-    ? { color: '#1e1e1f', symbolColor: '#e4e4e8', height: 36 }
-    : { color: '#ffffff', symbolColor: '#181a1a', height: 36 };
-}
-
 function createWindow() {
   const startHidden = !!process.argv?.includes('--hidden');
   mainWindow = new BrowserWindow({
@@ -424,7 +419,7 @@ function stateLabel(s) {
 }
 
 function buildTrayMenu() {
-  const autoLaunch = app.getLoginItemSettings().openAtLogin;
+  const autoLaunch = loginItemEnabled();
   return Menu.buildFromTemplate([
     { label: `状态：${stateLabel(serviceState)}`, enabled: false },
     { type: 'separator' },
@@ -557,6 +552,7 @@ async function restartService() {
 
 async function switchDataSource(source, filename) {
   if (source !== 'web' && source !== 'desktop') return { ok: false, error: '无效的数据来源' };
+  if (source === 'desktop' && process.platform === 'win32') return {ok:false,error:'Windows 请使用 WhatsApp Web 扫码连接。'};
   return manageService(async () => {
     const previous = config;
     if (service) await service.stop();
@@ -588,9 +584,13 @@ async function switchDataSource(source, filename) {
   });
 }
 
+function loginItemEnabled() {
+  return app.getLoginItemSettings(process.platform === 'win32' ? { args: ['--hidden'] } : undefined).openAtLogin;
+}
+
 function applyLoginItem(enabled) {
   if (process.platform === 'win32') {
-    app.setLoginItemSettings({ openAtLogin: enabled, args: enabled ? ['--hidden'] : [] });
+    app.setLoginItemSettings({ openAtLogin: enabled, args: ['--hidden'] });
   } else {
     app.setLoginItemSettings({ openAtLogin: enabled, openAsHidden: true });
   }
@@ -608,7 +608,7 @@ function setAutoLaunch(enabled) {
   applyLoginItem(enabled);
   logLine(`[app] 开机自启：${enabled ? '已开启' : '已关闭'}`);
   refreshTray();
-  return app.getLoginItemSettings().openAtLogin;
+  return loginItemEnabled();
 }
 
 let discardAppUpdate;
@@ -822,16 +822,20 @@ function registerIpc() {
   });
   const stickers = createWechatStickerService(path.join(app.getPath('userData'),'wechat-stickers'));
   wechat = registerWechat({ ipcMain, dialog, shell, window: () => mainWindow, registry: sourceRegistry,
+    documentsDir: app.getPath('documents'),
+    userDataDir: app.getPath('userData'),
+    logDir,
     onShareChange: (enabled) => auditEvent(apiAudit,enabled?'share-enabled':'share-disabled',{provider:'wechat'}),
     videos: videoTokens,
     stickers,
     validateMediaSample: (url) => !nativeImage.createFromDataURL(url).isEmpty(),
     mediaCredentials: openWechatMediaCredentials(path.join(app.getPath('userData'), 'wechat-media-keys'), safeStorage),
+    onKeyStatus: (event) => push('bridge:wx-key-status', event),
     onSearchProgress: (event) => push('bridge:wx-search-progress', event),
     onStatus: (event) => { wechatStorage?.revoke(); push('bridge:wx-status-changed', event); backup?.wake(); },
     onChange:event=>{push('bridge:wx-data-changed',event);searchIndex?.invalidate('wechat',event.chatId);searchIndex?.wake();},
     credentials: openWechatCredentials(path.join(app.getPath('userData'), 'wechat-connection.json'), safeStorage),
-    resources: app.isPackaged ? path.join(process.resourcesPath, 'wechat-runtime') : path.join(__dirname, 'build', 'wechat-runtime') });
+    resources: app.isPackaged ? path.join(process.resourcesPath, 'wechat-runtime') : path.join(__dirname, 'build', process.platform === 'win32' ? 'wechat-runtime-win' : 'wechat-runtime') });
   const archiveSource = (provider) => {
     if (provider === 'wechat') {
       const {service:wx,readyAt,account}=wechat.current();
@@ -927,6 +931,7 @@ function registerIpc() {
   ipcMain.handle('bridge:get-status', statusSnapshot);
   handleMain('bridge:set-source', (_event, source) => switchDataSource(source), { ok: false });
   handleMain('bridge:choose-desktop-db', async () => {
+    if (process.platform === 'win32') return {ok:false,error:'Windows 请使用 WhatsApp Web 扫码连接。'};
     const selection = await dialog.showOpenDialog(mainWindow, {
       title: '选择你有权读取的 WhatsApp 数据库', properties: ['openFile'],
       filters: [{ name: 'SQLite', extensions: ['sqlite', 'sqlite3', 'db'] }],
@@ -940,6 +945,7 @@ function registerIpc() {
     return service.probeDesktop();
   });
   handleMain('bridge:open-full-disk-access', async () => {
+    if (process.platform !== 'darwin') return {ok:false,error:'当前系统不提供 macOS 磁盘授权设置。'};
     const url = 'x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles';
     try{await shell.openExternal(url);return {ok:true};}
     catch{return {ok:false,error:'请手动打开「系统设置 → 隐私与安全性 → 完全磁盘访问权限」。'};}
@@ -1222,12 +1228,12 @@ function registerIpc() {
   });
 
   ipcMain.handle('bridge:get-auto-launch', () => ({
-    autoLaunch: app.getLoginItemSettings().openAtLogin,
+    autoLaunch: loginItemEnabled(),
   }));
 
   handleMain('bridge:set-auto-launch', (_event, enabled) => {
     try { return { ok: true, autoLaunch: setAutoLaunch(!!enabled) }; }
-    catch (e) { return { ok: false, autoLaunch: app.getLoginItemSettings().openAtLogin, error: e.message }; }
+    catch (e) { return { ok: false, autoLaunch: loginItemEnabled(), error: e.message }; }
   }, { ok: false });
 
   handleMain('bridge:quit', async () => { await quitApp(); return { ok: true }; }, { ok: false });
@@ -1242,15 +1248,15 @@ else app.whenReady().then(async () => {
   nativeTheme.themeSource = appearanceMode();
   syncDockIcon();
   nativeTheme.on('updated', () => {
+    // Windows uses the native title bar, so only update the content background.
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.setBackgroundColor(nativeTheme.shouldUseDarkColors ? '#181b1b' : '#ffffff');
-      if (process.platform === 'win32') mainWindow.setTitleBarOverlay?.(windowOverlayColors());
     }
     syncDockIcon();
   });
   logLine(`[app] ChatsHub v${APP_VERSION} 启动`);
   // 恢复开机自启设置（与上次保存一致）
-  if (config.autoLaunch !== app.getLoginItemSettings().openAtLogin) {
+  if (config.autoLaunch !== loginItemEnabled()) {
     applyLoginItem(!!config.autoLaunch);
   }
   protocol.handle(MEDIA_SCHEME, (request) => videoTokens.serve(request));

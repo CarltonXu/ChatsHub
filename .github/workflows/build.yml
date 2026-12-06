@@ -172,6 +172,9 @@ jobs:
             if ($env:GITHUB_REF_NAME -ne "v$version") { throw "Tag mismatch: $env:GITHUB_REF_NAME != v$version" }
           }
           node scripts/build.js --win --arch x64
+          $env:CHATSHUB_PACKAGED_WCDB = (Resolve-Path "dist/win-unpacked/resources/wechat-runtime").Path
+          $env:CHATSHUB_SQLITE_BIN = Join-Path $env:CHATSHUB_PACKAGED_WCDB "sqlite3.exe"
+          node --test --test-name-pattern "packaged Windows" test/windows-platform-test.js
           New-Item -ItemType Directory -Force -Path review-packages-win | Out-Null
           $exe = "dist/ChatsHub-$version-x64.exe"
           if (!(Test-Path $exe)) { throw "Missing installer: $exe" }

@@ -19,8 +19,7 @@
       const node = document.getElementById(id);
       if (node) node.textContent = text;
     }
-    const wxSub = document.querySelector('#wxConfig .source-panel-head .hint');
-    if (wxSub) wxSub.textContent = '只读这台电脑上的微信数据库';
+    document.querySelectorAll('option[data-macos-only]').forEach(option => option.remove());
   }
   const picker = document.getElementById('appearancePicker');
   const note = document.getElementById('appearanceNote');

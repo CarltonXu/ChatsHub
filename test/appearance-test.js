@@ -40,6 +40,30 @@ test('appearance IPC defaults to System, persists the choice, and rolls back on 
   assert.match(js, /loadConfig\(\);[\s\S]*?nativeTheme\.themeSource = appearanceMode\(\);[\s\S]*?createWindow\(\);/);
 });
 
+test('Windows theme changes update the background without calling the disabled title bar overlay', () => {
+  const js = read('main.js');
+  const colors = [];
+  let listener, dockUpdates = 0, destroyed = false;
+  const nativeTheme = { shouldUseDarkColors: true, on(event, callback) {
+    assert.equal(event, 'updated');
+    listener = callback;
+  } };
+  const mainWindow = {
+    isDestroyed: () => destroyed,
+    setBackgroundColor: color => colors.push(color),
+    setTitleBarOverlay() { throw new Error('Titlebar overlay is not enabled'); },
+  };
+  vm.runInNewContext(js.slice(js.indexOf("  nativeTheme.on('updated'"), js.indexOf('  logLine(`[app] ChatsHub v')),
+    { nativeTheme, mainWindow, process: { platform: 'win32' }, syncDockIcon: () => { dockUpdates++; } });
+  listener();
+  nativeTheme.shouldUseDarkColors = false;
+  listener();
+  destroyed = true;
+  listener();
+  assert.deepEqual(colors, ['#181b1b', '#ffffff']);
+  assert.equal(dockUpdates, 3);
+});
+
 test('appearance panel restores selection, handles keyboard-paced changes, and recovers from a failed save', async () => {
   const html = read('renderer/index.html');
   assert.match(html, /data-setting="general"[^\n]*<strong>通用<\/strong>/);

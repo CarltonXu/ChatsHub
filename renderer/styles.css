@@ -637,8 +637,6 @@ button { border-radius: 8px; }.connection-hero { border-color: var(--line); back
 .wx-setup-steps p { margin-block: 0 6px; }
 .wx-setup-steps label { margin-block-start: 8px; }
 #wxAccountRow { max-width: 360px; }
-.wx-sip { margin-block-start: 10px; font-size: 12px; color: var(--ink-soft); }
-.wx-sip[open] summary { margin-block-end: 6px; }
 
 #page-chats.active { display: flex; flex-direction: column; }
 #page-chats .chat-workspace { flex: 1; height: auto; min-height: 0; grid-template-rows: minmax(0, 1fr); }

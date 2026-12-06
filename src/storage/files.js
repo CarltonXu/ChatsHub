@@ -82,7 +82,7 @@ async function *walk(root, callbacks = {}) {
         if (!stat.isFile()) { callbacks.skip?.(); continue; }
         const fingerprint = identity(stat);
         yield { ...type, id:stableId(rel+'\0'+fingerprint), rel, name:item.name, fingerprint, physical:`${stat.dev}:${stat.ino}`,
-          size:Number(stat.size), allocated:Number(stat.blocks)*512, time:Number(stat.mtimeNs/1000000n), links:Number(stat.nlink) };
+          size:Number(stat.size), allocated:stat.blocks>0n?Number(stat.blocks)*512:Number(stat.size), time:Number(stat.mtimeNs/1000000n), links:Number(stat.nlink) };
       } catch (e) { callbacks.skip?.(e.code); }
     }
   }

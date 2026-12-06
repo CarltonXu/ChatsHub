@@ -16,6 +16,27 @@ function parseReaderJSON(text) {
   return JSON.parse(exact);
 }
 
+function readerLaunch(resources, { db = '', account = '', mode = 'worker' } = {}) {
+  resources = path.resolve(resources);
+  const isWin = process.platform === 'win32';
+  const bin = path.join(resources, isWin ? 'wechat-reader.exe' : 'wechat-reader');
+  const lib = path.join(resources, isWin ? 'wcdb_api.dll' : 'libwcdb_api.dylib');
+  const systemRoot = process.env.SystemRoot || 'C:\\Windows';
+  const env = isWin
+    ? { SystemRoot: systemRoot, PATH: `${resources};${path.join(systemRoot, 'System32')}` }
+    : { PATH: '/usr/bin:/bin', LANG: 'en_US.UTF-8' };
+  return { bin, args: [lib, db, mode, '', '0', '0', resources, account],
+    options: { stdio: ['pipe', 'pipe', 'pipe'], cwd: resources, env, windowsHide: true } };
+}
+
+function readerExitError(code, diag = '') {
+  if (/rc=-2003\b/.test(diag)) return 'reader_init_failed';
+  return ({ 64: 'invalid_key', 65: 'reader_unavailable', 66: 'db_open_failed',
+    68: 'reader_library_load', 69: 'reader_library_abi', 70: 'reader_init_failed',
+    [0xc0000135]: 'reader_library_load', [0xc000007b]: 'reader_library_load',
+  })[code >>> 0] || 'db_read_failed';
+}
+
 // Own one worker per source/credential pair. A crashed or timed-out worker is
 // discarded; the next request can reopen the account without reconnecting UI.
 function createWechatReader({ resources, db, key, account = '', spawnWorker = spawn }) {
@@ -27,18 +48,9 @@ function createWechatReader({ resources, db, key, account = '', spawnWorker = sp
     if (kill) state.child.kill('SIGKILL');
   }
   function start() {
-    const isWin = process.platform === 'win32';
-    const bin = path.join(resources, isWin ? 'wechat-reader.exe' : 'wechat-reader');
-    const lib = isWin
-      ? (require('node:fs').existsSync(path.join(resources, 'wcdb_api.dll')) ? path.join(resources, 'wcdb_api.dll') : path.join(resources, 'libwcdb_api.dll'))
-      : path.join(resources, 'libwcdb_api.dylib');
-    const env = isWin
-      ? { SystemRoot: process.env.SystemRoot || 'C:\\Windows', PATH: `${resources};${process.env.SystemRoot || 'C:\\Windows'}\\System32` }
-      : { PATH: '/usr/bin:/bin', LANG: 'en_US.UTF-8' };
-    const child = spawnWorker(bin, [lib, db, 'worker', '', '0', '0', resources, account], {
-      stdio: ['pipe', 'pipe', 'ignore'], cwd: resources, env,
-    });
-    const state = worker = { child, request: null, closed: false };
+    const { bin, args, options } = readerLaunch(resources, { db, account });
+    const child = spawnWorker(bin, args, options);
+    const state = worker = { child, request: null, closed: false, stderr: '' };
     workers.add(state);
     state.finish = (error, value) => {
       const request = state.request;
@@ -48,10 +60,16 @@ function createWechatReader({ resources, db, key, account = '', spawnWorker = sp
       if (error) request.reject(new Error(error));
       else request.resolve(value);
     };
+    child.stderr?.on('data', (chunk) => {
+      if (state.stderr.length >= 512) return;
+      state.stderr += chunk.toString('utf8').slice(0, 512 - state.stderr.length);
+    });
     state.done = new Promise((resolve) => child.once('close', (code) => {
       state.closed = true;
       workers.delete(state);
-      fail(state, ({ 65: 'reader_unavailable', 66: 'db_open_failed' })[code] || 'db_read_failed');
+      const diag = state.stderr.trim();
+      if (code && code !== 0) console.warn(`[wechat-reader] process exited code=${code >>> 0}${diag ? ` (${diag})` : ''}`);
+      fail(state, readerExitError(code, diag));
       resolve();
     }));
     child.once('error', () => fail(state, 'reader_unavailable'));
@@ -126,4 +144,4 @@ function createWechatReader({ resources, db, key, account = '', spawnWorker = sp
   };
 }
 
-module.exports = { createWechatReader, parseReaderJSON };
+module.exports = { createWechatReader, parseReaderJSON, readerLaunch, readerExitError };

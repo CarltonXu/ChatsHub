@@ -21,7 +21,9 @@ if (targetPlatform === 'darwin' && process.platform === 'darwin' && process.env.
     { from: 'vendor/wechat-runtime/README.md', to: 'wechat-runtime/NOTICE.md' });
 } else if (targetPlatform === 'darwin' && process.platform === 'darwin') {
   extraResources.push({ from: 'build/wechat-runtime/update-swap', to: 'wechat-runtime/update-swap' });
-} else if (targetPlatform === 'win32' && process.env.SKIP_WECHAT_RUNTIME !== '1') {
+} else if (targetPlatform === 'win32' && process.env.SKIP_WECHAT_RUNTIME === '1') {
+  extraResources.push({ from: 'vendor/wechat-runtime/win32-x64/sqlite3.exe', to: 'sqlite3.exe' });
+} else if (targetPlatform === 'win32') {
   const winRuntime = path.join(__dirname, 'build', 'wechat-runtime-win');
   if (fs.existsSync(winRuntime)) {
     extraResources.push({ from: 'build/wechat-runtime-win', to: 'wechat-runtime' },
@@ -35,7 +37,7 @@ const macTargets =
   process.env.BUILD_TARGET_OVERRIDE === 'zip'
     ? [{ target: 'zip', arch: macArch }]
     : [{ target: 'dmg', arch: macArch }];
-const winArch = process.env.BUILD_WIN_ARCH ? process.env.BUILD_WIN_ARCH.split(',').filter(Boolean) : ['x64', 'arm64'];
+const winArch = process.env.BUILD_WIN_ARCH ? process.env.BUILD_WIN_ARCH.split(',').filter(Boolean) : ['x64'];
 const winTargets =
   process.env.BUILD_TARGET_OVERRIDE === 'zip'
     ? [{ target: 'zip', arch: winArch }]

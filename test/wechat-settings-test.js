@@ -79,7 +79,12 @@ async function main() {
       assert.equal((await save(plain,result.token)).ok,false); assert.equal((await save(team,result.token,'other')).ok,false);
       assert.equal((await save(team,result.token)).ok,true); assert.equal((await save(team,result.token)).ok,false);
       assert.equal(media.saved(dir),true); assert.equal((await test(team)).encrypted,true);
-      assert.equal((await call('db-key',{action:'test',key:'b1'.repeat(32)})).ok,false);
+      const rejectedKey = 'b1'.repeat(32);
+      const rejected = await call('db-key',{action:'test',key:rejectedKey});
+      assert.equal(rejected.ok,false);
+      assert.equal(rejected.code,'db_open_failed');
+      assert.match(rejected.error,/db_open_failed/);
+      assert.ok(!JSON.stringify(rejected).includes(rejectedKey));
       const verified=await call('db-key',{action:'test',key:dbKey});
       assert.equal(verified.ok,true); assert.doesNotMatch(JSON.stringify(verified),new RegExp(dbKey));
       assert.equal((await call('account-status')).connectionId,connectionId,'test must not switch the live source');

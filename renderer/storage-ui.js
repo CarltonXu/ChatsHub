@@ -3,15 +3,16 @@ let ensureWechatStorage;
 function bindWechatStorage(){
   const bridge=window.bridge;
   if(!bridge.wxStorage)return;
+  const windows = bridge.platform === 'win32';
   const by=(key)=>$('storage'+key), detail=by('Detail'),review=by('ReviewDialog');
   const labels={image:'图片',video:'视频',document:'文档',other:'其他'};
-  const reason={kept:'已保留',hardlink:'共享硬链接，不可清理',unknown_format:'格式未纳入清理范围',changed:'文件已改变或不可读取',preview:'已验证预览，可移入废纸篓',needs_backup:'需先备份',backed:'备份已校验',backup_failed:'备份失败，已拦截',trashed:'已移入废纸篓',skipped:'已跳过',failed:'失败',file_changed:'文件已改变，请重新扫描',different_volume:'暂存区与微信文件不在同一磁盘，已跳过',source_changed:'微信账号已切换，请重新打开「空间」。',busy:'已有扫描、备份或清理在运行，请稍后再试。',backup_location:'备份目录必须在微信目录之外。',backup_verify:'备份已改变或未通过校验',destination_exists:'原位置已有文件，不会覆盖。',recovery_needed:'需要恢复，请回到「空间」查看。',review_expired:'审核已过期，请重新审核清单。',nothing_ready:'没有可移入废纸篓的文件。',choose_chat:'请选择要核验的微信会话。',message_not_found:'这次未在该会话最近 100 条消息中核验到唯一来源。',unsupported_preview:'无法在这里预览此文件，可在 Finder 中查看。',preview_too_large:'图片超过预览上限，请在 Finder 中查看。',image_key_required:'图片尚不能解密，请先检查微信图片密钥。',image_key_invalid:'微信图片密钥无法解码此文件。',unsafe_directory:'存储索引目录的权限不安全，未执行操作。'};
+  const reason={kept:'已保留',hardlink:'共享硬链接，不可清理',unknown_format:'格式未纳入清理范围',changed:'文件已改变或不可读取',preview:'已验证预览，可移入废纸篓',needs_backup:'需先备份',backed:'备份已校验',backup_failed:'备份失败，已拦截',trashed:'已移入废纸篓',skipped:'已跳过',failed:'失败',file_changed:'文件已改变，请重新扫描',different_volume:'暂存区与微信文件不在同一磁盘，已跳过',source_changed:'微信账号已切换，请重新打开「空间」。',busy:'已有扫描、备份或清理在运行，请稍后再试。',backup_location:'备份目录必须在微信目录之外。',backup_verify:'备份已改变或未通过校验',destination_exists:'原位置已有文件，不会覆盖。',recovery_needed:'需要恢复，请回到「空间」查看。',review_expired:'审核已过期，请重新审核清单。',nothing_ready:'没有可移入废纸篓的文件。',choose_chat:'请选择要核验的微信会话。',message_not_found:'这次未在该会话最近 100 条消息中核验到唯一来源。',unsupported_preview:'无法在这里预览此文件，可在文件夹中查看。',preview_too_large:'图片超过预览上限，请在文件夹中查看。',image_key_required:'图片尚不能解密，请先检查微信图片密钥。',image_key_invalid:'微信图片密钥无法解码此文件。',unsafe_directory:'存储索引目录的权限不安全，未执行操作。'};
   Object.assign(reason,{
     needs_backup:'请先备份，或在清理篮标记为不备份。',
     history_unavailable:'此连接暂不支持读取微信历史附件。',
     file_missing:'本机已找不到这项文件。请重新扫描。',
     file_access:'无法访问原文件。请检查 ChatsHub 的磁盘访问权限。',
-    file_unreadable:'原文件无法读取。请先在 Finder 或微信里检查该附件。',
+    file_unreadable:'原文件无法读取。请先在文件夹或微信里检查该附件。',
     path_changed:'文件路径或类型已变化。请重新扫描。',
     stage_access:'无法移动到暂存区。请检查 ChatsHub 的磁盘访问权限。',
     stage_readonly:'文件位于只读位置，未移动。',
@@ -44,7 +45,7 @@ function bindWechatStorage(){
     image_key_required:'这是微信加密图片。请先为当前账号配置并验证图片密钥，再重试。',image_key_invalid:'无法用当前账号的图片密钥解码，请重新验证密钥。',
     message_not_found:'在该会话的最近消息和可检查的缓存月份内，未核验到唯一的关联消息。',
     video_incomplete:'本机文件不是完整的视频容器。可能只保留了封面，或视频没有下载完整。',
-    system_open_failed:'系统默认应用未能打开文件，可在 Finder 中定位后选择其他应用。',
+    system_open_failed:'系统默认应用未能打开文件，可在文件夹中定位后选择其他应用。',
     selection_changed:'筛选快照已失效，请重新选择。',
     advice_model_unavailable:'请在「模型设置 → 文件分析模型」选一个已测试的模型；本机 Ollama 模型需要已下载。',
     advice_failed:'模型分析未完成。请检查模型连接后重试。',
@@ -104,7 +105,7 @@ function bindWechatStorage(){
   const running=()=>!!scanSteps[progress?.phase];
   const sourceName=(r)=>r.sourceKind==='multiple'?`${count(r.referenceCount)} 个会话引用`:r.nameOfChat ||
     (r.history?.multiple?'多条发送记录':r.history?.chat?`${r.history.chat} · 候选`:r.sourceKind==='unmatched'?'会话未匹配':r.sourceKind==='shared'?'微信共享缓存':'未关联会话');
-  const selectable=(r)=>!r.kept&&!r.inventory&&r.links===1;
+  const selectable=(r)=>!windows&&!r.kept&&!r.inventory&&r.links===1;
   const blockedLabel=(r)=>r.kept?'已手动保留':r.links>1?'共享硬链接':'仅盘点';
   const picked=(r)=>bulk?!!r.bulkSelected:selected.has(r.id);
   const pickedCount=()=>bulk?.total??selected.size;
@@ -375,7 +376,7 @@ function bindWechatStorage(){
     by('Meter').replaceChildren(meter,legend);
     syncFacets();
     const pending=by('Pending');pending.replaceChildren();pending.hidden=!summary?.pending?.length;
-    if(!pending.hidden){pending.append(el('strong','发现未完成的清理 · 不会自动继续'));for(const r of summary.pending) pending.append(button(`恢复 ${r.name}`,async()=>{const reply=await call('restore',{id:r.id});status(reply.ok?(reply.restored?'文件已恢复。':'已取消恢复。'):message(reply));await refresh();}));}
+    if(!pending.hidden){pending.append(el('strong',windows?'发现未完成的清理 · 此版本不会移动或恢复文件':'发现未完成的清理 · 不会自动继续'));if(!windows)for(const r of summary.pending) pending.append(button(`恢复 ${r.name}`,async()=>{const reply=await call('restore',{id:r.id});status(reply.ok?(reply.restored?'文件已恢复。':'已取消恢复。'):message(reply));await refresh();}));}
     drawBars();drawOverview();
   }
   function facetOptions(key){
@@ -445,9 +446,9 @@ function bindWechatStorage(){
       row.append(hit);
       const kept=!selectable(r), checked=picked(r);
       const b=button(pickingReference?'用作参考图':kept?blockedLabel(r):checked?'移出清理篮':'加入清理篮',()=>{if(pickingReference){void setReference(r.id);return;}void changeSelection([r],!picked(r));},`add-btn${kept&&!pickingReference?' locked':checked?' added':''}`);
-      b.disabled=!pickingReference&&kept&&!checked;action.append(b);
+      b.disabled=!pickingReference&&kept&&!checked;if(!windows||pickingReference)action.append(b);
       if(!pickingReference){const keep=button(r.kept?'解除保留':'保留',()=>void toggleFileKeep(r),'quiet storage-row-keep');keep.setAttribute('aria-label',`${r.kept?'解除保留':'保留'}：${r.name}`);action.append(keep);}
-      row.append(info,badge(kept?blockedLabel(r):r.preview?'可复核':'需确认',kept?'keep':r.preview?'candidate':'check'),el('span',size(r.size),'fsize'),action);body.append(row);
+      row.append(info,badge(windows?(r.kept?'已保留':'仅浏览'):kept?blockedLabel(r):r.preview?'可复核':'需确认',windows||kept?'keep':r.preview?'candidate':'check'),el('span',size(r.size),'fsize'),action);body.append(row);
     }
     observeListPreviews(previews);
     if(!rows.length)body.append(el('div','当前筛选下没有文件。去掉上面某个筛选项，或换个条件试试。','basket-empty'));
@@ -459,7 +460,7 @@ function bindWechatStorage(){
     all.title='跨页选中当前筛选范围内符合条件的候选，替换已有选择。';
     page.disabled=!available.length||pickingReference;all.disabled=!total||pickingReference;
     const protect=button('保留筛选结果',()=>void keepFiltered(),'btn btn-ghost');protect.disabled=!total||pickingReference;
-    actions.append(page,all,protect);by('DetailSummary').replaceChildren(totals,actions);
+    if(!windows)actions.append(page,all);actions.append(protect);by('DetailSummary').replaceChildren(totals,actions);
     text(by('PageInfo'),total?`${offset+1}–${offset+rows.length} / ${count(total)}`:'0 项');
     syncListActions();
     const scope=loadedScope, historyFilter=scope&&!scope.verifiedChat&&
@@ -898,7 +899,7 @@ function bindWechatStorage(){
     by('RunSimilar').disabled=!reference||similarBusy;by('SimilarPrev').disabled=!reference||!similarOffset||similarBusy;by('SimilarNext').disabled=!reference||similarOffset+100>=similarTotal||similarBusy;
     by('SimilarResults').disabled=similarBusy||!similarRows.some(r=>r.status===(mode==='exclude'?'different':'similar'));
     by('FaceBulk').hidden=mode==='only';by('FaceBulk').disabled=similarBusy||!similarCandidates().some(r=>!picked(r));
-    text(by('SimilarActionHint'),mode==='only'?'仅筛选相似结果，不改变清理篮和保留状态。':'无法判断的图片仅供查看，不加入清理篮。');
+    text(by('SimilarActionHint'),windows?'Windows 此处仅比较和查看图片。':mode==='only'?'仅筛选相似结果，不改变清理篮和保留状态。':'无法判断的图片仅供查看，不加入清理篮。');
     text(by('SimilarPage'),`第 ${1+similarOffset/100} 批`);
     const tally=(status)=>similarRows.filter(r=>r.status===status).length;
     text(by('SimilarNote'),similarBusy?'正在本机比对…':reference?`基准：${reference} · ${similarEngine==='hash'?'近似副本模式 · ':''}相似 ${tally('similar')} · 未匹配 ${tally('different')} · 无法判断 ${tally('unknown')}`:'先选择一张基准图。');
@@ -938,7 +939,7 @@ function bindWechatStorage(){
     const r=item;if(!r)return;
     text(by('DetailName'),r.name);text(by('DetailMeta'),`${size(r.size)} · ${r.time?`修改于 ${date(r.time,true)}`:'修改日期未知'}`);
     by('DetailTags').replaceChildren(...fileTags(r));
-    text(by('DetailNote'),[r.folder,r.nameOfChat?`${r.message?'已核验消息':r.sourceKind==='database'?'微信数据库引用':'旧版会话关联，重新扫描后核验'}：${r.nameOfChat}`:sourceName(r),r.kept?'已手动保留':r.links>1?'共享硬链接：多个本机文件名指向同一份磁盘数据，移除这一条通常不释放空间。ChatsHub 不移动这类文件。':r.inventory?'此格式仅盘点':r.preview?'预览文件，执行前会再校验':'原始附件，可在清理篮选择是否备份',r.sensitive?'疑似敏感资料，是否保留由你决定':''].filter(Boolean).join(' · '));
+    text(by('DetailNote'),[r.folder,r.nameOfChat?`${r.message?'已核验消息':r.sourceKind==='database'?'微信数据库引用':'旧版会话关联，重新扫描后核验'}：${r.nameOfChat}`:sourceName(r),r.kept?'已手动保留':r.links>1?'共享硬链接：多个本机文件名指向同一份磁盘数据，移除这一条通常不释放空间。ChatsHub 不移动这类文件。':windows||r.inventory?'此文件仅供盘点':r.preview?'预览文件，执行前会再校验':'原始附件，可在清理篮选择是否备份',r.sensitive?'疑似敏感资料，是否保留由你决定':''].filter(Boolean).join(' · '));
     by('Inspect').hidden=by('UseReference').hidden=r.kind!=='image';
     by('ToggleKeep').textContent=r.kept?'解除保留':'标记保留';by('ToggleItem').textContent=picked(r)?'从清单移除':'加入清单';by('ToggleItem').disabled=!selectable(r)&&!picked(r);
     by('PreviewButton').hidden=true;
@@ -1016,7 +1017,7 @@ function bindWechatStorage(){
     const seq=detailSeq, row=item, stage=by('Preview'), {box,img}=toneThumb(row,'storage-hero-thumb');
     const showMessage=(value)=>{text(by('PreviewStatus'),value);by('PreviewStatus').hidden=!value;};
     stage.replaceChildren(box);stage.hidden=false;
-    showMessage(thumbCapable(row)?'正在读取本机预览…':'此格式仅显示文件信息，可在 Finder 中查看。');
+    showMessage(thumbCapable(row)?'正在读取本机预览…':'此格式仅显示文件信息，可在文件夹中查看。');
     const cached=imagesById.get(row.id);if(cached?.url)applyThumb(img,cached);
     if(row.kind==='document'&&row.openable){
       const [cover]=await getThumbnails([row.id],'detail');if(seq!==detailSeq)return;
@@ -1041,7 +1042,7 @@ function bindWechatStorage(){
       const full=el('img');full.alt=row.name;full.hidden=true;
       full.onload=()=>{if(seq!==detailSeq)return;box.hidden=true;full.hidden=false;
         showMessage(r.fallback?`正在显示${r.fallback==='preview'?'缩略图':'普通画质缓存'}，不是原图。`:'');};
-      full.onerror=()=>{if(seq!==detailSeq)return;by('PreviewButton').hidden=false;showMessage('图片无法显示。可重试预览或在 Finder 中定位。');};
+      full.onerror=()=>{if(seq!==detailSeq)return;by('PreviewButton').hidden=false;showMessage('图片无法显示。可重试预览或在文件夹中定位。');};
       if(r.fallback)by('ImageSettings').hidden=!['image_key_required','image_key_invalid'].includes(r.originalCode);
       stage.append(full);full.src=r.url;
     }

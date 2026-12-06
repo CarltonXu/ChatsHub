@@ -1,9 +1,9 @@
 /**
  * build.js — 统一构建入口。
  *
- *   node scripts/build.js          # 默认构建当前平台（macOS arm64 / Windows x64+arm64）
+ *   node scripts/build.js          # 默认构建当前平台（macOS arm64 / Windows x64）
  *   node scripts/build.js --mac    # 构建 macOS arm64 (.dmg + .zip)
- *   node scripts/build.js --win    # 构建 Windows x64/arm64 (NSIS + .zip)
+ *   node scripts/build.js --win    # 构建 Windows x64 (NSIS)
  *   node scripts/build.js --win --arch x64
  */
 'use strict';
@@ -52,15 +52,9 @@ try {
       console.log('[build] SKIP_WECHAT_RUNTIME=1：构建不包含微信原生读取运行时。');
     }
   } else if (targetPlatform === 'win32') {
+    if ((env.BUILD_WIN_ARCH || 'x64') !== 'x64') throw new Error('Windows 运行时当前只提供 x64 构建。');
     if (env.SKIP_WECHAT_RUNTIME !== '1') {
-      const winPrep = path.join(ROOT, 'scripts', 'prepare-wechat-runtime.js');
-      if (fs.existsSync(winPrep)) {
-        try {
-          execFileSync(process.execPath, [winPrep, '--win'], { cwd: ROOT, stdio: 'inherit', env });
-        } catch (err) {
-          console.warn(`[build] Windows 微信原生运行时准备跳过：${err.message}`);
-        }
-      }
+      execFileSync(process.execPath, [path.join(ROOT, 'scripts/prepare-wechat-runtime.js'), '--win'], { cwd: ROOT, stdio: 'inherit', env });
     } else {
       console.log('[build] SKIP_WECHAT_RUNTIME=1：构建不包含微信原生读取运行时。');
     }
@@ -69,7 +63,7 @@ try {
   const builderArgs = ['--config', 'electron-builder.config.js', '--publish', 'never'];
   if (targetPlatform === 'win32') {
     builderArgs.push('--win');
-    const arches = (env.BUILD_WIN_ARCH || 'x64,arm64').split(',').filter(Boolean);
+    const arches = (env.BUILD_WIN_ARCH || 'x64').split(',').filter(Boolean);
     for (const a of arches) builderArgs.push(`--${a}`);
   } else {
     builderArgs.push('--mac');

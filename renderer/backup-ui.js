@@ -393,7 +393,7 @@ function bindBackupUI(){
           node('strong',`当前频率：每 ${periods[draft.minutes]}${draft.minutes===60?'（推荐）':''}`),
           hint(periodHints[draft.minutes]||'按选定间隔在后台自动同步新增内容。'),
         );
-        policyBlock.append(periodStrip,detailCard,hint('只要 ChatsHub 正在运行或驻留于菜单栏，就会按周期自动增量归档。电脑休眠、源端离线或外接磁盘未挂载时会自动等待，恢复后最多补跑一次。'));
+        policyBlock.append(periodStrip,detailCard,hint('只要 ChatsHub 正在运行或驻留于系统托盘，就会按周期自动增量归档。电脑休眠、源端离线或外接磁盘未挂载时会自动等待，恢复后最多补跑一次。'));
         body.append(policyBlock);break;
       }
       case 4:{
@@ -517,7 +517,7 @@ function bindBackupUI(){
       more.dataset.planId=p.id;more.open=expanded.has(p.id);more.append(summary);
       const extra=node('div',null,'actions');
       extra.append(
-        action('在 Finder 中打开',()=>bridge.backupOpen({id:p.id,folder:true})),
+        action('在文件夹中打开',()=>bridge.backupOpen({id:p.id,folder:true})),
         action('从快照恢复',()=>bridge.backupRecover({id:p.id,mode:'restore'})),
         action('重建缺失目录',()=>bridge.backupRecover({id:p.id,mode:'rebuild'})),
         action('移除计划',async()=>{

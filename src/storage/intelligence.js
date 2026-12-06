@@ -45,7 +45,10 @@ function parseAdvice(raw,known){
 function createStorageIntelligence({store,vision,dialog,window,configGet,configSave,fetcher=fetch}){
   const buttonOptions={buttons:['取消','继续'],defaultId:0,cancelId:0,noLink:true};
   const isMac = process.platform === 'darwin';
-  const config=()=>({rules:'',advice:'',images:isMac?'vision':'hash',ocr:isMac?'vision':'off',...configGet(),...(isMac?{}:{ocr:'off'})});
+  const config=()=>{
+    const saved={rules:'',advice:'',images:isMac?'vision':'hash',ocr:isMac?'vision':'off',...configGet()};
+    return isMac ? saved : {...saved, images:saved.images==='off'?'off':'hash', ocr:'off'};
+  };
   function adviceTarget(){
     const models=store(),id=config().advice;
     if(!id)throw new Error('advice_model_unavailable');

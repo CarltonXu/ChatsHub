@@ -22,11 +22,28 @@ async function readSipStatus({ platform = process.platform, run = execute } = {}
 async function inspectWechatHost({ platform = process.platform, arch = process.arch, run = execute } = {}) {
   if (platform === 'win32') {
     let clientRunning = null;
-    try {
-      const { stdout } = await run('tasklist', ['/NH', '/FO', 'CSV'], { timeout: 2500, maxBuffer: 65536 });
-      clientRunning = /"(?:WeChat|Weixin)\.exe"/i.test(stdout) || null;
-    } catch {}
-    return { platform, arch, version: require('node:os').release(), clientVersion: null, clientRunning };
+    let clientVersion = null;
+    const psScript = [
+      "$p = Get-Process Weixin,WeChat -ErrorAction SilentlyContinue | Where-Object Path | Select-Object -First 1",
+      "$exe = if ($p) { $p.Path } else {",
+      "  @($env:ProgramFiles, ${env:ProgramFiles(x86)}, \"$env:LOCALAPPDATA\\\\Programs\") | Where-Object { $_ } |",
+      "  ForEach-Object { @((Join-Path $_ 'Tencent\\\\Weixin\\\\Weixin.exe'), (Join-Path $_ 'Tencent\\\\WeChat\\\\WeChat.exe')) } |",
+      "  Where-Object { Test-Path $_ } | Select-Object -First 1",
+      "}",
+      "if ($exe) { (Get-Item -LiteralPath $exe).VersionInfo.ProductVersion }",
+    ].join('; ');
+    const [taskRes, verRes] = await Promise.allSettled([
+      run('tasklist', ['/NH', '/FO', 'CSV'], { timeout: 2500, maxBuffer: 65536, windowsHide: true }),
+      run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', psScript], { timeout: 2500, maxBuffer: 8192, windowsHide: true }),
+    ]);
+    if (taskRes.status === 'fulfilled' && typeof taskRes.value?.stdout === 'string') {
+      clientRunning = /"(?:WeChat|Weixin)\.exe"/i.test(taskRes.value.stdout);
+    }
+    if (verRes.status === 'fulfilled' && typeof verRes.value?.stdout === 'string') {
+      const ver = verRes.value.stdout.trim();
+      if (/^\d+(?:\.\d+){1,4}$/.test(ver)) clientVersion = ver;
+    }
+    return { platform, arch, version: require('node:os').release(), clientVersion, clientRunning };
   }
   if (platform !== 'darwin') return { platform, arch, version: null, clientVersion: null, clientRunning: null };
   const text = async (file, args) => {

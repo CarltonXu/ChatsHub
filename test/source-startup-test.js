@@ -19,8 +19,8 @@ test('startup distinguishes a new installation, a saved source, and a disconnect
   assert.deepEqual(decideSourceStartup({whatsapp:waReady,wechat:wxFailed,preferences:{preferred:'wechat'}}),{page:'chats',provider:'whatsapp',fallbackFrom:'wechat'});
   assert.equal(sourceStartupState('wechat',{saved:true,restoreState:'idle',restoreQueued:true}),'pending');
   assert.equal(sourceStartupState('wechat',{saved:true,restoreState:'idle',restoreQueued:false}),'unavailable');
-  assert.deepEqual(readSourceView({getItem:()=>'{"configured":true,"preferred":"wechat"}'}),{configured:true,preferred:'wechat'});
-  assert.deepEqual(readSourceView({getItem(){throw Error();}}),{configured:false,preferred:null});
+  assert.deepEqual(readSourceView({getItem:()=>'{"configured":true,"preferred":"wechat"}'}),{configured:true,onboardingDismissed:false,preferred:'wechat'});
+  assert.deepEqual(readSourceView({getItem(){throw Error();}}),{configured:false,onboardingDismissed:false,preferred:null});
 });
 
 function controller(preferences={}){
@@ -29,8 +29,8 @@ function controller(preferences={}){
   const actions=[], ui=new Map(), panel={hidden:false};
   const $=(id)=>{if(!ui.has(id))ui.set(id,{hidden:id==='wxWorkspace'});return ui.get(id);};
   const ctx=vm.createContext({$,sourceStartupState,sourcePermissionDenied,decideSourceStartup,sourceProviders:['whatsapp','wechat'], sourcePreferences:{...preferences},
-    startupMode:'pending',fallbackFrom:null,currentPage:'chats',latestStatus:null,wxNavigationStatus:null,document:{querySelector:()=>panel}});
-  ctx.openSourceSettings=()=>{ctx.currentPage='settings';actions.push('setup');};
+    startupMode:'pending',fallbackFrom:null,currentPage:'chats',window:{bridge:{platform:'darwin'}},latestStatus:null,wxNavigationStatus:null,document:{querySelector:()=>panel}});
+  ctx.firstSourceWizard={open:()=>actions.push('wizard'),update:({whatsapp})=>actions.push(`wizard:${whatsapp.state}`)};
   ctx.switchPage=(p)=>{ctx.currentPage=p;actions.push(p);};
   ctx.saveSourcePreferences=(p)=>Object.assign(ctx.sourcePreferences,p);
   ctx.selectConversationSource=(p,o)=>{$('wxWorkspace').hidden=p!=='wechat';actions.push(p);if(o?.remember)ctx.sourcePreferences.preferred=p;};
@@ -38,11 +38,11 @@ function controller(preferences={}){
   return {ctx,$,actions,apply(wa,wx){ctx.latestStatus=wa;ctx.wxNavigationStatus=wx;vm.runInContext('updateSourceStartup()',ctx);}};
 }
 
-test('first setup opens chats once connected; fallback does not overwrite preference or jump back',()=>{
+test('first setup stays in the wizard until explicitly completed; fallback preserves preference',()=>{
   const fresh=controller();
-  fresh.apply(waNew,wxNew);assert.deepEqual(fresh.actions,['setup']);
-  fresh.apply(waNew,wxReady);assert.deepEqual(fresh.actions,['setup','wechat','chats']);
-  assert.equal(fresh.ctx.sourcePreferences.preferred,'wechat');assert.equal(fresh.$('chatConnectionBanner').hidden,true);
+  fresh.apply(waNew,wxNew);assert.deepEqual(fresh.actions,['wizard:init','wizard']);
+  fresh.apply(waNew,wxReady);assert.deepEqual(fresh.actions,['wizard:init','wizard']);
+  assert.equal(fresh.ctx.sourcePreferences.preferred,undefined);
   const saved=controller({configured:true,preferred:'whatsapp'});
   saved.apply(waRestoring,wxReady);assert.deepEqual(saved.actions,['whatsapp']);
   assert.match(saved.$('chatConnectionMessage').textContent,/正在恢复/);
@@ -50,6 +50,22 @@ test('first setup opens chats once connected; fallback does not overwrite prefer
   assert.deepEqual(saved.actions,['whatsapp','wechat']);assert.equal(saved.ctx.sourcePreferences.preferred,'whatsapp');
   assert.match(saved.$('chatConnectionMessage').textContent,/已切换到 微信/);
   saved.apply(waReady,wxReady);assert.deepEqual(saved.actions,['whatsapp','wechat']);assert.equal(saved.$('chatConnectionBanner').hidden,true);
+});
+
+test('an unverified WhatsApp profile can restore, but does not suppress first setup after a failed restore',()=>{
+  const profile={...waRestoring,source:'web'};
+  const loginRequired={...waNew,savedSource:true,source:'web'};
+  const fresh=controller();
+  fresh.apply(profile,wxNew);
+  assert.deepEqual(fresh.actions,[]);
+  fresh.apply(loginRequired,wxNew);
+  assert.deepEqual(fresh.actions,['wizard:init','wizard']);
+  const restored=controller();
+  restored.apply(profile,wxNew);
+  restored.apply(waReady,wxNew);
+  assert.deepEqual(restored.actions,['whatsapp']);
+  assert.equal(decideSourceStartup({whatsapp:loginRequired,wechat:wxFailed}).page,'chats');
+  assert.equal(decideSourceStartup({whatsapp:{state:'disconnected',source:'desktop',savedSource:true},wechat:wxNew}).page,'chats');
 });
 
 test('manual navigation prevents source updates from taking over the page',()=>{
@@ -62,7 +78,7 @@ test('manual navigation prevents source updates from taking over the page',()=>{
 
 
 test('a preferred source denied disk access stays visible with a centered recovery state',()=>{
-  const app=controller({configured:true,preferred:'wechat'});
+  const app=controller({configured:true,onboardingDismissed:false,preferred:'wechat'});
   const denied={...wxFailed,permissionDenied:true};
   app.apply(waReady,denied);
   assert.deepEqual(app.actions,['wechat']);
@@ -74,4 +90,18 @@ test('a preferred source denied disk access stays visible with a centered recove
   assert.equal(app.$('chatPermissionPanel').hidden,true);
   assert.equal(sourcePermissionDenied('whatsapp',{permissionDenied:true,source:'web'}),false);
   assert.equal(sourcePermissionDenied('whatsapp',{permissionDenied:true,source:'desktop'}),true);
+});
+
+test('skip suppresses relaunch without marking a source as configured',()=>{
+  const preferences=readSourceView({getItem:()=>'{"onboardingDismissed":true}'});
+  assert.equal(preferences.configured,false);
+  assert.equal(decideSourceStartup({whatsapp:waNew,wechat:wxNew,preferences}).page,'chats');
+});
+
+test('stale configured preference without any saved or active source still opens the onboarding wizard',()=>{
+  const stale=controller({configured:true,preferred:'whatsapp'});
+  stale.apply(waNew,wxNew);
+  assert.deepEqual(stale.actions,['wizard:init','wizard']);
+  assert.equal(stale.ctx.sourcePreferences.configured,false);
+  assert.equal(stale.ctx.sourcePreferences.preferred,null);
 });

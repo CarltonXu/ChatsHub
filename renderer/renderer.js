@@ -36,6 +36,7 @@ let waHistoryOffset = 0, waHistoryFailed = false, waHistoryLimited = false;
 let latestStatus = null;
 let wxNavigationStatus = null;
 let startupMode = 'pending', fallbackFrom = null;
+let firstSourceWizard;
 const sourcePreferences = readSourceView(window.localStorage);
 
 const STATE_TEXT = {
@@ -345,10 +346,14 @@ function renderChatConnection() {
   if(chatPermissionFeedback.provider!==provider){chatPermissionFeedback.provider=provider;chatPermissionFeedback.message='';}
   if(denied){
     $('chatPermissionTitle').textContent=`无法读取${wx?'微信':' WhatsApp'}本机数据`;
-    $('chatPermissionDescription').textContent='请在 macOS 的「完全磁盘访问权限」中允许 ChatsHub，然后返回这里重新检查。如果系统要求重开应用，请退出后重新打开。';
+    const mac = window.bridge.platform === 'darwin';
+    $('btnChatOpenPermission').hidden = !mac;
+    $('chatPermissionDescription').textContent = mac
+      ? '请在 macOS 的「完全磁盘访问权限」中允许 ChatsHub，然后返回这里重新检查。如果系统要求重开应用，请退出后重新打开。'
+      : '请检查当前用户是否有权读取该目录，或到「设置 → 数据源」选择一个可读取的目录。';
     $('chatPermissionStatus').textContent=chatPermissionFeedback.message;
     $('btnChatCheckPermission').disabled=chatPermissionFeedback.pending;
-    $('btnChatCheckPermission').textContent=chatPermissionFeedback.pending?'正在重新检查…':'我已授权，重新检查';
+    $('btnChatCheckPermission').textContent=chatPermissionFeedback.pending?'正在重新检查…':mac ? '我已授权，重新检查' : '重新检查';
     $('btnChatPermissionSwitch').textContent=wx?'切换到 WhatsApp':'切换到微信';
   }
   $('chatConnectionBanner').hidden=denied||state==='ready'&&!switched;
@@ -368,19 +373,33 @@ function onWechatNavigationStatus(status) {
   updateSourceStartup();
 }
 
+function onWechatForgotten() {
+  if (!latestStatus?.savedSource && latestStatus?.state !== 'ready') {
+    saveSourcePreferences({ configured: false, preferred: null });
+  }
+}
+
 function updateSourceStartup(wait = true) {
   const states={whatsapp:sourceStartupState('whatsapp',latestStatus),wechat:sourceStartupState('wechat',wxNavigationStatus)};
   const ready=sourceProviders.find(provider=>states[provider]==='ready');
   if (startupMode==='pending') {
+    if (latestStatus && wxNavigationStatus && sourcePreferences.configured
+      && !wxNavigationStatus.saved && !latestStatus.savedSource
+      && states.whatsapp === 'unavailable' && states.wechat === 'unavailable') {
+      saveSourcePreferences({ configured: false, preferred: null });
+    }
     const decision=decideSourceStartup({whatsapp:latestStatus,wechat:wxNavigationStatus,preferences:sourcePreferences,wait});
     if (decision?.page==='setup') {
-      startupMode='onboarding';
-      openSourceSettings(undefined,{onboarding:true});
+      startupMode='wizard';
+      firstSourceWizard.update({ whatsapp: latestStatus });
+      firstSourceWizard.open();
     } else if (decision) {
       startupMode=!latestStatus || !wxNavigationStatus ? 'pending' : states[decision.provider]!=='ready' && sourceProviders.some(p=>states[p]==='pending') ? 'fallback' : 'done';
       fallbackFrom=decision.fallbackFrom;
       selectConversationSource(decision.provider);
     }
+  } else if (startupMode==='wizard') {
+    return;
   } else if (startupMode==='onboarding' && ready && currentPage==='settings' && !document.querySelector('[data-settings-panel=\"sources\"]').hidden) {
     startupMode='done';
     selectConversationSource(ready,{remember:true});
@@ -597,6 +616,7 @@ function applyStatus(st) {
   const prevState = currentState;
   currentState = st.state || 'init';
   latestStatus = st;
+  firstSourceWizard?.update({ whatsapp: st });
   const baseChanged = window.chatshubApiBaseUrl !== st.apiBaseUrl;
   const listenerChanged = !!previousStatus && (st.listenHost !== previousStatus.listenHost || st.listenPort !== previousStatus.listenPort);
   window.chatshubApiBaseUrl = st.apiBaseUrl;
@@ -1526,6 +1546,28 @@ async function loadWaBrowserOptions() {
 }
 
 function bindEvents() {
+  const mac = window.bridge.platform === 'darwin';
+  for (const id of ['btnChatOpenPermission', 'btnOpenFullDiskAccess', 'desktopPermissionHint']) $(id).hidden = !mac;
+  if (!mac) $('btnProbeDesktop').textContent = '重新检测';
+  let fromSettings = false;
+  firstSourceWizard = createSourceWizard({ document, bridge: window.bridge,
+    onFinish(provider) {
+      saveSourcePreferences({ configured: true });
+      selectConversationSource(provider, { first: true, remember: true });
+      switchPage('chats');
+    },
+    onSkip() {
+      if (fromSettings) { $('sourceWizardReplay').focus(); return; }
+      saveSourcePreferences({ onboardingDismissed: true });
+      switchPage('chats');
+      updateSourceStartup(false);
+    },
+  });
+  $('sourceWizardReplay').onclick = () => {
+    fromSettings = true;
+    startupMode = 'done';
+    firstSourceWizard.open();
+  };
   const openSetup = (provider) => {
     selectSetupSource(provider);
     $(provider === 'wechat' ? 'wxSetupTitle' : 'waSetupTitle').focus();
@@ -1951,6 +1993,7 @@ function bindEvents() {
         currentChatName = '';
         allChats = [];
         resetThread();
+        if (!wxNavigationStatus?.saved && !wxNavigationStatus?.connected) saveSourcePreferences({ configured: false, preferred: null });
         openSourceSettings('whatsapp');
       } else {
         notifyApp(r?.error || '未能清除登录会话，请重试。', 'error');

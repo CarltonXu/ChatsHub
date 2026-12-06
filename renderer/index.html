@@ -189,7 +189,8 @@
 
     <section class="page workspace-page storage-page" id="page-storage" aria-labelledby="storageTitle">
       <div class="app-shell">
-        <div class="app-titlebar workspace-header" data-window-drag><div class="t" id="storageTitle"><h2>空间</h2><p class="page-lede">查看微信缓存占用，选择要保留或清理的文件</p></div><div class="scan-state"><span class="pulse"></span><span id="storageAccount"></span></div><button type="button" class="btn btn-ghost" id="storageConnect" hidden>连接微信</button></div>
+        <div class="app-titlebar workspace-header" data-window-drag><div class="t" id="storageTitle"><h2>空间</h2><p class="page-lede">查看微信缓存占用与文件详情</p></div><div class="scan-state"><span class="pulse"></span><span id="storageAccount"></span></div><button type="button" class="btn btn-ghost" id="storageConnect" hidden>连接微信</button></div>
+        <p class="hint storage-windows-note">Windows 支持扫描、预览和保留标记，暂不支持移动或恢复源文件。</p>
         <p id="storageStatus" class="storage-status" role="status" aria-live="polite"></p>
         <div id="storagePending" class="storage-pending" hidden></div>
         <div class="app-body">            <nav class="app-side" aria-label="空间导航">
@@ -284,9 +285,9 @@
                 <div class="request-region"><aside class="lens-detail" id="storageLensDetail" aria-live="polite"></aside></div>
               </div></section>
             <section id="storageAdvice" class="view" hidden><div class="view-head"><div><h3>AI 建议</h3><p>主动运行模型分析，或查看基于本机证据的规则建议。分析不会选中、解锁或移动文件。</p></div><button id="storageAiSettings" class="btn btn-ghost" type="button">模型设置</button></div><section class="storage-advice-run" aria-labelledby="storageAdviceTitle"><div class="storage-advice-head"><div><h4 id="storageAdviceTitle">模型分析</h4><p>每批最多 12 项。本机 Ollama 可参考部分图片 OCR 和文本摘录；外部模型只分析元数据，发送前会确认。</p></div></div><div class="storage-actions"><select id="storageAdviceKind" aria-label="分析文件类型"><option value="">全部类型</option><option value="image">图片</option><option value="document">文档</option><option value="video">视频</option></select><select id="storageAdviceOrder" aria-label="分析顺序"><option value="size">占用较大的文件</option><option value="newest">较新的文件</option></select><button type="button" id="storageRunAdvice" class="btn btn-primary">运行 AI 分析</button><button type="button" id="storageAdviceNext" class="btn btn-ghost" hidden>分析下一批</button></div><p class="hint" id="storageAdviceStatus" role="status">未运行模型。先在「模型设置」选择文件分析模型。</p><div class="request-region"><div id="storageAdviceResults" class="storage-advice-results"></div></div></section><h4 class="storage-rules-title">规则建议 <small>不调用模型</small></h4><div id="storageAdviceCards"></div>
-              <details class="storage-advanced"><summary>自然语言筛选与本机识别</summary><div class="storage-actions"><input type="text" maxlength="400" id="storageRulePrompt" aria-label="筛选描述" placeholder="找超过 100 MB 的旧视频"><button id="storageRunRule" type="button">生成筛选条件</button><button id="storageRunInspect" type="button">识别一批敏感图片</button></div><p id="storageRuleNote" class="hint" role="status">只发送你输入的描述，不发送微信数据。</p><p id="storageInspectNote" class="hint" role="status"></p></details></section>
+              <details class="storage-advanced"><summary>自然语言筛选与本机识别</summary><div class="storage-actions"><input type="text" maxlength="400" id="storageRulePrompt" aria-label="筛选描述" placeholder="找超过 100 MB 的旧视频"><button id="storageRunRule" type="button">生成筛选条件</button><button id="storageRunInspect" data-macos-only type="button">识别一批敏感图片</button></div><p id="storageRuleNote" class="hint" role="status">只发送你输入的描述，不发送微信数据。</p><p id="storageInspectNote" class="hint" role="status"></p></details></section>
             <section id="storageSimilar" class="view" hidden><div class="view-head"><div><h3>找相似</h3><p>拿一张图做基准，在本机找内容相似的照片。可选择「排除相似的」或「只看相似的」，未识别和不相似不等于可删除。</p></div></div><div class="face-panel"><div class="face-panel-head"><p>照片与图像特征不上传；不会推断照片里的人是谁。</p></div><div class="face-base-row"><span class="fl">基准图来源</span><div class="seg"><button id="storageRefExisting" type="button" class="on">从已有照片选</button><button id="storageRefUpload" type="button">上传一张</button></div></div><div class="face-base-row" id="storageExistingBase"><span class="fl">已有照片</span><div class="request-region"><div class="face-refs" id="storageRefCards"></div></div><button id="storageChooseIndexed" class="btn btn-ghost" type="button">浏览更多</button></div><div class="face-base-row" id="storageUploadBase" hidden><span class="fl">上传基准图</span><button id="storagePickReference" class="btn btn-ghost" type="button">选择图片文件…</button><img id="storageRefThumb" width="40" height="40" alt="基准图" hidden></div>
-              <div class="face-mode-row"><span class="fl">筛选方向</span><div class="seg"><button id="storageExclude" class="on" type="button">排除相似的</button><button id="storageOnly" type="button">只看相似的</button></div><span id="storageSimilarNote" class="face-summary-line" role="status"></span></div><div class="request-region"><div id="storageFaceWall" class="face-wall"></div></div><div class="face-actions"><button id="storageFaceBulk" class="btn btn-primary" type="button" disabled>加入清理篮</button><button id="storageSimilarResults" class="btn btn-ghost" type="button" disabled>带相似条件打开文件明细</button><span id="storageSimilarActionHint" class="note"></span></div><div class="storage-pager"><button type="button" id="storageSimilarPrev" disabled>上一批</button><span id="storageSimilarPage" class="hint">第 1 批</span><button type="button" id="storageSimilarNext" disabled>下一批</button><button id="storageRunSimilar" type="button" disabled>重新比对</button></div></div></section>
+              <div class="face-mode-row"><span class="fl">筛选方向</span><div class="seg"><button id="storageExclude" class="on" type="button">排除相似的</button><button id="storageOnly" type="button">只看相似的</button></div><span id="storageSimilarNote" class="face-summary-line" role="status"></span></div><div class="request-region"><div id="storageFaceWall" class="face-wall"></div></div><div class="face-actions"><button id="storageFaceBulk" data-macos-only class="btn btn-primary" type="button" disabled>加入清理篮</button><button id="storageSimilarResults" class="btn btn-ghost" type="button" disabled>带相似条件打开文件明细</button><span id="storageSimilarActionHint" class="note"></span></div><div class="storage-pager"><button type="button" id="storageSimilarPrev" disabled>上一批</button><span id="storageSimilarPage" class="hint">第 1 批</span><button type="button" id="storageSimilarNext" disabled>下一批</button><button id="storageRunSimilar" type="button" disabled>重新比对</button></div></div></section>
             <section id="storageFilePanel" class="view" hidden><button id="storageBackView" class="detail-btn detail-back" type="button">← 返回上一页</button><div class="view-head"><div><h3>文件明细</h3><p>沿用上一视图的筛选条件；点击文件可预览和核查来源。</p></div></div><div id="storageChips" class="chips-bar"></div><div id="storageDetailSummary" class="detail-summary"></div>
               <div class="filter-row"><span class="fl">来源</span><div class="seg" id="storageOrigin"><button type="button" data-v="all" class="on">全部</button><button type="button" data-v="wx">微信</button><button type="button" disabled>WhatsApp · 未接入</button></div><span class="fl">排序</span><div class="seg" id="storageOrder"><button type="button" data-v="" class="on">按大小</button><button type="button" data-v="newest">按时间</button></div></div>
               <div class="storage-facets" aria-label="组合筛选">
@@ -326,7 +327,7 @@
           <div class="storage-trash-progress-copy"><strong id="storageTrashProgressTitle"></strong><span id="storageTrashProgressCounts"></span></div>
           <progress id="storageTrashProgressBar" aria-label="已处理的清理项" aria-describedby="storageTrashProgressCounts" max="1" value="0" hidden></progress>
         </section>
-        <button type="button" class="basket-bar" id="storageBasketBar" aria-controls="storageReviewDialog" aria-expanded="false"><span class="bb-t">清理篮</span><span class="bb-d" id="storageSelected">还没有选任何文件</span><span class="bb-n" id="storageBasketToggle">展开复核 ↑</span></button>
+        <button type="button" class="basket-bar" id="storageBasketBar" data-macos-only aria-controls="storageReviewDialog" aria-expanded="false"><span class="bb-t">清理篮</span><span class="bb-d" id="storageSelected">还没有选任何文件</span><span class="bb-n" id="storageBasketToggle">展开复核 ↑</span></button>
       </div>
       <div id="storageHover" class="storage-hover" aria-hidden="true" hidden><div id="storageHoverArt" class="storage-hover-art"></div><div class="storage-hover-caption"><strong id="storageHoverName"></strong><div id="storageHoverTags" class="storage-file-tags"></div><p id="storageHoverHint"></p></div></div>
     </section>
@@ -639,7 +640,7 @@
               <fieldset class="appearance-picker" id="appearancePicker" disabled>
                 <legend id="appearanceTitle">界面主题</legend>
                 <div class="appearance-options">
-                  <label class="appearance-option"><input type="radio" name="appearance" value="system" checked><span class="appearance-card"><span class="appearance-preview appearance-preview-system" aria-hidden="true"><i></i><i></i></span><strong>跟随系统</strong><small>随 macOS 外观切换</small></span></label>
+                  <label class="appearance-option"><input type="radio" name="appearance" value="system" checked><span class="appearance-card"><span class="appearance-preview appearance-preview-system" aria-hidden="true"><i></i><i></i></span><strong>跟随系统</strong><small>随系统外观切换</small></span></label>
                   <label class="appearance-option"><input type="radio" name="appearance" value="light"><span class="appearance-card"><span class="appearance-preview appearance-preview-light" aria-hidden="true"><i></i><i></i></span><strong>浅色</strong><small>始终使用浅色界面</small></span></label>
                   <label class="appearance-option"><input type="radio" name="appearance" value="dark"><span class="appearance-card"><span class="appearance-preview appearance-preview-dark" aria-hidden="true"><i></i><i></i></span><strong>深色</strong><small>始终使用深色界面</small></span></label>
                 </div>
@@ -697,11 +698,12 @@
                   </button>
                 </div>
               </section>
+              <button type="button" id="sourceWizardReplay" class="quiet">打开分步配置向导</button>
               <section aria-labelledby="platformsTitle" class="source-catalog" id="sourceCatalog">
                 <header><h3 id="platformsTitle">添加连接</h3><p class="hint">微信与 WhatsApp 可同时连接，互不影响。</p></header>
                 <div class="platform-grid">
-                  <button type="button" id="setupWa" class="platform-tile" aria-pressed="false" aria-controls="waSetup"><img src="platforms/whatsapp.png" alt=""><span><strong>WhatsApp</strong><small>Web 扫码或 Desktop 本机读取</small></span><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg></button>
-                  <button type="button" id="setupWx" class="platform-tile" aria-pressed="false" aria-controls="wxConfig"><img src="platforms/wechat.png" alt=""><span><strong>微信</strong><small>连接这台 Mac 上的微信账号库</small></span><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg></button>
+                  <button type="button" id="setupWa" class="platform-tile" aria-pressed="false" aria-controls="waSetup"><img src="platforms/whatsapp.png" alt=""><span><strong>WhatsApp</strong><small>优先使用 Web 扫码</small></span><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg></button>
+                  <button type="button" id="setupWx" class="platform-tile" aria-pressed="false" aria-controls="wxConfig"><img src="platforms/wechat.png" alt=""><span><strong>微信</strong><small>连接本机微信账号库</small></span><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg></button>
                 </div>
               </section>
             </div>
@@ -727,7 +729,7 @@
               <fieldset class="source-picker">
                 <legend id="waReadModeTitle">读取方式</legend>
                 <button type="button" data-source="web" aria-pressed="true"><strong>WhatsApp Web</strong><span>手机扫码，实时更新消息</span></button>
-                <button type="button" data-source="desktop" aria-pressed="false"><strong>WhatsApp Desktop</strong><span>读取这台 Mac 上的数据库</span></button>
+                <button type="button" data-source="desktop" data-macos-only aria-pressed="false"><strong>WhatsApp Desktop</strong><span>读取这台 Mac 上的数据库</span></button>
               </fieldset>
               <p id="sourceNotice" class="hint" role="status"></p>
             </section>
@@ -742,7 +744,7 @@
               <p><code id="desktopPath"></code></p>
               <p class="hint" id="desktopReadAt">尚未读取</p>
               <p class="hint">只读文本记录，以这台 Mac 上已有的数据为准。不会实时推送；会话页可手动刷新。</p>
-              <p class="hint">默认路径位于 WhatsApp Desktop 的受保护目录。应用可以打开 macOS 授权页；你完成授权后点击“我已授权，重新检测”，成功后这里会显示绿色勾选。</p>
+              <p id="desktopPermissionHint" class="hint">默认路径位于 WhatsApp Desktop 的受保护目录。应用可以打开 macOS 授权页；你完成授权后点击“我已授权，重新检测”，成功后这里会显示绿色勾选。</p>
               <div class="actions"><button id="btnOpenFullDiskAccess" class="desktop-access">打开系统授权</button><button id="btnChooseDesktopDb" class="desktop-file">选择数据库副本</button><button id="btnDefaultDesktopDb" class="quiet">使用默认路径</button><button id="btnProbeDesktop" class="primary">我已授权，重新检测</button></div>
             </section>
             <details class="source-disclosure" id="waConnectionDiagnostics" open>
@@ -799,7 +801,7 @@
                 </div></details>
               </section>
             <section class="source-panel wx-config" id="wxConfig" aria-labelledby="wxSetupTitle" hidden>
-              <header class="source-panel-head" data-window-drag><div class="source-panel-identity"><img src="platforms/wechat.png" alt=""><div><h2 id="wxSetupTitle" tabindex="-1">微信</h2><p class="hint">只读这台 Mac 上的微信数据库</p></div></div><span class="source-state" id="wxStatus" role="status">未连接</span></header>
+              <header class="source-panel-head" data-window-drag><div class="source-panel-identity"><img src="platforms/wechat.png" alt=""><div><h2 id="wxSetupTitle" tabindex="-1">微信</h2><p class="hint">只读本机微信数据库</p></div></div><span class="source-state" id="wxStatus" role="status">未连接</span></header>
               <div class="connection-board">
               <div class="source-detail-stack">
               <section class="card wx-connection-actions" aria-labelledby="wxConnectionTitle">
@@ -813,27 +815,25 @@
               <summary id="wxConnectionSetupTitle">连接设置</summary>
               <div class="source-disclosure-body">
               <div class="wx-mode-picker" role="group" aria-label="微信连接方式">
-                <button type="button" id="wxModeAuto" aria-pressed="true" aria-controls="wxAutoGuide"><strong>环境检查</strong><small>检查本机环境，不会自动取钥</small></button>
+                <button type="button" id="wxModeAuto" aria-pressed="true" aria-controls="wxAutoGuide"><strong id="wxModeAutoTitle">环境检查</strong><small id="wxModeAutoHint">检查本机环境，不会自动取钥</small></button>
                 <button type="button" id="wxModeManual" aria-pressed="false" aria-controls="wxForm"><strong>使用已有密钥</strong><small>选择账号并验证密钥</small></button>
               </div>
               <section id="wxAutoGuide" class="wx-auto-guide" aria-label="连接环境检查">
                 <ol class="wx-setup-steps">
                   <li id="wxAutoStepEnvironment" data-state="current">
                     <div class="wx-setup-heading"><strong>检查本机环境</strong><span id="wxEnvironmentState">未检查</span></div>
-                    <p class="hint">只检查系统、微信客户端和数据目录，不读取聊天、不获取密钥。</p>
+                    <p class="hint">检查系统、微信客户端、数据目录与取钥环境，不读取聊天、不主动提取密钥。</p>
                     <dl class="wx-check-grid" id="wxEnvironmentDetails" hidden></dl>
-                    <p id="wxEnvironmentNote" class="hint" role="status"></p>
-                    <div class="actions"><button type="button" class="primary" id="wxCheckEnvironment">开始检查</button><button type="button" id="wxAutoChoose">选择其他目录</button><button type="button" class="quiet" id="wxAutoPermission">打开系统授权设置</button><button type="button" id="wxAutoNext" disabled>下一步</button></div>
-                  </li>
-                  <li id="wxAutoStepRequirements" hidden>
-                    <div class="wx-setup-heading"><strong>检查取钥条件</strong><span id="wxSipState" role="status">尚未检测</span></div>
-                    <p class="hint" id="wxAutoRequirements"></p>
-                    <div class="actions"><button type="button" id="wxCheckSip">重新检查 SIP</button><button type="button" class="quiet" id="wxAutoBack">返回环境检查</button></div>
+                    <p id="wxEnvironmentNote" class="hint wx-multiline-note" role="status"></p>
+                    <div class="actions"><button type="button" class="primary" id="wxCheckEnvironment">开始检查</button><button type="button" id="wxAutoChoose">选择其他目录</button><button type="button" class="quiet" id="wxAutoPermission">打开系统授权设置</button><button type="button" id="wxIntelPrepare" hidden>准备 Intel 取钥组件</button><button type="button" id="wxAutoNext" disabled>下一步</button></div>
                   </li>
                   <li id="wxAutoStepKey" hidden>
-                    <div class="wx-setup-heading"><strong>使用已有数据库密钥</strong><span>此版本不提供自动取钥</span></div>
-                    <p class="hint">ChatsHub 不会修改系统保护设置。已有数据库密钥时，可以选择账号并验证密钥。</p>
-                    <button type="button" class="primary" id="wxAutoToManual">使用已有密钥</button>
+                    <div class="wx-setup-heading"><strong>自动获取数据库密钥并连接</strong><span id="wxAutoKeyState">待获取</span></div>
+                    <p id="wxAutoKeyGuideText" class="hint wx-multiline-note">如微信当前已登录，请先退出当前微信账号，让微信停留在未登录界面；点击「自动获取密钥并连接」后，再在微信窗口点击登录。</p>
+                    <label id="wxAutoAccountRow" hidden>微信账号<select id="wxAutoAccount"></select></label>
+                    <label class="wx-remember" id="wxAutoRememberRow" hidden><input type="checkbox" id="wxAutoRemember"> 安全记住此连接，下次启动自动连接</label>
+                    <p id="wxAutoKeyNote" class="hint wx-multiline-note" role="status"></p>
+                    <div class="actions"><button type="button" class="primary" id="wxAutoKeyStart" disabled>自动获取密钥并连接</button><button type="button" class="quiet" id="wxAutoKeyCancel" hidden>取消获取</button><button type="button" class="quiet" id="wxAutoSwitchManual">改用已有密钥</button></div>
                   </li>
                 </ol>
               </section>
@@ -841,7 +841,7 @@
                 <ol class="wx-setup-steps">
                   <li id="wxStepAccount">
                     <div class="wx-setup-heading"><strong>选择微信账号</strong><span id="wxStepAccountState">未选择</span></div>
-                    <p class="hint">先确认微信已在这台 Mac 登录并有本地记录。选择 <code>xwechat_files</code> 或其中的账号目录。</p>
+                    <p class="hint">先确认微信已在本机登录并有本地记录。选择 <code>xwechat_files</code> 或其中的账号目录。</p>
                     <div class="actions"><button type="button" id="wxDiscover">检测本机微信账号</button><button type="button" class="quiet" id="wxSelect">手动选择目录</button></div>
                     <label id="wxAccountRow" hidden>微信账号<select id="wxAccount"></select></label>
                   </li>
@@ -852,14 +852,16 @@
                   </li>
                   <li id="wxStepKey">
                     <div class="wx-setup-heading"><strong>填写已有的数据库密钥</strong><span id="wxStepKeyState">待填写</span></div>
-                    <p class="hint">这里填的是所选账号的 64 位十六进制数据库密钥，不是微信密码、验证码或 API Token。本步骤不检查 SIP。</p>
-                    <label id="wxKeyRow" hidden>数据库密钥<input id="wxKey" type="password" autocomplete="off" spellcheck="false" maxlength="66" disabled></label>
+                    <p class="hint">这里填的是所选账号的 64 位十六进制数据库密钥，不是微信密码、验证码或 API Token。</p>
+                    <label id="wxKeyRow" hidden>数据库密钥<input id="wxKey" type="password" autocomplete="off" spellcheck="false" maxlength="66"></label>
+                    <div class="actions" id="wxManualAutoRow" hidden><button type="button" id="wxManualAutoKey">从微信自动获取密钥并连接</button></div>
                     <label class="wx-remember" id="wxRememberRow" hidden><input type="checkbox" id="wxRemember"> 安全记住此连接，下次启动自动连接</label>
                   </li>
                   <li id="wxStepVerify">
                     <div class="wx-setup-heading"><strong>验证并打开会话</strong><span id="wxStepVerifyState">未验证</span></div>
                     <p class="hint">只有读取组件实际打开账号库并能查询会话，才会显示已连接。默认不开放给 API。</p>
-                    <div class="actions"><button type="submit" class="primary" id="wxOpen" disabled>验证并连接</button></div>
+                    <p class="hint" id="wxVerifyNote" role="status"></p>
+                    <div class="actions"><button type="submit" class="primary" id="wxOpen" aria-describedby="wxVerifyNote" disabled>验证并连接</button></div>
                   </li>
                 </ol>
               </form>
@@ -992,7 +994,7 @@
             </section>
             <section class="settings-card model-section" aria-labelledby="storageAIConfigTitle">
               <div class="section-heading"><div><h3 id="storageAIConfigTitle">按能力配置</h3><p class="hint">分别选择文本模型和本机图像处理方式。</p></div></div>
-              <form id="storageAiForm" class="workspace-form"><div class="model-fields"><label>自然语言筛选<select id="storageAiRules"></select></label><label>文件分析模型<select id="storageAiAdvice"></select></label><label>图像相似<select id="storageAiImages"><option value="vision">macOS Vision（本机）</option><option value="hash">近似副本 · 感知哈希（本机）</option><option value="off">关闭</option></select></label><label>图片文字识别<select id="storageAiOcr"><option value="vision">macOS Vision（本机）</option><option value="off">关闭</option></select></label></div><p class="hint">会话摘要沿用上方默认模型。图像功能不接入云端；文本筛选和文件分析可各自选择已通过测试的连接。</p><div class="actions"><button type="submit" class="primary">保存能力配置</button><span id="storageAiNote" class="hint" role="status"></span></div></form>
+              <form id="storageAiForm" class="workspace-form"><div class="model-fields"><label>自然语言筛选<select id="storageAiRules"></select></label><label>文件分析模型<select id="storageAiAdvice"></select></label><label>图像相似<select id="storageAiImages"><option value="vision" data-macos-only>macOS Vision（本机）</option><option value="hash">近似副本 · 感知哈希（本机）</option><option value="off">关闭</option></select></label><label data-macos-only>图片文字识别<select id="storageAiOcr"><option value="vision" data-macos-only>macOS Vision（本机）</option><option value="off">关闭</option></select></label></div><p class="hint">会话摘要沿用上方默认模型。图像功能不接入云端；文本筛选和文件分析可各自选择已通过测试的连接。</p><div class="actions"><button type="submit" class="primary">保存能力配置</button><span id="storageAiNote" class="hint" role="status"></span></div></form>
             </section>
           </section>
         </div>
@@ -1015,8 +1017,8 @@
       <p class="hint" id="storageSendingNote" role="status"></p><ul id="storageSendingRows"></ul>
       <button class="quiet" type="button" id="storageSendingMore" hidden>显示更多记录</button>
     </section>
-    <div class="storage-actions"><button id="storagePreviewButton" type="button">预览</button><button id="storageImageSettings" type="button" hidden>检查图片密钥</button><button id="storageSystemVideo" type="button" hidden>用系统播放器打开</button><button id="storageFinder" type="button">在 Finder 中显示</button><button id="storageToggleKeep" type="button">标记保留</button><button id="storageToggleItem" type="button">加入清理篮</button><button id="storageInspect" type="button" hidden>本机识别文字</button><button id="storageUseReference" type="button" hidden>用作参考图</button></div>
-    <details class="storage-lookup" id="storageLookup"><summary>查找原消息 <span>可选</span></summary><p class="hint">用于确认是哪条微信消息引用了文件。不影响预览、打开或在 Finder 中显示。</p><div class="storage-actions"><input type="search" id="storageLookupQuery" aria-label="搜索会话候选" placeholder="搜索会话名称"><select id="storageLookupChat" aria-label="选择要查询的会话"></select><button id="storageMatch" type="button">查找引用消息</button></div><p class="hint" id="storageSourceNote"></p></details>
+    <div class="storage-actions"><button id="storagePreviewButton" type="button">预览</button><button id="storageImageSettings" type="button" hidden>检查图片密钥</button><button id="storageSystemVideo" type="button" hidden>用系统播放器打开</button><button id="storageFinder" type="button">在文件夹中显示</button><button id="storageToggleKeep" type="button">标记保留</button><button id="storageToggleItem" data-macos-only type="button">加入清理篮</button><button id="storageInspect" data-macos-only type="button" hidden>本机识别文字</button><button id="storageUseReference" type="button" hidden>用作参考图</button></div>
+    <details class="storage-lookup" id="storageLookup"><summary>查找原消息 <span>可选</span></summary><p class="hint">用于确认是哪条微信消息引用了文件。不影响预览、打开或在文件夹中显示。</p><div class="storage-actions"><input type="search" id="storageLookupQuery" aria-label="搜索会话候选" placeholder="搜索会话名称"><select id="storageLookupChat" aria-label="选择要查询的会话"></select><button id="storageMatch" type="button">查找引用消息</button></div><p class="hint" id="storageSourceNote"></p></details>
   </div>
 </dialog>
 <dialog id="imageViewer" class="image-viewer" aria-labelledby="imageViewerTitle">
@@ -1295,6 +1297,199 @@
     </div>
   </footer>
 </dialog>
+<dialog id="sourceWizard" class="workspace-dialog source-wizard tm-wizard" aria-labelledby="sourceWizardTitle">
+  <div class="tm-wizard-shell">
+    <aside class="tm-wizard-brand" data-window-drag aria-label="ChatsHub 产品说明">
+      <div class="tm-wizard-brand-content">
+        <div class="tm-wizard-logo" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="5.5" rx="2"/><rect x="4" y="10.5" width="16" height="5.5" rx="2"/><path d="M4 17v1a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-1"/><circle cx="7.5" cy="6.75" r=".75" fill="currentColor" stroke="none"/><circle cx="7.5" cy="13.25" r=".75" fill="currentColor" stroke="none"/></svg>
+        </div>
+        <h1>ChatsHub</h1>
+        <p class="tm-wizard-tagline">本地只读通信档案台</p>
+        <p class="tm-wizard-desc">连接后即可在本机检索全部历史聊天、导出离线档案，并按需接入分析工具。</p>
+        <div class="tm-wizard-promises">
+          <div>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v5c0 4.5-3 8.3-7 9.8C8 19.3 5 15.5 5 11V6l7-3z"/></svg>
+            <span>仅限本机存储</span>
+          </div>
+          <div>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+            <span>系统加密保存密钥</span>
+          </div>
+          <div>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6z"/><circle cx="12" cy="12" r="2.5"/></svg>
+            <span>严格只读浏览</span>
+          </div>
+        </div>
+      </div>
+      <div class="tm-wizard-brand-footer">LOCAL-FIRST · READ-ONLY · PRIVATE</div>
+    </aside>
+
+    <div class="tm-wizard-workspace">
+      <div class="tm-wizard-dragbar" data-window-drag aria-hidden="true"></div>
+      <div class="tm-wizard-panel-wrap">
+        <header class="tm-wizard-head" data-window-drag>
+          <div>
+            <p id="sourceWizardStep" class="tm-wizard-eyebrow">1 / 3 · 选择来源</p>
+            <h2 id="sourceWizardTitle" tabindex="-1">欢迎使用 ChatsHub</h2>
+          </div>
+          <button id="wizardSkip" class="quiet tm-wizard-skip" type="button">稍后配置</button>
+        </header>
+
+        <div id="wizardProgress" class="tm-wizard-progress" aria-hidden="true">
+          <span class="is-active"></span>
+          <span></span>
+          <span></span>
+        </div>
+
+        <div class="source-wizard-body">
+          <section data-wizard-panel="choose">
+            <p class="tm-step-intro">先连接一个聊天来源，之后随时可在「设置 → 数据源」中补充或切换。</p>
+            <div class="source-wizard-choices">
+              <button type="button" class="tm-source-card" data-wizard-source="wechat">
+                <span class="tm-source-icon"><img src="platforms/wechat.png" alt=""></span>
+                <span class="tm-source-copy">
+                  <strong>微信 · 本机记录</strong>
+                  <small>自动发现本机账号目录，支持自动提取密钥或填写 64 位密钥</small>
+                </span>
+                <span class="tm-source-arrow" aria-hidden="true">→</span>
+              </button>
+              <button type="button" class="tm-source-card" data-wizard-source="whatsapp">
+                <span class="tm-source-icon"><img src="platforms/whatsapp.png" alt=""></span>
+                <span class="tm-source-copy">
+                  <strong>WhatsApp · 网页扫码</strong>
+                  <small>使用本机浏览器打开官方网页版并扫码同步最近对话</small>
+                </span>
+                <span class="tm-source-arrow" aria-hidden="true">→</span>
+              </button>
+            </div>
+          </section>
+
+          <section data-wizard-panel="account" hidden>
+            <div class="tm-state-card">
+              <div class="tm-state-heading">
+                <span class="tm-state-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 10v6"/><circle cx="12" cy="7.5" r=".75" fill="currentColor" stroke="none"/></svg>
+                </span>
+                <div>
+                  <strong>检查本机环境与微信账号</strong>
+                  <p>先检测本机已登录过的微信账号目录；若微信保存在自定义位置，也可以手动指定。</p>
+                </div>
+              </div>
+              <dl class="tm-diagnostics">
+                <div><dt>当前系统</dt><dd id="wizardDiagOs">—</dd></div>
+                <div><dt>运行组件</dt><dd id="wizardDiagRuntime">待检测</dd></div>
+                <div><dt>发现账号</dt><dd id="wizardDiagAccounts">尚未扫描</dd></div>
+              </dl>
+            </div>
+            <div class="tm-action-stack">
+              <div class="guide-actions tm-action-split">
+                <button id="wizardDiscover" type="button" class="primary">检测本机账号</button>
+                <button id="wizardChooseDirectory" type="button">选择数据目录</button>
+              </div>
+              <div id="wizardAccountField" class="tm-account-section" hidden>
+                <div class="tm-account-label-row"><span>选择微信账号</span></div>
+                <div id="wizardAccountCards" class="tm-account-cards" role="listbox" aria-label="微信账号列表"></div>
+                <select id="wizardAccount" class="tm-account-select-fallback" aria-label="微信账号"></select>
+              </div>
+              <button id="wizardPermission" type="button" class="tm-perm-btn" hidden>打开系统「完全磁盘访问权限」设置</button>
+              <button id="wizardNext" type="button" class="primary tm-full-cta" hidden>检查完成，继续连接 →</button>
+            </div>
+          </section>
+
+          <form data-wizard-panel="key" hidden>
+            <div id="wizardKeyTabs" class="tm-tabs" role="tablist" aria-label="连接方式" hidden>
+              <button id="wizardTabAuto" type="button" class="tm-tab is-active" role="tab" aria-selected="true">开始自动连接</button>
+              <button id="wizardTabManual" type="button" class="tm-tab" role="tab" aria-selected="false">已有密钥？手动连接</button>
+            </div>
+
+            <div id="wizardAutoKeyBox" class="wizard-auto-key" hidden>
+              <div class="tm-state-card">
+                <div class="tm-state-heading">
+                  <span class="tm-state-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24"><path d="M15 7a5 5 0 1 1-4.9 6H6v3H3v3h3l5.1-5.1A5 5 0 0 1 15 7z"/></svg>
+                  </span>
+                  <div class="tm-state-title-wrap">
+                    <div class="tm-auto-head-row">
+                      <strong>自动获取微信数据库密钥</strong>
+                      <span id="wizardSipBadge" class="tm-status-badge" hidden></span>
+                    </div>
+                    <p id="wizardAutoKeyDesc" class="wx-multiline-note"></p>
+                  </div>
+                </div>
+                <ol id="wizardMacGuideBox" class="tm-guide-steps" hidden>
+                  <li><span>1</span><div><strong id="wizardGuideStep1Title">启动微信并停留在未登录界面</strong><small id="wizardGuideStep1Desc">如已登录请先退出当前账号，此时暂时不要点登录</small></div></li>
+                  <li><span>2</span><div><strong id="wizardGuideStep2Title">点击下方按钮并在系统弹窗输入密码授权</strong><small id="wizardGuideStep2Desc">仅在当前安装会话中读取派生出的数据库密钥</small></div></li>
+                  <li><span>3</span><div><strong id="wizardGuideStep3Title">回到微信点击「登录」完成验证</strong><small id="wizardGuideStep3Desc">自动捕获密钥后 ChatsHub 会立即验证并进入工作台</small></div></li>
+                </ol>
+              </div>
+              <button id="wizardAutoKeyBtn" type="button" class="primary tm-full-cta">自动获取密钥并连接</button>
+              <div class="guide-actions tm-aux-actions">
+                <button id="wizardPrepareIntelBtn" type="button" hidden>准备 Intel 连接组件</button>
+                <button id="wizardRecheckEnv" type="button" class="quiet" hidden>重新检查环境</button>
+                <button id="wizardAutoCancel" type="button" class="quiet" hidden>取消获取</button>
+              </div>
+            </div>
+
+            <div id="wizardManualPane" class="tm-manual-pane">
+              <p id="wizardKeyHint" class="tm-manual-note">请输入 64 位十六进制密钥，不是微信登录密码。ChatsHub 不会自动获取密钥。</p>
+              <label class="tm-field">
+                <span>已有的微信数据库密钥</span>
+                <input id="wizardKey" type="password" maxlength="66" placeholder="输入或粘贴 64 位十六进制数据库密钥" autocomplete="off" spellcheck="false">
+              </label>
+              <button type="submit" class="primary tm-full-cta">验证并连接</button>
+            </div>
+
+            <label id="wizardRememberField" class="tm-remember-row" hidden>
+              <input id="wizardRemember" type="checkbox">
+              <span>使用系统安全存储记住此连接</span>
+            </label>
+          </form>
+
+          <section data-wizard-panel="scan" hidden>
+            <div class="tm-state-card">
+              <div class="tm-state-heading">
+                <span class="tm-state-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24"><rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><path d="M14 14h2v2h-2zm4 0h2v4h-2zm-4 4h2v2h-2zm4 2h2"/></svg>
+                </span>
+                <div>
+                  <strong>通过本机浏览器扫码连接 WhatsApp</strong>
+                  <p>ChatsHub 仅在本地同步最近会话，不代理或上传你的账号凭据。</p>
+                </div>
+              </div>
+              <ol class="tm-guide-steps">
+                <li><span>1</span><div><strong>点击下方按钮打开官方网页版</strong><small>页面将调用你电脑上的默认浏览器打开登录页</small></div></li>
+                <li><span>2</span><div><strong>用手机 WhatsApp「已关联设备」扫码</strong><small>确认登录后会自动开始同步会话列表</small></div></li>
+              </ol>
+            </div>
+            <button id="wizardScan" type="button" class="primary tm-full-cta">打开扫码窗口</button>
+          </section>
+
+          <section data-wizard-panel="done" hidden>
+            <div class="tm-done-card">
+              <div class="tm-done-badge" aria-hidden="true">✓</div>
+              <p class="tm-wizard-eyebrow">来源已连接</p>
+              <h3 class="tm-done-title">可以开始探索聊天档案了</h3>
+              <p id="wizardDoneText" class="tm-done-desc"></p>
+              <div class="tm-done-chips">
+                <span>全文检索历史记录</span>
+                <span>离线多格式导出</span>
+                <span>只读安全隔离</span>
+              </div>
+              <button id="wizardFinish" class="primary tm-full-cta" type="button">进入会话工作台 →</button>
+            </div>
+          </section>
+
+          <p id="wizardNote" class="tm-note-banner hint" role="status"></p>
+        </div>
+
+        <footer class="dialog-actions source-wizard-footer">
+          <button id="wizardBack" class="quiet" type="button" hidden>← 返回上一步</button>
+        </footer>
+      </div>
+    </div>
+  </div>
+</dialog>
 <dialog id="confirmDialog" class="workspace-dialog confirm-dialog" aria-labelledby="confirmTitle" aria-describedby="confirmMessage">
   <header class="dialog-header"><div><h2 id="confirmTitle">确认操作</h2></div><button type="button" id="confirmClose" class="dialog-close" aria-label="关闭">×</button></header>
   <div class="confirm-body"><p id="confirmMessage"></p><p id="confirmDetail" class="hint" hidden></p></div>
@@ -1312,6 +1507,7 @@
 <script src="wechat-emoji.js"></script>
 <script src="message-edge.js"></script>
 <script src="source-startup.js"></script>
+<script src="source-wizard.js"></script>
 <script src="wechat-recall.js"></script>
 <script src="wechat-media-cache.js"></script>
 <script src="wechat-credentials-ui.js"></script>

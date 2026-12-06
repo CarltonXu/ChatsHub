@@ -5,15 +5,12 @@
 #include <psapi.h>
 #include <io.h>
 #include <fcntl.h>
-#define dlopen(path, flags) ((void *)LoadLibraryA(path))
 #define dlsym(lib, sym) ((void *)GetProcAddress((HMODULE)(lib), (sym)))
 #define dup _dup
 #define dup2 _dup2
 #define fdopen _fdopen
 #define open _open
 #define close _close
-#define access _access
-#define R_OK 4
 #define STDOUT_FILENO 1
 #define STDERR_FILENO 2
 #ifndef PATH_MAX
@@ -34,6 +31,15 @@
 #include <string.h>
 #ifdef _WIN32
 #define strdup _strdup
+static int readable_path(const char *path) {
+  int size = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, NULL, 0);
+  if (size <= 0) return 0;
+  wchar_t *wide = malloc((size_t)size * sizeof(wchar_t));
+  if (!wide) return 0;
+  int ok = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide, size) && _waccess(wide, 4) == 0;
+  free(wide);
+  return ok;
+}
 static int win_asprintf(char **out, const char *fmt, const char *arg) {
   int n = _scprintf(fmt, arg);
   if (n < 0) return -1;
@@ -43,6 +49,19 @@ static int win_asprintf(char **out, const char *fmt, const char *arg) {
 }
 #define asprintf win_asprintf
 #endif
+
+#ifndef _WIN32
+static int readable_path(const char *path) { return access(path, R_OK) == 0; }
+#endif
+static int absolute_shard_path(const char *path) {
+#ifdef _WIN32
+  if ((path[0] == '\\' && path[1] == '\\') || (path[0] == '/' && path[1] == '/')) return 1;
+  return ((path[0] >= 'A' && path[0] <= 'Z') || (path[0] >= 'a' && path[0] <= 'z')) &&
+    path[1] == ':' && (path[2] == '\\' || path[2] == '/');
+#else
+  return path[0] == '/';
+#endif
+}
 
 typedef int32_t (*lifecycle)(void);
 typedef int32_t (*monitor_name)(char **);
@@ -305,7 +324,7 @@ static int dispatch(void *lib, int64_t handle, sessions list, messages read,
           }
         }
         if(hex)release(hex);
-      } else if (!strcmp(action,"voice-shard") && *end==':' && end[1]=='/') {
+      } else if (!strcmp(action,"voice-shard") && *end==':' && absolute_shard_path(end+1)) {
         exec_read_query query=(exec_read_query)dlsym(lib,"wcdb_exec_query");
         char chat[1025], match[128], sql[1650];
         for(size_t i=0;i<strlen(id);i++)snprintf(chat+2*i,3,"%02x",(unsigned char)id[i]);
@@ -324,7 +343,7 @@ static int dispatch(void *lib, int64_t handle, sessions list, messages read,
     rc = -1;
     for (size_t i = 0; resolve && i < sizeof(folders) / sizeof(folders[0]); i++) {
       if (snprintf(db_path, sizeof(db_path), "%s/db_storage/%s/emoticon.db", extra, folders[i]) >= (int)sizeof(db_path)) continue;
-      if (access(db_path, R_OK) == 0 && resolve(handle, db_path, id, &url) == 0 && url) { rc = 0; break; }
+      if (readable_path(db_path) && resolve(handle, db_path, id, &url) == 0 && url) { rc = 0; break; }
     }
     if (rc == 0) {
       char *encoded = json_string(url);
@@ -364,21 +383,52 @@ static int field(char *out, size_t cap) {
   return 0;
 }
 
+#ifdef _WIN32
+static int reader_main(int argc, char **argv, const wchar_t *library_path) {
+#else
 int main(int argc, char **argv) {
+#endif
   if (argc != 9 && argc != 10) return 64;
 #ifdef _WIN32
   _setmode(_fileno(stdin), _O_BINARY);
   _setmode(_fileno(stdout), _O_BINARY);
   FILE *output = fdopen(dup(STDOUT_FILENO), "wb");
+  FILE *diag = fdopen(dup(STDERR_FILENO), "w");
   int quiet = open("NUL", _O_WRONLY);
 #else
   FILE *output = fdopen(dup(STDOUT_FILENO), "w");
+  FILE *diag = fdopen(dup(STDERR_FILENO), "w");
   int quiet = open("/dev/null", O_WRONLY);
 #endif
-  if (!output || quiet < 0 || dup2(quiet, STDOUT_FILENO) < 0 || dup2(quiet, STDERR_FILENO) < 0) return 65;
+  if (!output || quiet < 0 || dup2(quiet, STDOUT_FILENO) < 0 || dup2(quiet, STDERR_FILENO) < 0) { if (diag) fclose(diag); return 65; }
   close(quiet);
+#ifdef _WIN32
+  // Preload sibling runtime DLLs and restrict DLL search to the runtime directory and System32.
+  {
+    const wchar_t *deps[] = { L"SDL2.dll", L"WCDB.dll" };
+    const wchar_t *slash = wcsrchr(library_path, L'\\');
+    const wchar_t *fslash = wcsrchr(library_path, L'/');
+    const wchar_t *sep = (!slash || (fslash && fslash > slash)) ? fslash : slash;
+    if (sep && sep > library_path) {
+      size_t dir_len = (size_t)(sep - library_path + 1);
+      for (size_t i = 0; i < sizeof(deps) / sizeof(deps[0]); i++) {
+        size_t name_len = wcslen(deps[i]);
+        wchar_t *dep_path = malloc((dir_len + name_len + 1) * sizeof(wchar_t));
+        if (dep_path) {
+          memcpy(dep_path, library_path, dir_len * sizeof(wchar_t));
+          memcpy(dep_path + dir_len, deps[i], (name_len + 1) * sizeof(wchar_t));
+          LoadLibraryExW(dep_path, NULL, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+          free(dep_path);
+        }
+      }
+    }
+  }
+  void *lib = (void *)LoadLibraryExW(library_path, NULL,
+      LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+#else
   void *lib = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
-  if (!lib) return 65;
+#endif
+  if (!lib) { if (diag) fclose(diag); return 68; }
   lifecycle init = (lifecycle)dlsym(lib, "wcdb_init");
   lifecycle shutdown = (lifecycle)dlsym(lib, "wcdb_shutdown");
   open_account open_db = (open_account)dlsym(lib, "wcdb_open_account");
@@ -389,17 +439,44 @@ int main(int argc, char **argv) {
   close_message_cursor close_cursor = (close_message_cursor)dlsym(lib, "wcdb_close_message_cursor");
   release_string release = (release_string)dlsym(lib, "wcdb_free_string");
   initialize_resources prepare = (initialize_resources)dlsym(lib, "InitProtection");
-  if (!prepare || !init || !shutdown || !open_db || !list || (!read && !(open_cursor && fetch_batch && close_cursor)) || !release || prepare(argv[7]) != 0 || init() != 0) return 65;
+  if (!prepare || !init || !shutdown || !open_db || !list || (!read && !(open_cursor && fetch_batch && close_cursor)) || !release) { if (diag) fclose(diag); return 69; }
+  int32_t prep_rc = prepare(argv[7]);
+  if (prep_rc == -2003) {
+    if (diag) { fprintf(diag, "init_protection rc=%d\n", (int)prep_rc); fflush(diag); fclose(diag); }
+    return 70;
+  }
+  if (prep_rc != 0) {
+#ifdef _WIN32
+    if (diag) { fprintf(diag, "init_protection_warn rc=%d\n", (int)prep_rc); fflush(diag); }
+#else
+    if (diag) { fprintf(diag, "init_protection rc=%d\n", (int)prep_rc); fflush(diag); fclose(diag); }
+    return 70;
+#endif
+  }
+  int32_t init_rc = init();
+  if (init_rc != 0) {
+#ifdef _WIN32
+    if (diag) { fprintf(diag, "wcdb_init_warn rc=%d\n", (int)init_rc); fflush(diag); }
+#else
+    if (diag) { fprintf(diag, "wcdb_init rc=%d\n", (int)init_rc); fflush(diag); fclose(diag); }
+    return 70;
+#endif
+  }
   int worker = !strcmp(argv[3], "worker");
-  if (!strcmp(argv[3], "probe")) { shutdown(); fclose(output); return 0; }
+  if (!strcmp(argv[3], "probe")) { shutdown(); fclose(output); if (diag) fclose(diag); return 0; }
   char key[66];
-  if (!fgets(key, sizeof(key), stdin)) { shutdown(); return 64; }
+  if (!fgets(key, sizeof(key), stdin)) { shutdown(); if (diag) fclose(diag); return 64; }
   key[strcspn(key, "\r\n")] = '\0';
-  if (strlen(key) != 64 || strspn(key, "0123456789abcdefABCDEF") != 64) { shutdown(); return 64; }
+  if (strlen(key) != 64 || strspn(key, "0123456789abcdefABCDEF") != 64) { shutdown(); if (diag) fclose(diag); return 64; }
   int64_t handle = 0;
   int rc = open_db(argv[2], key, &handle);
   for (volatile char *p = key; p < key + sizeof(key); p++) *p = 0;
-  if (rc != 0 || handle <= 0) { shutdown(); return 66; }
+  if (rc != 0 || handle <= 0) {
+    if (diag) { fprintf(diag, "open_failed rc=%d\n", (int)rc); fflush(diag); fclose(diag); }
+    shutdown();
+    return rc == -2003 ? 70 : 66;
+  }
+  if (diag) { fclose(diag); diag = NULL; }
   set_account set_self = (set_account)dlsym(lib, "wcdb_set_my_wxid");
   if (set_self && *argv[8]) set_self(handle, argv[8]);
   int ok = 1;
@@ -426,3 +503,22 @@ int main(int argc, char **argv) {
   if (fclose(output) != 0) ok = 0;
   return ok ? 0 : 67;
 }
+
+#ifdef _WIN32
+// The WCDB string ABI takes UTF-8; Windows supplies command-line arguments as UTF-16.
+int wmain(int argc, wchar_t **wide_argv) {
+  if (argc != 9 && argc != 10) return 64;
+  char *argv[11] = {0};
+  int result = 65;
+  for (int i = 0; i < argc; i++) {
+    int size = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide_argv[i], -1, NULL, 0, NULL, NULL);
+    if (!size) goto cleanup;
+    argv[i] = malloc((size_t)size);
+    if (!argv[i] || !WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, wide_argv[i], -1, argv[i], size, NULL, NULL)) goto cleanup;
+  }
+  result = reader_main(argc, argv, wide_argv[1]);
+cleanup:
+  for (int i = 0; i < argc; i++) free(argv[i]);
+  return result;
+}
+#endif

@@ -60,7 +60,7 @@ async function durableJson(file,obj){
 async function privateDir(dir){
   await fs.mkdir(dir,{mode:0o700,recursive:true});
   const s=await fs.lstat(dir);
-  if(!s.isDirectory() || s.uid!==process.getuid() || s.mode&0o077 || await fs.realpath(dir)!==dir) fail('unsafe_directory');
+  if(!s.isDirectory() || (process.platform!=='win32' && (s.uid!==process.getuid() || s.mode&0o077)) || await fs.realpath(dir)!==dir) fail('unsafe_directory');
 }
 async function hashPath(file){
   if(await fs.realpath(file)!==file) fail('path_changed');
@@ -682,6 +682,7 @@ function createStorageService({home,helper,connection,dialog,shell,window,videos
   }
   async function dispatch(action,input={}){
     if(!input || typeof input!=='object') fail('invalid_request');
+    if(process.platform==='win32'&&['trash','restore'].includes(action))fail('cleanup_unsupported');
     const s=await session(input.connectionId);check(s);
     switch(action){
       case 'start':return start(s);

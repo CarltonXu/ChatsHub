@@ -243,7 +243,7 @@ function bindTaskCenter() {
       detail.append(infoCard);
       if(live)actions.append(action(type,row,row.status==='canceling'?'正在取消':'取消任务',()=>window.bridge.cancelExport(row.id),{refresh:true,disabled:row.status==='canceling'}));
       else {
-        if(row.status==='done'&&row.destination)actions.append(action(type,row,'打开文件',()=>window.bridge.openExportTask(row.id),{primary:true}),action(type,row,'在 Finder 中显示',()=>window.bridge.showExportTask(row.id)));
+        if(row.status==='done'&&row.destination)actions.append(action(type,row,'打开文件',()=>window.bridge.openExportTask(row.id),{primary:true}),action(type,row,'在文件夹中显示',()=>window.bridge.showExportTask(row.id)));
         if(row.canRetry&&['failed','interrupted'].includes(row.status))actions.append(action(type,row,'按原设置重试',()=>window.bridge.retryExportTask(row.id),{primary:true,refresh:true}));
         actions.append(action(type,row,'移除记录',()=>window.bridge.removeExportTask(row.id),{refresh:true}));
       }
@@ -326,7 +326,7 @@ function bindTaskCenter() {
       if(row.planAvailable!==false){if(row.status==='running')actions.append(action(type,row,'停止本轮',()=>window.bridge.backupStop(row.id),{refresh:true}));
         else if(row.canRetry)actions.append(action(type,row,'重试未完成项',()=>window.bridge.backupRetry(row.id),{refresh:true}));
         if(row.canOpen||row.published)actions.append(action(type,row,'打开离线档案',()=>window.bridge.backupOpen({id:row.planId}),{primary:true}));
-        actions.append(action(type,row,'在 Finder 中打开',()=>window.bridge.backupOpen({id:row.planId,folder:true})));}
+        actions.append(action(type,row,'在文件夹中打开',()=>window.bridge.backupOpen({id:row.planId,folder:true})));}
     } else {
       detail.append(hero);
       const duration=taskIsActive(type,row)||!row.createdAt||!row.updatedAt?null:formatArchiveDuration(taskTime(row)-new Date(row.createdAt).getTime());

@@ -9,7 +9,9 @@ const { canOpenWechatDocument } = require('./wechat-document');
 const { safeWebUrl } = require('./wechat-rich');
 const {decodeVoiceInWorker}=require('./wechat-voice');
 const {transcribeWechatVoice}=require('./wechat-transcribe');
-const { readSipStatus, inspectWechatHost } = require('./wechat-preflight');
+const { inspectWechatHost, readSipStatus } = require('./wechat-preflight');
+const { getWindowsDrives, scanWindowsDbRoots, getWindowsRootCandidates, inspectWindowsKeyEnvironment, startWindowsAutoKey } = require('./wechat-key');
+const { getMacArchSnapshot, getIntelEnvironmentStatus, installIntelKeyRuntime, startMacAutoKey } = require('./wechat-key-mac');
 
 // Watch directories, not individual files: SQLite may replace or create WALs.
 function watchWechatChanges(directory, notify, watchDirectory = watch) {
@@ -27,12 +29,13 @@ function watchWechatChanges(directory, notify, watchDirectory = watch) {
   return () => { for (const watcher of watchers) watcher.close(); };
 }
 
-function registerWechat({ ipcMain, dialog, window, shell, registry, resources, credentials, mediaCredentials, videos, stickers, validateMediaSample, onSearchProgress = () => {}, onStatus = () => {}, onChange = () => {}, onShareChange = () => {}, openSource = createWechatSource }) {
+function registerWechat({ ipcMain, dialog, window, shell, registry, resources, credentials, mediaCredentials, videos, stickers, validateMediaSample, documentsDir, userDataDir, logDir, platform = process.platform, autoKey = startWindowsAutoKey, macAutoKey = startMacAutoKey, onKeyStatus = () => {}, onSearchProgress = () => {}, onStatus = () => {}, onChange = () => {}, onShareChange = () => {}, openSource = createWechatSource }) {
   let source, unregister, accounts = [], busy = false, closing = false, connectionId = null, unreadAccount = null;
   let restoreState='idle',restoreError=null,restoreStarted=false,permissionDenied=false;
   const denied=e=>['EACCES','EPERM','permission_denied'].includes(e?.code||e?.message);
   let mediaAudit, mediaDraft, mediaProof, keyProof, activeDirectory;
   let historySearch, configuredRoot, selecting = false, closingSearch = Promise.resolve();
+  let autoKeyJob = null, cachedWinRoots = null;
   function stopHistorySearch(job=historySearch) {
     if(!job)return Promise.resolve();
     if(historySearch===job)historySearch=null;
@@ -92,8 +95,12 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
     account_directory: '未找到微信账号库，请选择 xwechat_files 或某个账号目录。',
     db_read_failed: '已加载读取组件，但无法读取会话；请检查微信版本、数据库状态和访问权限。',
     invalid_key: '请输入本账号已有的 64 位十六进制数据库密钥。',
-    db_open_failed: '无法打开数据库，请检查数据库密钥、账号目录和微信版本。',
-    reader_unavailable: '微信原生读取组件未就绪或与系统不兼容。',
+    db_open_failed: '读取组件无法打开该账号数据库，不能仅凭此结果判定密钥错误。请确认密钥与所选账号匹配，并检查微信版本。',
+    reader_missing: '此安装包缺少微信读取助手。请重新安装对应系统架构的完整版本。',
+    reader_unavailable: '未能启动微信读取助手。请检查安装是否完整，以及系统是否阻止了组件运行。',
+    reader_library_load: '无法加载微信读取库或其依赖。请重新安装对应系统架构的完整版本。',
+    reader_library_abi: '微信读取库与读取助手版本不匹配。请重新安装完整版本。',
+    reader_init_failed: '微信读取库未能初始化，数据库密钥尚未验证。',
     reader_timeout: '微信读取超时。',
     video_missing: '本机没有找到对应的 MP4 视频。可在微信里打开原视频后重试。',
     video_incomplete: '找到了对应的本地视频，但缓存不完整或无法读取。请在微信里加载原视频，再重试。',
@@ -111,7 +118,7 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
     voice_decode_timeout:'语音解码超时，请重试。',
     voice_decode_failed:'这条语音无法解码。',
     voice_transcribe_permission:'请在 macOS「隐私与安全性 → 语音识别」中允许访问。',
-    voice_transcribe_unavailable:'此 Mac 当前不支持离线中文语音识别。仍可正常播放。',
+    voice_transcribe_unavailable:'当前系统不支持离线中文语音识别。仍可正常播放。',
     voice_transcribe_timeout:'本机转文字超时，请重试。',
     voice_transcribe_failed:'本机未能识别这段语音。可重试或直接播放。',
     secure_storage_unavailable: '系统安全存储不可用，本次没有加密保存。',
@@ -133,15 +140,31 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
     source_busy: '本机微信读取正忙，请稍后重试。',
     source_changed: '微信来源已切换。',
     ENOENT: '未找到 db_storage/session/session.db，请确认该账号已登录并在本机留有记录。',
-    EACCES: '无法读取微信目录。请在 macOS 隐私设置中授权后重新打开 ChatsHub。',
-    EPERM: '无法读取微信目录。请在 macOS 隐私设置中授权后重新打开 ChatsHub。',
+    EACCES: process.platform === 'darwin' ? '无法读取微信目录。请在 macOS 隐私设置中授权后重新打开 ChatsHub。' : '无法读取微信目录。请选择当前用户有权读取的目录。',
+    EPERM: process.platform === 'darwin' ? '无法读取微信目录。请在 macOS 隐私设置中授权后重新打开 ChatsHub。' : '无法读取微信目录。请选择当前用户有权读取的目录。',
   };
-  const readerBin = path.join(resources, process.platform === 'win32' ? 'wechat-reader.exe' : 'wechat-reader');
-  const readerAccessMode = process.platform === 'win32' ? constants.F_OK : constants.X_OK;
-  const hasRuntime = require('node:fs').existsSync(readerBin);
+  function verificationFailure(error) {
+    const cause = [error?.code, error?.message].find(value => typeof value === 'string' && Object.hasOwn(failure, value));
+    const code = denied(error) ? 'permission_denied' : cause || 'db_read_failed';
+    return { code, error: `${failure[cause || 'db_read_failed']}（${code}）` };
+  }
+  const fsSync = require('node:fs');
+  const readerBin = path.join(resources, platform === 'win32' ? 'wechat-reader.exe' : 'wechat-reader');
+  const readerAccessMode = platform === 'win32' ? constants.F_OK : constants.X_OK;
+  const hasRuntime = fsSync.existsSync(readerBin);
+  const macArch = platform === 'darwin' ? getMacArchSnapshot() : null;
+  const autoKeySupported = platform === 'win32'
+    ? fsSync.existsSync(path.join(resources, 'wechat-key.exe')) && fsSync.existsSync(path.join(resources, 'wx_key.dll'))
+    : platform === 'darwin'
+      ? (macArch.macKeyFlow === 'apple-silicon'
+          ? (fsSync.existsSync(path.join(resources, 'xkey_helper')) || fsSync.existsSync(path.join(resources, 'xkey_helper_4_1_13')))
+          : macArch.macKeyFlow === 'intel'
+            ? fsSync.existsSync(path.join(resources, 'macos-key-tool', 'intel_mac_key_helper'))
+            : false)
+      : false;
   const status = () => {
     const saved = credentials?.saved() || false;
-    return { connected: !!source?.ready(), accounts: accounts.map(({ label }) => label), shared: !!unregister, hasRuntime, connectionId, unreadAccount, saved,
+    return { connected: !!source?.ready(), accounts: accounts.map(({ label }) => label), shared: !!unregister, hasRuntime, autoKeySupported, connectionId, unreadAccount, saved,
       restoreQueued: !restoreStarted && saved && hasRuntime && credentials?.autoConnect?.() !== false,
       secureStorage: credentials?.available() || false, restoreState, restoreError, permissionDenied };
   };
@@ -164,7 +187,6 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
   const handle = (channel, fn, fallback = () => ({ ok: false, error: '此操作不可用。' })) =>
     ipcMain.handle(channel, (event, ...args) => (isAllowed(event) ? fn(event, ...args) : fallback()));
   handle('bridge:wx-status', status, () => status());
-  handle('bridge:wx-sip-status', async () => ({ sip: await readSipStatus() }));
   handle('bridge:wx-check-permission', async (_event, index) => {
     const directory = Number.isInteger(index) ? accounts[index]?.directory : null;
     if (busy || closing || !directory) return { ok: false, error: '请选择当前微信账号。' };
@@ -173,11 +195,8 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
   });
   const defaultRoot = (() => {
     const home = require('node:os').homedir();
-    if (process.platform === 'win32') {
-      const candidates = [
-        path.join(home, 'Documents', 'xwechat_files'),
-        path.join(home, 'Documents', 'WeChat Files'),
-      ];
+    if (platform === 'win32') {
+      const candidates = getWindowsRootCandidates({ documentsDir, homeDir: home });
       return candidates.find((p) => require('node:fs').existsSync(p)) || candidates[0];
     }
     return path.join(home, 'Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files');
@@ -189,19 +208,55 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
       return { ...status(), ok: false, code: ['EACCES', 'EPERM'].includes(e.code) ? 'permission_denied' : 'not_readable', error: failure[e.code] || failure[e.message] || '无法读取微信账号目录。' };
     }
   };
+  const discoverDefaultWin = async () => {
+    const home = require('node:os').homedir();
+    const candidates = getWindowsRootCandidates({ documentsDir, homeDir: home });
+    let lastReport = null;
+    for (const candidate of candidates) {
+      if (!require('node:fs').existsSync(candidate)) continue;
+      const report = await discover(candidate);
+      if (accounts.length) return report;
+      lastReport = report;
+    }
+    if (!cachedWinRoots) cachedWinRoots = scanWindowsDbRoots(getWindowsDrives(), 3);
+    for (const candidate of cachedWinRoots) {
+      if (candidates.some((item) => item.toLowerCase() === candidate.toLowerCase())) continue;
+      const report = await discover(candidate);
+      if (accounts.length) return report;
+      lastReport = report;
+    }
+    return lastReport || await discover(defaultRoot);
+  };
   handle('bridge:wx-environment', async () => {
     if (busy || closing || selecting) return { ...status(), ok: false, error: '请等当前操作完成。' };
     selecting = true;
     try {
-      const [host, report] = await Promise.all([inspectWechatHost(), discover(configuredRoot || defaultRoot)]);
-      return { ...report, host, pathMode: configuredRoot ? 'custom' : 'default', layout: accounts.length ? 'found' : report.code || 'not_readable' };
+      const [host, report, sipStatus] = await Promise.all([
+        inspectWechatHost(),
+        configuredRoot ? discover(configuredRoot) : (platform === 'win32' ? discoverDefaultWin() : discover(defaultRoot)),
+        platform === 'darwin' ? readSipStatus() : Promise.resolve('unavailable'),
+      ]);
+      const intelRuntime = platform === 'darwin' && macArch?.macKeyFlow === 'intel'
+        ? await getIntelEnvironmentStatus({ resources, userDataDir, archSnapshot: macArch })
+        : undefined;
+      const windowsRuntime = platform === 'win32'
+        ? inspectWindowsKeyEnvironment({ resources })
+        : undefined;
+      return {
+        ...report,
+        host,
+        ...(platform === 'darwin' ? { sipStatus, macKeyFlow: macArch?.macKeyFlow, ...(intelRuntime ? { intelRuntime } : {}) } : {}),
+        ...(platform === 'win32' && windowsRuntime ? { windowsRuntime } : {}),
+        pathMode: configuredRoot ? 'custom' : 'default',
+        layout: accounts.length ? 'found' : report.code || 'not_readable',
+      };
     } finally { selecting = false; }
   });
   handle('bridge:wx-discover', async () => {
     if (busy || closing || selecting) return status();
     selecting = true;
     configuredRoot = null;
-    try { return await discover(defaultRoot); } finally { selecting = false; }
+    try { return platform === 'win32' ? await discoverDefaultWin() : await discover(defaultRoot); } finally { selecting = false; }
   });
   handle('bridge:wx-select', async () => {
     if (busy || closing || selecting) return status();
@@ -218,7 +273,7 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
     busy = true;
     try {
       const { directory, key } = load();
-      try { await access(readerBin, readerAccessMode); } catch { throw new Error('reader_unavailable'); }
+      try { await access(readerBin, readerAccessMode); } catch (error) { throw new Error(error.code === 'ENOENT' ? 'reader_missing' : 'reader_unavailable'); }
       const next = await openSource({ directory, key, resources, direct: true });
       if (closing) { await next.stop(); return { ok: false }; }
       if (requireSave) { try { credentials.remember(directory,key); } catch (error) { await next.stop(); throw error; } }
@@ -254,7 +309,7 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
       return { ok: true, ...status(), warning };
     } catch(e){
       permissionDenied=denied(e);
-      return {ok:false,...status(),...(permissionDenied?{code:'permission_denied'}:{}),error:failure[e.code]||failure[e.message]||'无法读取微信账号，请检查权限及微信版本。'};
+      return {ok:false,...status(),...verificationFailure(e)};
     }
     finally { busy = false; }
   }
@@ -262,9 +317,58 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
     const directory = Number.isInteger(index) ? accounts[index]?.directory : null;
     if (!directory) return { ...status(), ok: false, error: '请先选择一个微信账号。' };
     return connect(() => ({ directory, key }), remember === true).then((result) => {
-      if (result.ok) { restoreState = 'idle'; restoreError = null; }
+      if (result.ok) { restoreState = 'idle'; restoreError = null; publish(); }
       return { ...result, ...status() };
     });
+  });
+  handle('bridge:wx-auto-key', async (_event, index, remember) => {
+    if (!['win32', 'darwin'].includes(platform)) return { ...status(), ok: false, error: '当前系统不支持自动获取密钥。' };
+    const directory = Number.isInteger(index) ? accounts[index]?.directory : null;
+    if (!directory) return { ...status(), ok: false, error: '请先选择一个微信账号。' };
+    if (busy || closing || selecting || autoKeyJob) return { ...status(), ok: false, error: '请等当前操作完成。' };
+    const emitStatus = (message, raw) => {
+      if (!closing) onKeyStatus({ message, phase: raw?.phase || '' });
+    };
+    const job = platform === 'win32'
+      ? autoKey({ resources, timeoutMs: 60000, onStatus: emitStatus })
+      : macAutoKey({ resources, accountRoot: directory, userDataDir, logDir, timeoutMs: 60000, onStatus: emitStatus });
+    autoKeyJob = job;
+    let extracted;
+    try { extracted = await job.promise; }
+    finally { if (autoKeyJob === job) autoKeyJob = null; }
+    if (closing) return { ...status(), ok: false, error: '应用正在关闭。' };
+    if (!extracted?.ok || !extracted.key) {
+      return { ...status(), ok: false, code: extracted?.code || 'timeout', error: extracted?.error || '未能自动获取数据库密钥。' };
+    }
+    const result = await connect(() => ({ directory, key: extracted.key }), remember === true);
+    if (result.ok) {
+      restoreState = 'idle';
+      restoreError = null;
+      publish();
+      return { ...result, ...status() };
+    }
+    if (['db_open_failed', 'invalid_key'].includes(result.code)) {
+      return {
+        ...status(),
+        ok: false,
+        code: 'account_mismatch',
+        error: '获取到的密钥与所选账号不匹配（或选择的账号目录有误）。请确认微信客户端当前登录的是所选账号后重试。',
+      };
+    }
+    return { ...result, ...status() };
+  });
+  handle('bridge:wx-install-intel-runtime', async () => {
+    if (platform !== 'darwin') return { ok: false, error: '仅 Intel Mac 需要准备此组件。' };
+    if (busy || closing || selecting || autoKeyJob) return { ok: false, error: '请等当前操作完成。' };
+    return installIntelKeyRuntime({
+      resources,
+      userDataDir,
+      onStatus: (message, raw) => { if (!closing) onKeyStatus({ message, phase: raw?.phase || '' }); },
+    });
+  });
+  handle('bridge:wx-auto-key-cancel', () => {
+    autoKeyJob?.cancel();
+    return { ok: true };
   });
   async function reconnect() {
     const result = await connect(() => {
@@ -433,7 +537,7 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
     busy = true;
     let test;
     try {
-      try { await access(readerBin, readerAccessMode); } catch { throw new Error('reader_unavailable'); }
+      try { await access(readerBin, readerAccessMode); } catch (error) { throw new Error(error.code === 'ENOENT' ? 'reader_missing' : 'reader_unavailable'); }
       test = await openSource({directory,key,resources,direct:true});
       if (closing) return {ok:false,error:'应用正在关闭。'};
       const token = randomUUID();
@@ -441,7 +545,7 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
       keyProof = proof;
       setTimeout(()=>{ if (keyProof===proof) keyProof=null; },300000).unref();
       return {ok:true,token};
-    } catch (error) { return {ok:false,error:failure[error.code] || failure[error.message] || failure.db_read_failed}; }
+    } catch (error) { return {ok:false,...verificationFailure(error)}; }
     finally { try { await test?.stop(); } finally { busy=false; } }
   });
   const offsetOf = (x) => Number.isSafeInteger(x) && x >= 0 && x <= 100000 ? x : 0;
@@ -519,6 +623,7 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
     if(!event?.senderFrame||event.sender!==window()?.webContents||event.senderFrame!==event.sender.mainFrame)return {ok:false,error:'此操作不可用。'};
     if(!input?.connectionId||input.connectionId!==connectionId)return stale();
     if(typeof input.chatId!=='string'||!input.chatId||input.chatId.length>512||typeof input.id!=='string'||!(/^[a-f0-9]{32}$/.test(input.id))||!['play','transcribe'].includes(input.action))return {ok:false,error:'语音引用无效。'};
+    if(input.action==='transcribe'&&process.platform!=='darwin')return {ok:false,error:failure.voice_transcribe_unavailable};
     return read(async(s)=>{
       return readVoiceAsset(s,input,input.action==='transcribe');
     });
@@ -649,7 +754,7 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
   return {
     restore,
     status,
-    stop: async () => { closing = true; await close(); },
+    stop: async () => { closing = true; autoKeyJob?.cancel(); await close(); },
     current: () => ({ service: source?.ready() ? source : null, readyAt: connectionId, account:unreadAccount, mode:'local' }),
   };
 }

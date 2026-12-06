@@ -208,7 +208,7 @@ function registerBackup({ipcMain,window,dialog,shell,home,sourceFor,foregroundBu
       }
       url.hash=fragment.toString();await shell.openExternal(url.href);return;
     }
-    const error=await shell.openPath(target);if(error)throw new Error('无法打开档案，请在 Finder 中检查目录。');
+    const error=await shell.openPath(target);if(error)throw new Error('无法打开档案，请在文件夹中检查目录。');
   });
   handle('recover',async ({id,mode}={})=>{
     if(active||maintenance)throw new Error('请先停止运行中的归档。');const p=known(id);

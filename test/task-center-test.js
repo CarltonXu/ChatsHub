@@ -93,7 +93,7 @@ test('refresh keeps selected record and scrolled detail and exposes the full fil
   assert.equal($('taskPage').textContent,'共 36 条');
   assert.equal($('taskList').children.find(b=>b.attrs['aria-pressed']==='true').dataset.taskId,record);
   assert.equal($('taskDetail').scrollTop,80);assert.match(texts($('taskDetail')),/\/downloads\/项目 10\.html/);
-  assert.deepEqual($('taskDetailActions').children.map(el=>el.textContent),['打开文件','在 Finder 中显示','移除记录']);
+  assert.deepEqual($('taskDetailActions').children.map(el=>el.textContent),['打开文件','在文件夹中显示','移除记录']);
 });
 
 test('summary preview uses the scoped history API and discards stale results on source change',async()=>{

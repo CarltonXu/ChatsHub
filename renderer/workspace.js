@@ -889,8 +889,8 @@ function bindWorkspace() {
     if (!exportCompletedJobId) return;
     try {
       const r = await window.bridge.showExportTask(exportCompletedJobId);
-      if (r && !r.ok) notifyApp(r.error || '无法在 Finder 中显示导出文件。', 'error');
-    } catch { notifyApp('无法在 Finder 中显示导出文件。', 'error'); }
+      if (r && !r.ok) notifyApp(r.error || '无法在文件夹中显示导出文件。', 'error');
+    } catch { notifyApp('无法在文件夹中显示导出文件。', 'error'); }
   };
   window.bridge.onExportProgress?.((event) => {
     const {id,stage,phase,done,processed,total,percent,phasePercent,detail,indeterminate: unknown} = event;

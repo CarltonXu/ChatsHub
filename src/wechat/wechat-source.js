@@ -1,6 +1,7 @@
 'use strict';
 
 const fs = require('node:fs/promises');
+const fsSync = require('node:fs');
 const { constants } = require('node:fs');
 const path = require('node:path');
 const { limiter } = require('../archive/media-scheduler');
@@ -75,14 +76,75 @@ function message(row, groupId, names, avatars, parsed, groupNames) {
     ...(label ? { label } : {}), ...(quote ? { quote } : {}), ...(mentions.length ? { mentions } : {}), ...(avatars ? { avatarUrl: avatars.get(sender) || null } : {}), hasMedia: !!document || type === 3 || type === 34 || type === 43 || type === 47, body };
 }
 
-async function accountDatabase(directory) {
+function isAsciiPath(value) {
+  return /^[\x20-\x7e]+$/.test(value);
+}
+
+function cleanAccountName(dirName) {
+  const trimmed = String(dirName || '').trim();
+  if (/^wxid_/i.test(trimmed)) {
+    const match = /^(wxid_[^_]+)/i.exec(trimmed);
+    if (match) return match[1];
+  }
+  return trimmed.replace(/_[a-zA-Z0-9]{4}$/, '');
+}
+
+function resolveWindowsNativeAccountRoot(accountRoot, { platform = process.platform, publicRoot } = {}) {
+  if (platform !== 'win32' || isAsciiPath(accountRoot)) return accountRoot;
+  const candidatePublic = [
+    publicRoot,
+    process.env.PUBLIC,
+    path.join(process.env.SystemDrive || 'C:', 'Users', 'Public'),
+  ].map((candidate) => String(candidate || '').trim()).find((candidate) => candidate && isAsciiPath(candidate));
+  if (!candidatePublic) return accountRoot;
+  const canonicalAccount = fsSync.realpathSync.native ? fsSync.realpathSync.native(accountRoot) : fsSync.realpathSync(accountRoot);
+  const bridgeId = createHash('sha256').update(path.resolve(accountRoot).toLowerCase()).digest('hex').slice(0, 24);
+  const bridgeRoot = path.join(candidatePublic, 'ChatsHub', 'path-bridges');
+  const bridgePath = path.join(bridgeRoot, bridgeId);
+  try {
+    fsSync.mkdirSync(bridgeRoot, { recursive: true });
+    if (fsSync.existsSync(bridgePath)) {
+      try {
+        const existingTarget = fsSync.realpathSync.native ? fsSync.realpathSync.native(bridgePath) : fsSync.realpathSync(bridgePath);
+        if (path.resolve(existingTarget).toLowerCase() === path.resolve(canonicalAccount).toLowerCase()) return bridgePath;
+      } catch {}
+      fsSync.rmSync(bridgePath, { recursive: true, force: true });
+    }
+    fsSync.symlinkSync(path.resolve(accountRoot), bridgePath, 'junction');
+    return bridgePath;
+  } catch (error) {
+    console.warn('[wechat] 无法为非 ASCII 数据目录建立 native 路径别名:', error?.message || error);
+    return accountRoot;
+  }
+}
+
+async function resolveSessionDbRelative(root) {
+  const candidates = [
+    path.join('db_storage', 'session', 'session.db'),
+    path.join('db_storage', 'session.db'),
+  ];
+  for (const rel of candidates) {
+    const full = path.join(root, rel);
+    try {
+      if ((await fs.stat(full)).isFile()) {
+        await fs.access(full, constants.R_OK);
+        return { db: full, rel };
+      }
+    } catch (error) {
+      if (!['ENOENT', 'ENOTDIR'].includes(error?.code)) throw error;
+    }
+  }
+  throw new Error('account_directory');
+}
+
+async function accountDatabase(directory, options = {}) {
   const resolved = await fs.realpath(directory);
   const root = path.basename(resolved) === 'db_storage' ? path.dirname(resolved) : resolved;
-  const db = path.join(root, 'db_storage', 'session', 'session.db');
-  if (!(await fs.stat(db)).isFile()) throw new Error('account_directory');
-  await fs.access(db, constants.R_OK);
-  const account = path.basename(root).replace(/_[a-zA-Z0-9]{4}$/, '');
-  return { db, account, root };
+  const { db, rel } = await resolveSessionDbRelative(root);
+  const nativeRoot = resolveWindowsNativeAccountRoot(root, options);
+  const nativeDb = nativeRoot === root ? db : path.join(nativeRoot, rel);
+  const account = cleanAccountName(path.basename(root));
+  return { db, nativeDb, account, root, nativeRoot };
 }
 
 async function listWechatAccounts(directory) {
@@ -159,25 +221,26 @@ async function createWechatSource({ directory, resources, staging, key, reader, 
   const images = new Map(), videos = new Map(), documents = new Map(), stickers = new Map(), voices = new Map();
   const stop = async () => { active = false; await Promise.allSettled([...exportReaders].map((worker) => worker.stop())); for (const job of [foreground, ...background]) job?.reject(new Error('source_changed')); foreground = undefined; background.length = 0; await nativeReader?.stop(); await running; key = ''; imageKeys?.aes.fill(0); imageKeys = undefined; images.clear(); videos.clear(); documents.clear(); stickers.clear(); voices.clear(); if (temp) await fs.rm(temp, { recursive: true, force: true }); };
   try {
-    let db, account, root;
-    if (direct) ({ db, account, root } = await accountDatabase(directory));
+    let db, nativeDb, account, root, nativeRoot;
+    if (direct) ({ db, nativeDb, account, root, nativeRoot } = await accountDatabase(directory));
     else {
       await fs.mkdir(staging, { recursive: true, mode: 0o700 });
       temp = await fs.mkdtemp(path.join(staging, 'snapshot-'));
-      db = await stageSnapshot(directory, temp);
+      db = nativeDb = await stageSnapshot(directory, temp);
     }
-    if (!reader && key) nativeReader = createWechatReader({ resources, db, key, account });
+    if (!reader && key) nativeReader = createWechatReader({ resources, db: nativeDb, key, account });
     const query = reader || (nativeReader
       ? (_resources, _db, _key, action, id, limit, offset, _account, extra) => nativeReader.query(action, id, limit, offset, extra)
       : await createPlainReader(db));
     const videoIndex=direct?createWechatVideoIndex(root):null;
     const videoHardlinks=new Map();
     const videoHardlinkDb=direct?path.join(root,'db_storage','hardlink','hardlink.db'):null;
+    const nativeHardlinkDb=direct?path.join(nativeRoot,'db_storage','hardlink','hardlink.db'):null;
     const hasVideoHardlinks=async()=>!!videoHardlinkDb&&await fs.realpath(videoHardlinkDb).catch(()=>null)===videoHardlinkDb;
     async function resolveVideoMapping(digest){
       if(videoHardlinks.has(digest))return videoHardlinks.get(digest);
       if(!await hasVideoHardlinks())return null;
-      const record=await read(()=>query(resources,db,key,'video-path',digest,0,0,account,videoHardlinkDb));
+      const record=await read(()=>query(resources,nativeDb,key,'video-path',digest,0,0,account,nativeHardlinkDb));
       if(/^[a-f0-9]{32}$/i.test(record?.resolved_md5||'')){
         videoHardlinks.set(digest,record);
         if(videoHardlinks.size>1024)videoHardlinks.delete(videoHardlinks.keys().next().value);
@@ -503,10 +566,11 @@ async function createWechatSource({ directory, resources, staging, key, reader, 
               check();
               const file = path.join(scanRoot,entry.name);
               if (await fs.realpath(file) !== file) throw new Error();
-              const table = await worker.query('archive-has-table',selector,0,0,file);
+              const nativeFile = nativeRoot === root ? file : path.join(nativeRoot, 'db_storage', 'message', entry.name);
+              const table = await worker.query('archive-has-table',selector,0,0,nativeFile);
               if (!table.length) continue;
               if (table.length !== 1 || Number(table[0].found) !== 1) throw new Error();
-              const rows = await worker.query('archive-count',selector,0,0,file);
+              const rows = await worker.query('archive-count',selector,0,0,nativeFile);
               const count = Number(rows[0]?.count);
               if (rows.length !== 1 || !Number.isSafeInteger(count) || count < 0) throw new Error();
               expected += count; found++;
@@ -536,15 +600,15 @@ async function createWechatSource({ directory, resources, staging, key, reader, 
           if (row.category === 'audio') throw new Error('voice_unsupported');
           if (!record) throw new Error(({sticker:'sticker_reference_missing',image:'image_reference_missing',video:'video_reference_missing',document:'document_reference_missing'})[row.type] || 'media_unsupported');
           if (row.type === 'sticker' && backup) throw new Error('media_unsupported');
-          if (row.type === 'sticker') return {dataUrl:await stickers.resolve(root,{ ...record, resolveUrl:async () => (await lookupAsset('sticker-url',record.md5,root))?.url || '', signal,timing })};
+          if (row.type === 'sticker') return {dataUrl:await stickers.resolve(root,{ ...record, resolveUrl:async () => (await lookupAsset('sticker-url',record.md5,nativeRoot))?.url || '', signal,timing })};
           if (row.category === 'document') return locateWechatDocument(root,record,{current:()=>active&&!signal?.aborted,readDirectory:archiveDirectory});
           if (row.category === 'image') {
-            const image=await loadWechatImage(root,record, (id) => lookupAsset('image-path',id,root), imageKeys,{original:backup,preserveWxgf:backup,readDirectory:archiveDirectory,readMonths:archiveMonths,heavy,timing,signal});
+            const image=await loadWechatImage(root,record, (id) => lookupAsset('image-path',id,nativeRoot), imageKeys,{original:backup,preserveWxgf:backup,readDirectory:archiveDirectory,readMonths:archiveMonths,heavy,timing,signal});
             return typeof image==='string'?{dataUrl:image}:image;
           }
           if (row.category === 'video') {
             const hasMapping=await hasVideoHardlinks();
-            const v = await locateWechatVideo(root,record, (id) => hasMapping?lookupAsset('video-path',id,videoHardlinkDb):null,signal,{index:videoIndex,memoHash:memoVideoHash,heavy});
+            const v = await locateWechatVideo(root,record, (id) => hasMapping?lookupAsset('video-path',id,nativeHardlinkDb):null,signal,{index:videoIndex,memoHash:memoVideoHash,heavy});
             return {file:v.file,ext:'mp4',mime:'video/mp4'};
           }
           return null;
@@ -570,7 +634,7 @@ async function createWechatSource({ directory, resources, staging, key, reader, 
     });
     return {
       ready: () => active,
-      monitorChanges: direct && nativeReader ? notify=>startWechatMonitor({resources,db,key,account},notify) : undefined,
+      monitorChanges: process.platform !== 'win32' && direct && nativeReader ? notify=>startWechatMonitor({resources,db,key,account},notify) : undefined,
       conversationPagination: true,
       messagePagination: true,
       workspaceSearch,
@@ -839,7 +903,7 @@ async function createWechatSource({ directory, resources, staging, key, reader, 
               if (Date.now() > deadline) break;
               try {
                 const asset = await loadWechatImage(root,imageLocator(row,time,chatId,parsed.content),
-                  (digest)=>query(resources,db,key,'image-path',digest,0,0,account,root),trial || imageKeys,
+                  (digest)=>query(resources,db,key,'image-path',digest,0,0,account,nativeRoot || root),trial || imageKeys,
                   {details:true,requireEncrypted:!!candidate,validate});
                 return {...asset,time,scanned:rows.length};
               } catch (error) { reasons.add(error.code || error.message); }
@@ -854,7 +918,7 @@ async function createWechatSource({ directory, resources, staging, key, reader, 
           await readMessages(chatId,100,0,{range:{from:timestamp,until:timestamp+1}});
         const record = images.get(id);
         if (!record || record.chatId !== chatId) throw new Error('image_not_loaded');
-        return loadWechatImage(root, record, (digest) => read(() => query(resources, db, key, 'image-path', digest, 0, 0, account, root)),
+        return loadWechatImage(root, record, (digest) => read(() => query(resources, db, key, 'image-path', digest, 0, 0, account, nativeRoot || root)),
           imageKeys, { original, preferPreview:!original, details:true });
       },
       async messageAvatars(id, usernames) {
@@ -890,7 +954,7 @@ async function createWechatSource({ directory, resources, staging, key, reader, 
           ...record,
           resolveUrl: async () => {
             if (!record.md5) return '';
-            const result = await read(() => query(resources, db, key, 'sticker-url', record.md5, 0, 0, account, root));
+            const result = await read(() => query(resources, db, key, 'sticker-url', record.md5, 0, 0, account, nativeRoot || root));
             return result?.url || '';
           },
         };
@@ -914,7 +978,17 @@ async function createWechatSource({ directory, resources, staging, key, reader, 
           await readMessages(chatId,100,0,{range:{from:timestamp,until:timestamp+1}});
         const record=voices.get(id);
         if(!active||!record||record.chatId!==chatId)throw new Error('voice_reference_missing');
-        return readVoice(root,record,(action,chat,time,local,extra)=>read(()=>query(resources,db,key,action,chat,time,local,account,extra)));
+        return readVoice(root,record,(action,chat,time,local,extra)=>{
+          if (action === 'voice-shard' && nativeRoot && nativeRoot !== root && typeof extra === 'string') {
+            const sep = extra.indexOf(':');
+            if (sep > 0) {
+              const file = extra.slice(sep + 1);
+              const rel = path.relative(root, file);
+              if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) extra = `${extra.slice(0, sep)}:${path.join(nativeRoot, rel)}`;
+            }
+          }
+          return read(()=>query(resources,db,key,action,chat,time,local,account,extra));
+        });
       },
       async video(id, chatId, { refresh=false, timestamp }={}) {
         if(direct && !videos.has(id) && ids.has(chatId) && Number.isInteger(timestamp) && timestamp>0 && timestamp<2147483647)
@@ -936,4 +1010,4 @@ async function probeWechatAccount(directory) {
   await file.close();
 }
 
-module.exports = { createWechatSource, listWechatAccounts, probeWechatAccount };
+module.exports = { createWechatSource, listWechatAccounts, probeWechatAccount, resolveWindowsNativeAccountRoot, cleanAccountName };

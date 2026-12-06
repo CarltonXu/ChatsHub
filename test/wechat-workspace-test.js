@@ -40,6 +40,7 @@ async function main() {
   let voiceMode=false;
   let unreadCounts;
   const bridge={
+    platform:'darwin',
     wxStatus:async()=>({connected:false,saved:true,hasRuntime:true,restoreState:'connecting',connectionId:null}),
     onWxStatus:(cb)=>{onStatus=cb;},
     onWxDataChanged:(cb)=>{onDataChanged=cb;},
@@ -384,6 +385,27 @@ async function main() {
   assert.equal($('wxDbSave').disabled,false);
   field.oninput();
   assert.equal($('wxDbSave').disabled,true);
+  const selectedAccount = {connected:false,hasRuntime:true,accounts:['账号 A'],connectionId:null};
+  onStatus(selectedAccount);
+  ctx.document.activeElement = null;
+  $('wxForm').querySelectorAll = () => [];
+  $('wxAccount').value = '0';
+  bridge.wxCheckPermission = async () => ({ok:true});
+  await $('wxAccount').onchange();
+  await tick();
+  const enteredKey = 'f'.repeat(64);
+  bridge.wxOpen = async (index,key) => {
+    assert.equal(index,0);
+    assert.equal(key,enteredKey);
+    return {...selectedAccount,ok:false,error:'读取库未能初始化（reader_init_failed）'};
+  };
+  $('wxKey').value = enteredKey;
+  await $('wxForm').onsubmit({preventDefault(){}});
+  assert.equal($('wxStepVerifyState').textContent,'连接失败');
+  assert.match($('wxVerifyNote').textContent,/reader_init_failed/);
+  assert.equal($('wxKey').value,'');
+  $('wxKey').oninput();
+  assert.equal($('wxVerifyNote').textContent,'');
   console.log('WeChat workspace: startup-driven list fetch, thread IPC + bubbles, refresh reuse, retry and account isolation.');
 }
 main().catch((err)=>{console.error(err);process.exitCode=1;});

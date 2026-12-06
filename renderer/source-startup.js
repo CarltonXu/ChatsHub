@@ -19,8 +19,11 @@ function sourceStartupState(provider, status) {
 function decideSourceStartup({ whatsapp, wechat, preferences = {}, wait = true }) {
   if (wait && (!whatsapp || !wechat)) return null;
   const states = { whatsapp:sourceStartupState('whatsapp',whatsapp), wechat:sourceStartupState('wechat',wechat) };
-  const configured = preferences.configured || whatsapp?.savedSource || wechat?.saved || sourceProviders.some(p=>states[p]==='ready');
-  if (!configured && whatsapp && wechat) return { page:'setup' };
+  const configured = preferences.configured || wechat?.saved || (whatsapp?.source === 'desktop' && whatsapp.savedSource) || sourceProviders.some(p=>states[p]==='ready');
+  if (!configured && !preferences.onboardingDismissed && whatsapp && wechat) {
+    if (states.whatsapp === 'pending') return null;
+    return { page:'setup' };
+  }
   const preferred = sourceProviders.includes(preferences.preferred) ? preferences.preferred : null;
   const available = sourceProviders.find(p=>states[p]==='ready');
   const pending = sourceProviders.find(p=>states[p]==='pending');
@@ -32,8 +35,8 @@ function decideSourceStartup({ whatsapp, wechat, preferences = {}, wait = true }
 function readSourceView(storage) {
   try {
     const parsed=JSON.parse(storage.getItem(SOURCE_VIEW_KEY)||'{}');
-    return { configured:parsed?.configured===true, preferred:sourceProviders.includes(parsed?.preferred)?parsed.preferred:null };
-  } catch { return {configured:false,preferred:null}; }
+    return { configured:parsed?.configured===true, onboardingDismissed:parsed?.onboardingDismissed===true, preferred:sourceProviders.includes(parsed?.preferred)?parsed.preferred:null };
+  } catch { return {configured:false,onboardingDismissed:false,preferred:null}; }
 }
 
 if (typeof module !== 'undefined') module.exports = { sourcePermissionDenied, sourceStartupState, decideSourceStartup, readSourceView };
