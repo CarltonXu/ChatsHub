@@ -26,10 +26,15 @@ async function main() {
     document:{getElementById:get,createElement:()=>element()},window,
     Option:class {constructor(text,value){this.text=text;this.value=value;}},URLSearchParams,
   });
-  assert.deepEqual(get('apiEndpointList').children.map(row=>row.children[1].children[0].textContent),['最近活跃会话','查找联系人与群','读取消息','搜索历史']);
-  get('apiCategories').children.find(({textContent})=>textContent==='会话目录').onclick();
   assert.deepEqual(get('apiEndpointList').children.map(row=>row.children[1].children[0].textContent),['最近活跃会话','查找联系人与群','查找群聊','解析会话标识','群成员快照']);
-  get('apiCategories').children.find(({textContent})=>textContent==='调试').onclick();
+  get('apiCategories').children.find(({textContent})=>textContent==='导出与报告').onclick();
+  assert.deepEqual(get('apiEndpointList').children.map(row=>row.children[1].children[0].textContent),['导出会话','导出群聊','会话证据底稿']);
+  get('apiCatalogSearch').value='voice-transcribe';
+  get('apiCatalogSearch').events.input?.();
+  assert.deepEqual(get('apiEndpointList').children.map(row=>row.children[1].children[0].textContent),['语音转写']);
+  get('apiCatalogSearch').value='';
+  get('apiCatalogSearch').events.input?.();
+  get('apiCategories').children.find(({textContent})=>textContent==='系统与能力').onclick();
   const open = () => get('apiEndpointList').children[0].children[2].onclick();
   open();
   assert.equal(get('apiConsole').dataset.panel,'request');
@@ -56,6 +61,9 @@ async function main() {
   assert.equal(get('apiConsoleElapsed').textContent,'15 ms');
   assert.match(get('apiConsoleRunNote').textContent,/80 KiB.*20/);
   assert.equal(get('apiConsoleRun').disabled,false);
+  assert.equal(get('apiConsoleCopyResult').hidden,false);
+  await get('apiConsoleCopyResult').onclick();
+  assert.equal(copied,'{"ok":true}');
   get('apiConsoleRequestView').onclick();
   assert.equal(get('apiConsole').dataset.panel,'request');
   assert.equal(get('apiConsoleOpenAudit').hidden,false);
@@ -70,8 +78,8 @@ async function main() {
   settle({ok:true,status:200,elapsed:18,body:'stale response'});
   await again;
   assert.equal(get('apiConsoleResult').textContent,'');
-  get('apiCategories').children.find(({textContent})=>textContent==='常用').onclick();
-  get('apiEndpointList').children[3].children[2].onclick();
+  get('apiCategories').children.find(({textContent})=>textContent==='消息与检索').onclick();
+  get('apiEndpointList').children[1].children[2].onclick();
   const first=get('apiConsoleForm').onsubmit({preventDefault(){}});
   settle({ok:true,body:JSON.stringify({hits:[],nextCursor:'fixture-cursor',coverage:{scanned:3000,state:'in_progress'}})});
   await first;

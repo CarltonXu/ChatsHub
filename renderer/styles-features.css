@@ -213,13 +213,6 @@
 @media(max-width:650px){.unified-search-form{grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto}.unified-keyword{grid-column:1/-1}.unified-hit{padding:10px 16px}.unified-status-bar,.unified-search .dialog-actions{padding-inline:16px}}
 
 .kbd-hint { display:inline-block; padding:1px 6px; margin-inline-start:6px; border:1px solid var(--control-line); border-radius:5px; background:var(--raised); color:var(--ink-soft); font-family:var(--mono); font-size:11px; font-weight:500; line-height:1.4; vertical-align:middle; }
-.api-topology-drawer { margin:12px 0 18px; border:1px solid var(--line); border-radius:10px; background:var(--preview-surface); }
-.api-topology-drawer > summary { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:10px 14px; cursor:pointer; font-size:13px; font-weight:500; list-style:none; }
-.api-topology-drawer > summary::-webkit-details-marker { display:none; }
-.api-topology-drawer > summary::before { content:'▸'; margin-inline-end:6px; color:var(--ink-faint); transition:transform 120ms var(--ease); }
-.api-topology-drawer[open] > summary::before { transform:rotate(90deg); }
-.api-topology-drawer > summary > span:first-child { margin-inline-end:auto; }
-.api-topology-drawer .api-reader-route { margin:0; border:0; border-top:1px solid var(--line); border-radius:0 0 10px 10px; }
 
 .confirm-dialog { width:min(440px,calc(100vw - 32px)); }
 .confirm-body { padding:16px 22px 18px; display:grid; gap:8px; }

@@ -29,7 +29,7 @@ function watchWechatChanges(directory, notify, watchDirectory = watch) {
   return () => { for (const watcher of watchers) watcher.close(); };
 }
 
-function registerWechat({ ipcMain, dialog, window, shell, registry, resources, credentials, mediaCredentials, videos, stickers, validateMediaSample, documentsDir, userDataDir, logDir, platform = process.platform, autoKey = startWindowsAutoKey, macAutoKey = startMacAutoKey, onKeyStatus = () => {}, onSearchProgress = () => {}, onStatus = () => {}, onChange = () => {}, onShareChange = () => {}, openSource = createWechatSource }) {
+function registerWechat({ ipcMain, dialog, window, shell, registry, resources, credentials, mediaCredentials, videos, stickers, validateMediaSample, documentsDir, userDataDir, logDir, platform = process.platform, logLine = () => {}, autoKey = startWindowsAutoKey, macAutoKey = startMacAutoKey, onKeyStatus = () => {}, onSearchProgress = () => {}, onStatus = () => {}, onChange = () => {}, onShareChange = () => {}, openSource = createWechatSource }) {
   let source, unregister, accounts = [], busy = false, closing = false, connectionId = null, unreadAccount = null;
   let restoreState='idle',restoreError=null,restoreStarted=false,permissionDenied=false;
   const denied=e=>['EACCES','EPERM','permission_denied'].includes(e?.code||e?.message);
@@ -205,7 +205,10 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
     try { accounts = await listWechatAccounts(directory); return status(); }
     catch (e) {
       accounts = [];
-      return { ...status(), ok: false, code: ['EACCES', 'EPERM'].includes(e.code) ? 'permission_denied' : 'not_readable', error: failure[e.code] || failure[e.message] || '无法读取微信账号目录。' };
+      const code = ['EACCES', 'EPERM'].includes(e.code) ? 'permission_denied' : 'not_readable';
+      const errMsg = failure[e.code] || failure[e.message] || '无法读取微信账号目录。';
+      logLine(`[wechat] 检测账号目录失败 · ${code} · ${errMsg}`);
+      return { ...status(), ok: false, code, error: errMsg };
     }
   };
   const discoverDefaultWin = async () => {
@@ -271,6 +274,7 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
   async function connect(load, remember, requireSave = false) {
     if (busy || closing || selecting) return { ...status(), ok: false, error: '请等当前操作完成。' };
     busy = true;
+    const startedAt = Date.now();
     try {
       const { directory, key } = load();
       try { await access(readerBin, readerAccessMode); } catch (error) { throw new Error(error.code === 'ENOENT' ? 'reader_missing' : 'reader_unavailable'); }
@@ -306,10 +310,13 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
         catch { warning = '已连接，但系统安全存储不可用，本次未记住连接。'; }
       }
       if (credentials?.apiAccess?.(activeDirectory)) unregister = shareAdapter(source);
+      logLine(`[wechat] 数据库已连接（用时 ${Date.now() - startedAt} ms${unregister ? ' · API 已开放' : ''}）`);
       return { ok: true, ...status(), warning };
     } catch(e){
       permissionDenied=denied(e);
-      return {ok:false,...status(),...verificationFailure(e)};
+      const fail = verificationFailure(e);
+      logLine(`[wechat] 数据库连接失败 · ${fail.code || e?.code || 'error'} · ${fail.error || e?.message || '验证失败'}`);
+      return {ok:false,...status(),...fail};
     }
     finally { busy = false; }
   }
@@ -338,7 +345,10 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
     finally { if (autoKeyJob === job) autoKeyJob = null; }
     if (closing) return { ...status(), ok: false, error: '应用正在关闭。' };
     if (!extracted?.ok || !extracted.key) {
-      return { ...status(), ok: false, code: extracted?.code || 'timeout', error: extracted?.error || '未能自动获取数据库密钥。' };
+      const code = extracted?.code || 'timeout';
+      const errMsg = extracted?.error || '未能自动获取数据库密钥。';
+      logLine(`[wechat] 自动取钥未完成 · ${code} · ${errMsg}`);
+      return { ...status(), ok: false, code, error: errMsg };
     }
     const result = await connect(() => ({ directory, key: extracted.key }), remember === true);
     if (result.ok) {
@@ -348,6 +358,7 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
       return { ...result, ...status() };
     }
     if (['db_open_failed', 'invalid_key'].includes(result.code)) {
+      logLine('[wechat] 自动取钥校验失败 · account_mismatch · 获取到的密钥与所选账号不匹配');
       return {
         ...status(),
         ok: false,
@@ -389,6 +400,8 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
     if (closing) return;
     restoreState = result.ok ? 'restored' : 'failed';
     restoreError = result.ok ? result.warning || null : result.error || failure.saved_unavailable;
+    if (result.ok) logLine('[wechat] 启动已自动恢复微信连接', { detail: true });
+    else logLine(`[wechat] 启动恢复微信连接失败 · ${result.code || 'failed'} · ${restoreError}`);
     publish();
   }
   handle('bridge:wx-reconnect', reconnect);

@@ -8,7 +8,8 @@ function buildApiWorkbench() {
   const elapsed=el('apiConsoleElapsed'), copyNote=el('apiConsoleCopyNote');
   const contextHits=el('apiConsoleContextHits');
   const openAudit=el('apiConsoleOpenAudit'), mediaRef=el('apiConsoleMediaRef'), image=el('apiConsoleImage'), nextPage=el('apiConsoleNextCursor');
-  const resetEvidence=()=>{contextHits.hidden=true;contextHits.replaceChildren();image.hidden=true;image.src='';nextPage.hidden=true;nextPage.onclick=null;};
+  const copyResult=el('apiConsoleCopyResult'), searchInput=el('apiCatalogSearch');
+  const resetEvidence=()=>{contextHits.hidden=true;contextHits.replaceChildren();image.hidden=true;image.src='';nextPage.hidden=true;nextPage.onclick=null;if(copyResult){copyResult.hidden=true;copyResult.onclick=null;}};
   const requestView=el('apiConsoleRequestView'), responseView=el('apiConsoleResponseView');
   const narrow=window.matchMedia('(max-width: 920px)');
   function view(panel) {
@@ -19,7 +20,7 @@ function buildApiWorkbench() {
   requestView.onclick=()=>view('request');
   responseView.onclick=()=>view('response');
   const lookup=el('apiConsoleLookup'), choices=el('apiConsoleConversations'), load=el('apiConsoleLoad');
-  let active='常用', ep, revision=0, lookupRevision=0, busy=false;
+  let active='会话与联系人', ep, revision=0, lookupRevision=0, busy=false;
   const input = () => ({id:ep.id,params:{sourceId:source.value,conversationId:chat.value,mediaRef:mediaRef.value.replace(/^\/api\/v2\/media\//,'')},payload:payload.value});
   const quote = (s) => `'${s.replaceAll("'", "'\\''")}'`;
   const draft = () => {
@@ -125,6 +126,10 @@ function buildApiWorkbench() {
       elapsed.textContent=Number.isFinite(r.elapsed) ? `${r.elapsed} ms` : '';
       status.dataset.state=r.ok ? 'ok' : 'error';
       result.textContent=r.body || r.summary || '（空响应）';
+      if(copyResult&&(r.body||r.summary)){
+        copyResult.hidden=false;
+        copyResult.onclick=async()=>{try{await window.bridge.copyText(result.textContent);if(current===revision)note.textContent='已复制响应正文。';}catch{if(current===revision)note.textContent='复制响应失败，可手动选择正文。';}};
+      }
       if(r.image&&/^data:image\/(jpeg|png|gif|webp|avif);base64,/.test(r.image)){image.src=r.image;image.hidden=false;}
       let continuationNote='';
       if(r.ok&&ep.id==='evidence-search')try{
@@ -154,20 +159,31 @@ function buildApiWorkbench() {
   };
   el('apiConsoleForm').onsubmit=submit;
   dialog.addEventListener('close',()=>{ revision++; lookupRevision++; resetEvidence(); result.textContent=''; choices.replaceChildren(); chat.value=''; payload.value=''; });
-  const tabs=el('apiCategories'), list=el('apiEndpointList');
+  const tabs=el('apiCategories'), list=el('apiEndpointList'), empty=el('apiCatalogEmpty');
   function draw() {
+    const keyword=(searchInput?.value||'').trim().toLowerCase();
     list.replaceChildren();
+    let count=0;
     for (const item of endpoints) {
-      if(active==='会话目录'?!(item.optionalSource||item.id==='group-members'):item.group!==active)continue;
+      if (keyword) {
+        const hay=`${item.title} ${item.path} ${item.description} ${item.group}`.toLowerCase();
+        if (!hay.includes(keyword)) continue;
+      } else if (active!=='全部'&&item.group!==active) {
+        continue;
+      }
+      count+=1;
       const row=make('li',null,'api-endpoint'), method=make('span',item.method,'api-method'), text=make('div',null,'api-endpoint-text');
       method.dataset.method=item.method;
       text.append(make('strong',item.title),make('code',item.path),make('span',item.description));
+      if(active==='全部'||keyword)text.append(make('small',`分类：${item.group}`,'api-endpoint-group'));
       const button=make('button','测试','api-open-test'); button.type='button'; button.setAttribute('aria-label',`测试${item.title}`); button.onclick=()=>void show(item);
       row.append(method,text,button); list.append(row);
     }
+    if(empty)empty.hidden=count>0;
   }
-  for (const group of ['常用','会话目录','进阶','调试']) {
-    const btn=make('button',group || '全部'); btn.type='button'; btn.setAttribute('aria-pressed',String(active===group));
+  searchInput?.addEventListener?.('input', draw);
+  for (const group of ['全部','会话与联系人','消息与检索','导出与报告','系统与能力']) {
+    const btn=make('button',group); btn.type='button'; btn.setAttribute('aria-pressed',String(active===group));
     btn.onclick=()=>{active=group; for (const chip of tabs.children) chip.setAttribute('aria-pressed',String(chip===btn)); draw();};
     tabs.append(btn);
   }

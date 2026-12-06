@@ -382,6 +382,7 @@ test('api-audit-ui validates UUID requestId, loads pages, and rolls back capture
   };
   const ctx = vm.createContext({
     $, document, window: windowObj,
+    Option: function (text, value) { this.text = text; this.value = value; },
     confirmAction: async () => true,
     switchPage() {},
     queueMicrotask,
@@ -399,6 +400,63 @@ test('api-audit-ui validates UUID requestId, loads pages, and rolls back capture
   $('apiAuditCapture').checked = true;
   await $('apiAuditCapture').onchange();
   assert.equal($('apiAuditCapture').checked, false, 'failed save must revert capture checkbox');
+});
+
+test('api-audit-ui renders summary strip, platform-aware source copy, and copies full audit summary', async () => {
+  const { $, document } = createFakeDom([
+    'apiAuditFilters', 'apiAuditPanel', 'apiAuditResults', 'apiAuditStatus', 'btnApiAuditNext', 'btnApiAuditPrevious',
+    'apiAuditDetailPane', 'btnCopyAuditRequestId', 'btnCopyAuditSummary', 'apiAuditCapture', 'apiAuditCaptureStatus',
+    'apiAuditDetailBody', 'apiAuditDetailTitle', 'apiAuditDetailSubtitle', 'apiAuditDetailFeedback', 'apiAuditPage',
+    'apiAuditRetention', 'apiAuditMoreCount', 'apiAuditSummaryStrip', 'runtimeLogPanel', 'logStatus', 'btnApiAuditTab',
+    'btnRuntimeLogTab', 'btnRefreshApiAudit', 'btnCloseAuditDetail',
+  ]);
+  const filterFields = new Map([
+    ['provider', { value: '' }], ['days', { value: '7' }], ['kind', { value: '' }], ['route', { value: '', append() {} }],
+    ['client', { value: '' }], ['outcome', { value: '' }], ['minMs', { value: '0' }], ['showHealth', { checked: false }], ['requestId', { value: '' }],
+  ]);
+  $('apiAuditFilters').elements = { namedItem: (name) => filterFields.get(name) };
+  const copied = [];
+  const windowObj = {
+    bridge: {
+      platform: 'win32',
+      apiCatalog: [{ id: 'messages', title: '读取消息' }],
+      copyText: async (text) => { copied.push(text); },
+      apiAudit: async () => ({
+        records: [
+          { id: '00000000-0000-0000-0000-000000000001', type: 'request', at: 1700000000000, route: 'messages', outcome: 'error', method: 'GET', status: 500, elapsedMs: 650, source: { provider: 'wechat' } },
+          { id: '00000000-0000-0000-0000-000000000002', type: 'request', at: 1700000001000, route: 'messages', outcome: 'ok', method: 'GET', status: 200, elapsedMs: 42, source: { provider: 'whatsapp', mode: 'web' } },
+        ],
+        total: 2, next: null, writable: true, retentionDays: 30, maxRows: 1000, maxBytes: 1024 ** 2,
+        routes: [{ id: 'messages', title: '读取消息', path: '/api/v2/messages' }], capture: true,
+      }),
+      apiAuditDetail: async () => ({ payload: { response: { format: 'json', text: '{"ok":false}' } } }),
+      setApiAuditCapture: async () => ({ ok: true }),
+    },
+  };
+  const ctx = vm.createContext({
+    $, document, window: windowObj,
+    Option: function (text, value) { this.text = text; this.value = value; },
+    confirmAction: async () => true,
+    switchPage() {},
+    queueMicrotask,
+  });
+  vm.runInContext(read('api-audit-ui.js'), ctx);
+  ctx.bindApiAudit();
+  $('btnApiAuditTab').onclick();
+  await flush();
+
+  assert.equal($('apiAuditSummaryStrip').hidden, false);
+  const chipTexts = $('apiAuditSummaryStrip').children.map((c) => c.textContent);
+  assert.ok(chipTexts.some((t) => t === '失败 1'));
+  assert.ok(chipTexts.some((t) => t === '慢请求(≥500ms) 1'));
+
+  await $('apiAuditResults').children[1].onclick();
+  await flush();
+  assert.equal($('btnCopyAuditSummary').hidden, false);
+  await $('btnCopyAuditSummary').onclick();
+  assert.match(copied[0], /读取消息/);
+  const collectText = (n) => [n.textContent, ...(n.children || []).map(collectText)].join(' ');
+  assert.match(collectText($('apiAuditDetailBody')), /这台 Windows 电脑/);
 });
 
 test('summary-settings infers OpenAI compatible protocol from URL and preserves tested models', async () => {

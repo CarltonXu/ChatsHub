@@ -5,9 +5,10 @@ function bindApiAudit() {
   const el = id => document.getElementById(id);
   const form = el('apiAuditFilters'), panel = el('apiAuditPanel'), results = el('apiAuditResults');
   const status = el('apiAuditStatus'), next = el('btnApiAuditNext'), previous = el('btnApiAuditPrevious');
-  const pane=el('apiAuditDetailPane'), copyId=el('btnCopyAuditRequestId');
+  const pane=el('apiAuditDetailPane'), copyId=el('btnCopyAuditRequestId'), copySummary=el('btnCopyAuditSummary');
   const capture=el('apiAuditCapture'), captureNote=el('apiAuditCaptureStatus');
   const settings = name => form.elements.namedItem(name);
+  const hostDevice = window.bridge?.platform === 'win32' ? '这台 Windows 电脑' : window.bridge?.platform === 'darwin' ? '这台 Mac' : '这台设备';
   const changes = { 'share-enabled':'开放 API 权限', 'share-disabled':'撤销 API 权限', 'token-rotated':'重新生成 Token', 'listener-changed':'更改监听设置' };
   const clients = { debugger:'ChatsHub 调试器', agent:'第三方 Agent', cli:'命令行客户端', app:'外部 HTTP 客户端', unknown:'未识别客户端' };
   const labels = { codex:'Codex', 'claude-code':'Claude Code', openclaw:'OpenClaw', gemini:'Gemini', muse:'Muse', deepseek:'DeepSeek', grok:'Grok Bot', cli:'CLI', script:'脚本', curl:'curl', wget:'Wget', httpie:'HTTPie', postman:'Postman', insomnia:'Insomnia', browser:'浏览器', 'http-library':'HTTP 客户端库' };
@@ -31,8 +32,8 @@ function bindApiAudit() {
     if (row.type==='event'||routeMap.get(row.route)?.group==='服务') return '未读取聊天';
     return '未定位数据源';
   };
-  const sourceMethod = row => row.source?.provider==='wechat'?'这台 Mac 的微信本地数据'
-    : row.source?.provider==='whatsapp' ? ({desktop:'这台 Mac 的 WhatsApp 本地数据库',web:'这台 Mac 已登录的 WhatsApp 浏览器会话'})[row.source.mode] : undefined;
+  const sourceMethod = row => row.source?.provider==='wechat'?`${hostDevice}的微信本地数据`
+    : row.source?.provider==='whatsapp' ? ({desktop:`${hostDevice}的 WhatsApp 本地数据库`,web:`${hostDevice}已登录的 WhatsApp 浏览器会话`})[row.source.mode] : undefined;
   function definitionList(section, entries) {
     const dl=make('dl');
     for (const [key,value] of entries) { if (value==null) continue; dl.append(make('dt',key),make('dd',String(value))); }
@@ -47,14 +48,16 @@ function bindApiAudit() {
   const namedFields=(fields, names)=>Object.entries(fields||{}).filter(([key])=>Object.hasOwn(names,key)).map(([key,value])=>[names[key],format(value,key)]);
   function markSelected() {
     for(const line of results.querySelectorAll('[data-audit-id]')){
+      if(!line.dataset?.auditId)continue;
       const active=line.dataset.auditId===selectedId;
       line.dataset.selected=String(active);
-      line.querySelector('button').setAttribute('aria-expanded',String(active));
+      line.querySelector('button')?.setAttribute('aria-expanded',String(active));
     }
   }
   function closeDetails(restore=true) {
     const id=selectedId;
     ++detailRun;selectedId=null;pane.hidden=true;
+    if(copySummary)copySummary.hidden=true;
     el('apiAuditDetailBody').replaceChildren();markSelected();
     if(restore&&id){
       const row=[...results.querySelectorAll('[data-audit-id]')].find(line=>line.dataset.auditId===id);
@@ -63,15 +66,23 @@ function bindApiAudit() {
   }
   function payloadBlock(title, value, empty) {
     const section=make('section',undefined,'audit-payload');
-    section.append(make('h4',title));
+    const head=make('div',undefined,'audit-payload-head');
+    head.append(make('h4',title));
     if(typeof value?.text!=='string'){
-      section.append(make('p',value?.omitted==='too-large'?`正文超过 ${Math.round(payloadLimit/1024)} KiB，未保存。`:value?.omitted?'正文无法作为文本保存。':empty,'hint'));
+      section.append(head,make('p',value?.omitted==='too-large'?`正文超过 ${Math.round(payloadLimit/1024)} KiB，未保存。`:value?.omitted?'正文无法作为文本保存。':empty,'hint'));
       return section;
     }
     let text=value.text;
     if(value.format==='json'){try{text=JSON.stringify(JSON.parse(text),null,2);}catch{/* Older or invalid JSON stays plain text. */}}
+    const copyBtn=make('button','复制','quiet audit-payload-copy');copyBtn.type='button';
+    copyBtn.onclick=async()=>{
+      const feedback=el('apiAuditDetailFeedback');
+      try{await window.bridge.copyText(text);if(feedback)feedback.textContent=`已复制「${title}」。`;}
+      catch{if(feedback)feedback.textContent=`复制「${title}」失败，请手动选择文本。`;}
+    };
+    head.append(copyBtn);
     const pre=make('pre',text);pre.tabIndex=0;pre.setAttribute('aria-label',title);
-    section.append(pre);
+    section.append(head,pre);
     return section;
   }
   async function showDetails(row) {
@@ -90,6 +101,20 @@ function bindApiAudit() {
     const body=el('apiAuditDetailBody');body.replaceChildren(overview);
     copyId.hidden=!isRequest;
     copyId.onclick=isRequest?async()=>{try{await window.bridge.copyText(row.id);feedback.textContent='请求 ID 已复制。';}catch{feedback.textContent='复制失败，可手动选择请求 ID。';}}:null;
+    const summaryText = () => [
+      `事件：${titleFor(row.route)} (${outcome})`,
+      `时间：${localTime(row.at)}`,
+      isRequest ? `请求 ID：${row.id}` : null,
+      row.method ? `接口：${row.method} ${route?.path || row.pathHint || ''}`.trim() : null,
+      `调用方：${clientFor(row)}${row.ip ? ` (${row.ip})` : ''}`,
+      `数据源：${rowSource(row)}`,
+      row.status != null ? `HTTP 状态：${row.status}` : null,
+      row.elapsedMs != null ? `耗时：${row.elapsedMs} ms` : null,
+    ].filter(Boolean).join('\n');
+    if(copySummary){
+      copySummary.hidden=false;
+      copySummary.onclick=async()=>{try{await window.bridge.copyText(summaryText());feedback.textContent='完整审计摘要已复制。';}catch{feedback.textContent='复制摘要失败。';}};
+    }
     body.scrollTop=0;heading.focus({preventScroll:true});
     if(!isRequest)return;
     const auth={verified:'Token 已验证',unverified:'未通过或未记录验证',public:'公开接口'};
@@ -120,16 +145,39 @@ function bindApiAudit() {
     const line=make('div',undefined,'audit-row-line audit-row');line.dataset.auditId=row.id;
     const operation=make('div',undefined,'audit-operation');operation.append(make('strong',titleFor(row.route)));
     if(row.pathHint)operation.append(make('small',`${row.method||''} ${row.pathHint}`.trim()));
-    const peer=make('span',row.proxy?'经代理 · 未知':row.ip||(row.type==='event'?'本机操作':'未记录'),'audit-peer');
-    const time=make('time',localTime(row.at));
-    line.append(operation,make('span',clientFor(row)),peer,make('span',rowSource(row)));
+    const clientCell=make('div',undefined,'audit-client-cell');
+    clientCell.append(make('strong',clientFor(row)),make('small',row.proxy?'经代理 · 未知':row.ip||(row.type==='event'?'本机操作':'未记录'),'audit-peer'));
+    const timeCell=make('div',undefined,'audit-time-cell');
+    timeCell.append(make('time',localTime(row.at)),make('small',row.elapsedMs==null?'耗时 —':`${row.elapsedMs.toLocaleString()} ms`,'audit-duration'));
+    line.append(operation,clientCell,make('span',rowSource(row)));
     const outcome=outcomes[row.outcome]||'未知';
     const badge=make('span',row.status?`${row.status} · ${outcome}`:outcome,'audit-outcome');badge.dataset.outcome=row.outcome;
     const detail=make('button','详情','quiet audit-detail-button');detail.type='button';detail.setAttribute('aria-label',`查看${titleFor(row.route)}详情`);
     detail.setAttribute('aria-controls','apiAuditDetailPane');
     line.onclick=()=>void showDetails(row);
-    line.append(badge,time,make('span',row.elapsedMs==null?'—':`${row.elapsedMs.toLocaleString()} ms`,'audit-duration'),detail);
+    line.append(badge,timeCell,detail);
     return line;
+  }
+  function renderSummaryStrip(records) {
+    const strip=el('apiAuditSummaryStrip');
+    if(!strip||typeof strip.replaceChildren!=='function')return;
+    strip.hidden=!records.length;
+    if(!records.length){strip.replaceChildren();return;}
+    const okCount=records.filter(r=>r.outcome==='ok').length;
+    const errorCount=records.filter(r=>r.outcome==='error').length;
+    const abortedCount=records.filter(r=>r.outcome==='aborted').length;
+    const slowCount=records.filter(r=>Number(r.elapsedMs)>=500).length;
+    const errChip=make('button',`失败 ${errorCount}`,`audit-summary-chip${errorCount?' is-error':''}`);
+    errChip.type='button';
+    errChip.title='点击筛选或恢复全部结果';
+    errChip.onclick=()=>{settings('outcome').value=activeOptions.outcome==='error'?'':'error';resetPage();};
+    strip.replaceChildren(
+      make('span',`本页 ${records.length} 条`,'audit-summary-chip'),
+      make('span',`成功 ${okCount}`,'audit-summary-chip'),
+      errChip,
+      make('span',`提前关闭 ${abortedCount}`,`audit-summary-chip${abortedCount?' is-warn':''}`),
+      make('span',`慢请求(≥500ms) ${slowCount}`,`audit-summary-chip${slowCount?' is-warn':''}`)
+    );
   }
   function updateCapture(updateNote=false) {
     capture.checked=captureEnabled;capture.disabled=captureBusy||!captureAvailable;
@@ -137,7 +185,7 @@ function bindApiAudit() {
   }
   capture.onchange=async()=>{
     const enabled=capture.checked;
-    if(enabled&&!await confirmAction({title:'留存请求与响应正文',message:'开启后，新请求的正文和响应（可能含聊天内容）会保存在这台 Mac 的审计文件中。',detail:'只应在你有权留存这些内容时开启。是否继续？',confirmText:'确认开启'})){updateCapture();return;}
+    if(enabled&&!await confirmAction({title:'留存请求与响应正文',message:`开启后，新请求的正文和响应（可能含聊天内容）会保存在${hostDevice}的审计文件中。`,detail:'只应在你有权留存这些内容时开启。是否继续？',confirmText:'确认开启'})){updateCapture();return;}
     captureBusy=true;capture.disabled=true;
     try{
       const result=await window.bridge.setApiAuditCapture(enabled);
@@ -159,7 +207,7 @@ function bindApiAudit() {
     const seq=++request;
     next.disabled=previous.disabled=true;
     if (activeOptions.requestId && !/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/.test(activeOptions.requestId)) {
-      closeDetails(false);results.replaceChildren();status.textContent='请输入完整的请求 ID。';el('apiAuditPage').textContent='';return;
+      closeDetails(false);results.replaceChildren();renderSummaryStrip([]);status.textContent='请输入完整的请求 ID。';el('apiAuditPage').textContent='';return;
     }
     status.textContent='正在读取审计记录…';
     try {
@@ -177,9 +225,10 @@ function bindApiAudit() {
       status.textContent = `${caption}${!data.writable ? ' · 写盘失败，退出后可能丢失记录' : data.missed ? ` · 本次运行有 ${data.missed} 条可能遗漏` : ''}`;
       el('apiAuditRetention').textContent=`最多保留 ${data.retentionDays} 天 · ${data.maxRows.toLocaleString()} 条 · ${Math.round(data.maxBytes/1024**2)} MiB`;
       results.replaceChildren();
+      renderSummaryStrip(records);
       if(records.length) {
         const head=make('div',undefined,'audit-row-line audit-column-head');
-        for (const name of ['事件类型','调用方','来源 IP','数据来源','结果','时间','耗时','详情']) head.append(make('span',name));
+        for (const name of ['事件与接口','调用方 / IP','数据来源','结果','时间 / 耗时','详情']) head.append(make('span',name));
         results.append(head,...records.map(renderRow));
         if(activeOptions.requestId)void showDetails(records[0]);
         else markSelected();

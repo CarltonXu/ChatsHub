@@ -1,6 +1,6 @@
 'use strict';
 
-function createLogBuffer({normalLimit=300,detailLimit=150,now=Date.now} = {}) {
+function createLogBuffer({normalLimit=600,detailLimit=300,now=Date.now} = {}) {
   const normal=[], details=[];
   let id=0, lastDetail;
   return {
@@ -14,8 +14,8 @@ function createLogBuffer({normalLimit=300,detailLimit=150,now=Date.now} = {}) {
       return true;
     },
     snapshot() {
-      const recent=normal.slice(-120);
-      return {lines:recent.map(({line})=>line),detailedLines:[...recent,...details.slice(-120)].sort((a,b)=>a.id-b.id).map(({line})=>line)};
+      const recent=normal.slice(-400);
+      return {lines:recent.map(({line})=>line),detailedLines:[...recent,...details.slice(-240)].sort((a,b)=>a.id-b.id).map(({line})=>line)};
     },
     clear() { normal.length=details.length=0; lastDetail=undefined; },
   };

@@ -580,6 +580,7 @@ async function switchDataSource(source, filename) {
       logLine(`[app] 保存数据源配置失败：${saveError.message}`);
       return { ok: false, error: '切换已生效，但写入配置文件失败。' };
     }
+    logLine(`[app] 数据源已切换至 ${source === 'desktop' ? 'WhatsApp Desktop 本机库' : 'WhatsApp Web 扫码'}`);
     return { ok: true };
   });
 }
@@ -769,6 +770,7 @@ function registerIpc() {
     if(isQuitting)return view();
     const state=await updates.check(options);
     const active=installer.state().status;
+    const prevOffered = offered?.version;
     if(!['downloading','verifying','preparing'].includes(active)){
       if(active==='ready'&&offered&&state.update&&isNewerVersion(state.update.version,offered.version)){
         await updateInstaller.discard();
@@ -777,6 +779,8 @@ function registerIpc() {
         offered=state.update;
       }
     }
+    if(state.update?.version&&state.update.version!==prevOffered)logLine(`[update] 发现新版本 v${state.update.version}`);
+    else if(state.error&&options?.manual)logLine(`[update] 检查更新失败 · ${state.error}`);
     const snapshot=view();
     push('bridge:update-available-state',snapshot);
     // Discovery is read-only; only the explicit user download IPC starts a transfer.
@@ -829,7 +833,7 @@ function registerIpc() {
     catch{return {ok:false,error:'未能保存 AI 能力设置，请先测试模型连接。'};}
   });
   const stickers = createWechatStickerService(path.join(app.getPath('userData'),'wechat-stickers'));
-  wechat = registerWechat({ ipcMain, dialog, shell, window: () => mainWindow, registry: sourceRegistry,
+  wechat = registerWechat({ ipcMain, dialog, shell, window: () => mainWindow, registry: sourceRegistry, logLine,
     documentsDir: app.getPath('documents'),
     userDataDir: app.getPath('userData'),
     logDir,
@@ -1263,6 +1267,7 @@ else app.whenReady().then(async () => {
     syncDockIcon();
   });
   logLine(`[app] ChatsHub v${APP_VERSION} 启动`);
+  logLine(`[app] 环境基线 · ${process.platform}/${process.arch} · Electron ${process.versions.electron} · 默认数据源 ${config.source === 'desktop' ? 'WhatsApp Desktop' : 'WhatsApp Web'} · API ${currentApiHost()}:${currentApiPort()}`, { detail: true });
   // 恢复开机自启设置（与上次保存一致）
   if (config.autoLaunch !== loginItemEnabled()) {
     applyLoginItem(!!config.autoLaunch);

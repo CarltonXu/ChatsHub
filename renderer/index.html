@@ -395,9 +395,7 @@
               <div><h3 id="apiReaderTitle">Reader Skill</h3><p>让你使用的 Agent 通过 ChatsHub 只读查询会话。</p></div>
               <span id="readerSkillVersion" class="api-reader-version">读取版本中…</span>
             </header>
-            <details class="api-topology-drawer">
-              <summary><span>查看一次查询如何往返</span><span class="hint">本机只读 · 权限校验</span></summary>
-              <figure class="api-reader-route" id="readerRoute" data-state="idle" aria-labelledby="readerRouteTitle">
+            <figure class="api-reader-route" id="readerRoute" data-state="idle" aria-labelledby="readerRouteTitle">
               <figcaption>
                 <strong id="readerRouteTitle">一次会话查询如何往返</strong>
                 <span class="reader-route-status" id="readerRouteStatus" role="status">正在检查本机 API</span>
@@ -406,14 +404,14 @@
                 <div class="reader-node reader-endpoints">
                   <h4>请求端 Agent</h4>
                   <ul class="reader-port-list reader-agent-brands">
-                    <li><span class="reader-brand-mark"><img src="reader-brands/codex.svg" alt=""></span><span>Codex</span></li>
-                    <li><span class="reader-brand-mark"><img src="reader-brands/claude-color.svg" alt=""></span><span>Claude Code</span></li>
+                    <li data-brand="codex" class="is-selected"><span class="reader-brand-mark"><img src="reader-brands/codex.svg" alt=""></span><span>Codex</span></li>
+                    <li data-brand="claude"><span class="reader-brand-mark"><img src="reader-brands/claude-color.svg" alt=""></span><span>Claude Code</span></li>
                     <li><span class="reader-brand-mark"><img src="reader-brands/gemini-color.svg" alt=""></span><span>Gemini</span></li>
                     <li><span class="reader-brand-mark"><img src="reader-brands/muse.png" alt=""></span><span>Muse</span></li>
                     <li><span class="reader-brand-mark"><img src="reader-brands/deepseek-color.svg" alt=""></span><span>DeepSeek</span></li>
                     <li><span class="reader-brand-mark"><img src="reader-brands/grok.svg" alt=""></span><span>Grok Bot</span></li>
-                    <li><span class="reader-brand-mark"><img src="reader-brands/openclaw-color.svg" alt=""></span><span>OpenClaw</span></li>
-                    <li><span class="reader-brand-mark"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 8h8v8H8zM12 3v5m0 8v5M3 12h5m8 0h5"/></svg></span><span>其他 Agent</span></li>
+                    <li data-brand="openclaw"><span class="reader-brand-mark"><img src="reader-brands/openclaw-color.svg" alt=""></span><span>OpenClaw</span></li>
+                    <li data-brand="generic"><span class="reader-brand-mark"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 8h8v8H8zM12 3v5m0 8v5M3 12h5m8 0h5"/></svg></span><span>其他 Agent</span></li>
                   </ul>
                 </div>
                 <div class="reader-signals">
@@ -435,24 +433,37 @@
                 <div class="reader-node reader-endpoints">
                   <h4>本地数据源</h4>
                   <ul class="reader-port-list reader-source-brands">
-                    <li><span class="reader-brand-mark"><img src="reader-brands/wechat.png" alt=""></span><span>微信</span></li>
-                    <li><span class="reader-brand-mark"><img src="reader-brands/whatsapp.png" alt=""></span><span>WhatsApp</span></li>
+                    <li id="readerSourceWechat" data-shared="false"><span class="reader-brand-mark"><img src="reader-brands/wechat.png" alt=""></span><span>微信</span></li>
+                    <li id="readerSourceWhatsapp" data-shared="false"><span class="reader-brand-mark"><img src="reader-brands/whatsapp.png" alt=""></span><span>WhatsApp</span></li>
                   </ul>
                   <small>仅限已授权来源</small>
                 </div>
               </div>
               <div class="reader-route-caption"><span>结果仅返回发起查询的 Agent</span><span>模拟数据流 · 非实时流量</span><button type="button" id="btnPauseReaderFlow" class="quiet reader-flow-control" aria-pressed="false">暂停动效</button></div>
             </figure>
-            </details>
             <h4 class="api-setup-title">接入 Agent</h4>
             <ol class="guide-steps">
-              <li class="guide-step">
-                <span class="step-number" aria-hidden="true">1</span>
-                <div><strong>授权会话来源</strong><p>连接微信或 WhatsApp，并在「数据源 API 权限」确认允许读取。</p></div>
+              <li id="guideStep1" class="guide-step is-current">
+                <span id="guideStep1Num" class="step-number" aria-hidden="true">1</span>
+                <div>
+                  <div class="guide-step-head">
+                    <strong>授权会话来源</strong>
+                    <span id="guideStep1Badge" class="guide-step-badge">检查中</span>
+                  </div>
+                  <p id="guideStep1Desc">连接微信或 WhatsApp，并确认开放至少一个来源的 API 读取权限。</p>
+                  <div class="guide-step1-actions" id="guideStep1Actions" hidden>
+                    <button id="btnGuideManageAccess" type="button" class="quiet">前往开启读取权限 →</button>
+                  </div>
+                </div>
               </li>
-              <li class="guide-step">
-                <span class="step-number" aria-hidden="true">2</span>
-                <div><strong>选择 Agent</strong>
+              <li id="guideStep2" class="guide-step">
+                <span id="guideStep2Num" class="step-number" aria-hidden="true">2</span>
+                <div>
+                  <div class="guide-step-head">
+                    <strong>选择目标 Agent</strong>
+                    <span id="guideStep2Badge" class="guide-step-badge">默认 Codex</span>
+                  </div>
+                  <p>选择你要接入的 AI 助手，下方指令与连接参数会随所选目标自动适配。</p>
                   <div class="agent-tabs" role="group" aria-label="Agent 类型">
                     <button class="agent-tab active" type="button" data-agent="codex" aria-pressed="true">Codex</button>
                     <button class="agent-tab" type="button" data-agent="claude" aria-pressed="false">Claude Code</button>
@@ -461,35 +472,51 @@
                   </div>
                 </div>
               </li>
-              <li class="guide-step">
-                <span class="step-number" aria-hidden="true">3</span>
+              <li id="guideStep3" class="guide-step">
+                <span id="guideStep3Num" class="step-number" aria-hidden="true">3</span>
                 <div class="guide-output">
-                  <strong id="guideTitle">为 Codex 安装 Reader Skill</strong>
-                  <p id="guideDescription">首次接入或更新 Skill，把安装指令发给 Codex。</p>
+                  <div class="guide-step-head">
+                    <strong id="guideTitle">为 Codex 安装 Reader Skill</strong>
+                    <span id="guideStep3Badge" class="guide-step-badge">等待前置就绪</span>
+                  </div>
+                  <p id="guideDescription">首次接入或更新 Skill，把安装指令发给 Codex；验证连接需在调用端配置右侧的 <code>CHATSHUB_API_TOKEN</code>。</p>
                   <div class="guide-actions">
                     <button id="btnCopyAgentGuide" class="primary" type="button" disabled>复制安装指令</button>
                     <button id="btnCopyAgentTest" type="button" disabled>复制测试命令</button>
                   </div>
-                  <p class="guide-config-note" id="guideConfigHint"><strong>已经安装？</strong> 地址或端口变了，只需更新连接配置，不用重装。</p>
-                  <div class="guide-actions">
-                    <button id="btnCopyReaderConnection" type="button" aria-describedby="guideConfigHint" disabled>复制本机连接配置</button>
+                  <div class="guide-reconfig-bar">
+                    <p class="guide-config-note" id="guideConfigHint"><strong>已经安装？</strong> 仅变更地址或端口时，只需更新连接配置，无需重装。</p>
+                    <button id="btnCopyReaderConnection" type="button" class="quiet" aria-describedby="guideConfigHint" disabled>复制连接配置</button>
                   </div>
-                  <details class="reader-preview prompt-preview"><summary>预览安装指令</summary><pre id="agentGuideText" class="guide-code" tabindex="0" aria-label="安装指令"></pre></details>
+                  <p id="agentCopyStatus" class="api-feedback" role="status"></p>
+                  <div class="guide-preview-stack">
+                    <details class="reader-preview prompt-preview">
+                      <summary><span>预览安装指令</span><small>发送给选中 Agent 的提示词</small></summary>
+                      <div class="reader-preview-body">
+                        <pre id="agentGuideText" class="guide-code" tabindex="0" aria-label="安装指令"></pre>
+                      </div>
+                    </details>
+                    <details class="reader-preview skill-preview">
+                      <summary><span>预览 SKILL.md</span><small>通用只读协议说明 · 不含地址与 Token</small></summary>
+                      <div class="reader-preview-body">
+                        <p class="hint">Skill 只负责读取规则。地址和 Token 单独配置；切换地址不用重装。</p>
+                        <pre id="readerSkillText" class="guide-code" tabindex="0" aria-label="SKILL.md">正在读取…</pre>
+                        <button id="btnCopyReaderSkill" type="button" class="quiet" disabled>复制 SKILL.md</button>
+                      </div>
+                    </details>
+                  </div>
                 </div>
               </li>
             </ol>
-            <details class="reader-preview skill-preview">
-              <summary>预览 SKILL.md</summary>
-              <p class="hint">Skill 只负责读取规则。地址和 Token 单独配置；切换地址不用重装。</p>
-              <pre id="readerSkillText" class="guide-code" tabindex="0" aria-label="SKILL.md">正在读取…</pre>
-              <button id="btnCopyReaderSkill" type="button" disabled>复制 SKILL.md</button>
-            </details>
-            <p id="agentCopyStatus" class="api-feedback" role="status"></p>
           </section>
           <section class="api-directory" aria-labelledby="apiDirectoryTitle">
-            <header><h3 id="apiDirectoryTitle">接口目录</h3><p>常用入口负责最近会话、查找和读取；群聊及标识解析归入会话目录。打开测试面板不会自动发送请求。</p></header>
-            <div id="apiCategories" class="api-categories" role="group" aria-label="接口分类"></div>
+            <header><h3 id="apiDirectoryTitle">接口目录</h3><p>按使用场景划分接口，支持关键词即时过滤；点击右侧「测试」打开调试面板，不会自动发送请求。</p></header>
+            <div class="api-directory-bar">
+              <div id="apiCategories" class="api-categories" role="group" aria-label="接口分类"></div>
+              <input id="apiCatalogSearch" class="api-catalog-search" type="search" placeholder="搜索接口名称、路径或说明…" aria-label="搜索接口目录">
+            </div>
             <ul id="apiEndpointList" class="api-endpoints"></ul>
+            <p id="apiCatalogEmpty" class="api-catalog-empty" hidden>未找到匹配的接口，可清除搜索词查看完整分类。</p>
           </section>
         </div>
         <aside class="api-side" aria-label="连接与权限">
@@ -511,13 +538,13 @@
                 <div><dt>运行时长</dt><dd id="apiUptime">—</dd></div>
                 <div><dt>应用版本</dt><dd id="apiVersion" class="api-tech">—</dd></div>
               </dl>
-              <div class="api-rail-actions"><button id="btnRestart" type="button">重启服务</button><button id="btnQuit" class="quiet" type="button">退出应用</button></div>
+              <div class="api-rail-actions"><button id="btnRestart" type="button">重启服务</button><button id="btnQuit" class="quiet danger" type="button">退出应用</button></div>
               <details class="reader-preview reader-remote" id="readerVpnPanel">
                 <summary>私有 HTTPS 代理（可选）</summary>
                 <div class="reader-remote-body">
                   <p class="hint">已有私有 HTTPS 代理时，可继续转发到下方目标。仅向可信内网开放代理，不要启用公网访问。</p>
                   <div class="guide-actions"><code id="readerVpnTarget">http://127.0.0.1:16132</code><button id="btnCopyReaderVpnTarget" type="button">复制转发目标</button></div>
-                  <div class="guide-actions"><input id="readerVpnOrigin" type="url" maxlength="256" placeholder="https://mac.example.ts.net" aria-label="私有 HTTPS 访问地址"><button id="btnSaveReaderVpn" type="button">保存并启用</button><button id="btnDisableReaderVpn" type="button" class="quiet" hidden>关闭入口</button></div>
+                  <div class="guide-actions"><input id="readerVpnOrigin" type="url" maxlength="256" placeholder="https://chatshub.example.ts.net" aria-label="私有 HTTPS 访问地址"><button id="btnSaveReaderVpn" type="button">保存并启用</button><button id="btnDisableReaderVpn" type="button" class="quiet" hidden>关闭入口</button></div>
                   <p id="readerVpnStatus" class="hint" role="status"></p>
                   <div class="guide-actions" id="readerVpnActions" hidden><button id="btnCopyVpnGuide" type="button">复制安装指令</button><button id="btnCopyVpnConnection" type="button">复制连接配置</button><button id="btnCopyVpnTest" type="button">复制测试命令</button></div>
                   <p id="apiProxyFeedback" class="api-feedback" role="status"></p>
@@ -559,8 +586,8 @@
     <!-- 日志 -->
     <section class="page workspace-page" id="page-logs">
       <header class="workspace-header" data-window-drag>
-        <div><h2>日志</h2><p class="page-lede">查看运行日志，按来源、接口和调用方查阅 API 审计</p></div>
-        <span id="logStatus" class="muted small">自动滚动到底部</span>
+        <div><h2>日志与审计</h2><p class="page-lede">查看运行诊断日志、异常告警，并按来源与调用方审查本机 API</p></div>
+        <span id="logStatus" class="log-status-pill" data-live="true">关键事件 · 跟随最新</span>
       </header>
       <div class="workspace-body log-workspace">
         <div class="audit-tabs" role="group" aria-label="日志视图">
@@ -568,17 +595,51 @@
           <button type="button" id="btnApiAuditTab" aria-pressed="false" aria-controls="apiAuditPanel">API 审计</button>
         </div>
         <div class="card" id="runtimeLogPanel">
-          <div class="toolbar">
-            <button id="btnScrollBottom" class="hidden">回到最新</button>
-            <button id="btnOpenLogs">打开日志文件</button>
-            <button id="btnClearLogs">清空显示</button>
-            <label class="log-detail-choice"><input id="logShowDetails" type="checkbox">显示诊断细节</label>
+          <div id="logHealthBar" class="log-health-bar" aria-label="运行环境概览">
+            <span class="log-health-chip"><span class="log-chip-label">版本环境</span><strong id="logEnvMeta">初始化中</strong></span>
+            <span class="log-health-chip"><span class="log-chip-label">数据源</span><strong id="logConnMeta">检测中</strong></span>
+            <span class="log-health-chip"><span class="log-chip-label">记录统计</span><strong id="logCountMeta">—</strong></span>
+            <span class="log-health-chip log-health-path"><span class="log-chip-label">日志路径</span><code id="logPathMeta">—</code></span>
           </div>
-          <div class="request-region request-region-fill"><pre id="logView" class="log-view">加载中…</pre></div>
+          <div class="toolbar log-toolbar">
+            <div class="log-filter-group">
+              <input id="logSearchInput" class="log-search-input" type="search" placeholder="搜索日志关键词、错误码或事件…" aria-label="搜索运行日志">
+              <select id="logModuleFilter" aria-label="按模块筛选">
+                <option value="">全部模块</option>
+                <option value="app">应用生命周期</option>
+                <option value="wechat">微信</option>
+                <option value="wa">WhatsApp / 桌面</option>
+                <option value="api">API 服务</option>
+                <option value="storage">空间分析</option>
+                <option value="export">导出 / 归档</option>
+                <option value="update">软件更新</option>
+              </select>
+              <select id="logLevelFilter" aria-label="按级别筛选">
+                <option value="">全部级别</option>
+                <option value="issues">仅异常与警告</option>
+                <option value="error">仅错误</option>
+              </select>
+            </div>
+            <div class="log-action-group">
+              <label class="log-detail-choice"><input id="logShowDetails" type="checkbox">显示诊断细节</label>
+              <button id="btnCopyLogs" type="button" class="quiet">复制当前日志</button>
+              <button id="btnOpenLogs" type="button">打开日志文件</button>
+              <button id="btnClearLogs" type="button" class="quiet">清空显示</button>
+            </div>
+          </div>
+          <div id="logViewport" class="request-region request-region-fill log-viewport">
+            <div id="logStructuredList" class="log-structured-list" role="log" aria-label="运行日志列表" hidden></div>
+            <pre id="logView" class="log-view">加载中…</pre>
+            <div id="logEmptyState" class="log-empty-state" hidden>
+              <strong id="logEmptyTitle">暂无匹配的运行日志</strong>
+              <small id="logEmptyHint">可调整搜索条件、切换「显示诊断细节」，或等待新事件写入。</small>
+            </div>
+            <button id="btnScrollBottom" type="button" class="log-scroll-pill hidden">↓ 回到最新</button>
+          </div>
         </div>
         <section class="card api-audit-panel" id="apiAuditPanel" aria-label="API 审计" hidden>
           <div class="audit-heading">
-            <div><h3>API 审计</h3><p>查看到达本机 API 的请求，包括失败和未匹配的接口。</p></div>
+            <div><h3>API 审计</h3><p>追踪本机 API 的所有调用、第三方 Agent 接入与异常拦截记录。</p></div>
             <div class="audit-header-actions">
               <div class="audit-capture-control">
                 <label class="audit-switch-label"><input class="audit-switch" type="checkbox" id="apiAuditCapture" aria-describedby="apiAuditCaptureStatus" disabled>留存请求与响应正文</label>
@@ -609,12 +670,19 @@
             <div class="audit-totals"><p id="apiAuditStatus" class="hint" role="status"></p><p id="apiAuditRetention" class="hint">本机保存最多 30 天</p></div>
             <label class="audit-switch-label"><input class="audit-switch" name="showHealth" type="checkbox" form="apiAuditFilters">显示成功的健康检查</label>
           </div>
+          <div id="apiAuditSummaryStrip" class="audit-summary-strip" hidden></div>
           <div class="request-region audit-results"><div id="apiAuditResults"></div></div>
           <footer class="audit-pagination" aria-label="审计分页"><button id="btnApiAuditPrevious" type="button" disabled>上一页</button><span id="apiAuditPage" class="hint"></span><button id="btnApiAuditNext" type="button" disabled>下一页</button></footer>
           <aside id="apiAuditDetailPane" class="audit-detail-pane" aria-labelledby="apiAuditDetailTitle" hidden>
             <header class="dialog-header"><div><h2 id="apiAuditDetailTitle" tabindex="-1">审计详情</h2><p id="apiAuditDetailSubtitle"></p></div><button type="button" id="btnCloseAuditDetail" class="quiet" aria-label="关闭审计详情">关闭</button></header>
             <div id="apiAuditDetailBody" class="audit-dialog-body"></div>
-            <footer class="audit-dialog-footer"><p class="hint" id="apiAuditDetailFeedback" role="status"></p><button type="button" id="btnCopyAuditRequestId" hidden>复制请求 ID</button></footer>
+            <footer class="audit-dialog-footer">
+              <p class="hint" id="apiAuditDetailFeedback" role="status"></p>
+              <div class="audit-dialog-footer-actions">
+                <button type="button" id="btnCopyAuditSummary" class="quiet" hidden>复制审计摘要</button>
+                <button type="button" id="btnCopyAuditRequestId" hidden>复制请求 ID</button>
+              </div>
+            </footer>
           </aside>
         </section>
       </div>
@@ -1234,7 +1302,7 @@
       </div>
     </form>
     <section class="api-console-response" id="apiConsoleResponse" aria-labelledby="apiConsoleResponseTitle">
-      <header class="api-console-response-head"><h3 id="apiConsoleResponseTitle">响应正文</h3><div class="api-console-receipt" role="status"><span id="apiConsoleStatus">尚未发送</span><span id="apiConsoleElapsed"></span></div></header>
+      <header class="api-console-response-head"><h3 id="apiConsoleResponseTitle">响应正文</h3><div class="api-console-receipt" role="status"><span id="apiConsoleStatus">尚未发送</span><span id="apiConsoleElapsed"></span><button type="button" id="apiConsoleCopyResult" class="quiet api-console-copy-btn" hidden>复制响应</button></div></header>
       <div class="request-region request-region-fill"><img class="api-console-image" id="apiConsoleImage" alt="本次请求返回的消息图片" hidden><pre id="apiConsoleResult" tabindex="0">点击「发送请求」后查看结果</pre></div>
       <div id="apiConsoleContextHits" class="api-console-context" aria-label="查看命中消息的上下文" hidden></div>
       <div class="api-audit-receipt"><p id="apiConsoleRunNote" class="api-feedback" role="status"></p><button id="apiConsoleNextCursor" class="quiet" type="button" hidden>继续搜索</button><button id="apiConsoleOpenAudit" class="quiet" type="button" hidden>查看审计</button></div>

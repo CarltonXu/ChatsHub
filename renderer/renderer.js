@@ -29,7 +29,9 @@ let chatProgress = null;
 let chatResult = null;
 let logRevision = -1;
 let logLines = [], detailedLogLines = [];
+let logFilePath = '';
 let logAutoScroll = true;
+let apiSourceReadableCount = null;
 let tokenRevealed = false;
 let currentPage = 'chats';
 let waHistoryOffset = 0, waHistoryFailed = false, waHistoryLimited = false;
@@ -228,7 +230,9 @@ function switchPage(page, { automatic = false } = {}) {
     logAutoScroll = true;
     updateLogText();
     updateLogScrollUI();
-    logView.scrollTop = logView.scrollHeight;
+    const listEl = $('logStructuredList');
+    if (listEl && !listEl.hidden) listEl.scrollTop = listEl.scrollHeight;
+    else logView.scrollTop = logView.scrollHeight;
   }
 }
 
@@ -1436,6 +1440,29 @@ async function refreshApiSources(quiet = false) {
       list.append(row);
     }
     note.textContent = r.ok ? `${readable} 个来源可通过 API 读取` : 'API 验证失败，仅显示本机权限设置';
+    if (typeof apiSourceReadableCount !== 'undefined') apiSourceReadableCount = readable;
+    const wechatEntry = [...access.values()].find((s) => s.provider === 'wechat');
+    const wechatVerified = verified.find((s) => s.provider === 'wechat' && s.ready);
+    const waEntry = [...access.values()].find((s) => s.provider === 'whatsapp');
+    const waVerified = verified.find((s) => s.provider === 'whatsapp' && s.ready);
+    if ($('readerSourceWechat')?.dataset) $('readerSourceWechat').dataset.shared = String(Boolean(wechatEntry?.shared && wechatVerified));
+    if ($('readerSourceWhatsapp')?.dataset) $('readerSourceWhatsapp').dataset.shared = String(Boolean(waEntry?.shared && waVerified));
+    const manageBtn = $('btnApiManageAccess');
+    if (manageBtn) {
+      manageBtn.classList?.toggle?.('needs-setup', readable === 0);
+      manageBtn.textContent = readable === 0 ? '前往开启来源权限 →' : '管理来源权限';
+    }
+    const readableNames = [];
+    if (wechatEntry?.shared && wechatVerified) readableNames.push('微信');
+    if (waEntry?.shared && waVerified) readableNames.push('WhatsApp');
+    const step1Desc = $('guideStep1Desc');
+    if (step1Desc) {
+      step1Desc.textContent = readable > 0
+        ? `已开放 ${readable} 个可读来源（${readableNames.join('、') || '已就绪'}），Agent 可只读查询授权数据。`
+        : '尚未开启可读来源：请先连接微信或 WhatsApp，并在「数据源 API 权限」开放读取权限。';
+    }
+    if ($('guideStep1Actions')) $('guideStep1Actions').hidden = readable > 0;
+    if (typeof renderAgentGuide === 'function') renderAgentGuide();
   } catch { if (run === apiSourceRequest) note.textContent = '暂时无法读取 API 状态，请重试。'; }
 }
 
@@ -1460,6 +1487,35 @@ function renderAgentGuide() {
     tab.classList.toggle('active', tab.dataset.agent === selectedAgent);
     tab.setAttribute('aria-pressed', tab.dataset.agent === selectedAgent ? 'true' : 'false');
   });
+  document.querySelectorAll('.reader-agent-brands li[data-brand]').forEach((item) => {
+    item.classList?.toggle?.('is-selected', item.dataset?.brand === selectedAgent);
+  });
+  const sourceCount = typeof apiSourceReadableCount !== 'undefined' ? apiSourceReadableCount : null;
+  const sourceReady = sourceCount === null ? Boolean(latestStatus?.health?.ok) : sourceCount > 0;
+  const step1 = $('guideStep1'), step2 = $('guideStep2'), step3 = $('guideStep3');
+  if (step1) {
+    step1.classList?.toggle?.('is-done', sourceCount !== null && sourceCount > 0);
+    step1.classList?.toggle?.('is-current', sourceCount === 0);
+  }
+  if ($('guideStep1Num')) $('guideStep1Num').textContent = sourceCount !== null && sourceCount > 0 ? '✓' : '1';
+  if ($('guideStep1Badge')) $('guideStep1Badge').textContent = sourceCount === null ? '检查中' : sourceCount > 0 ? `已就绪 · ${sourceCount} 个来源` : '需先开启权限';
+  if (step2) {
+    step2.classList?.toggle?.('is-done', sourceCount !== null && sourceCount > 0);
+    step2.classList?.toggle?.('is-current', false);
+  }
+  if ($('guideStep2Num')) $('guideStep2Num').textContent = sourceCount !== null && sourceCount > 0 ? '✓' : '2';
+  if ($('guideStep2Badge')) $('guideStep2Badge').textContent = `已选 ${guide.name}`;
+  if (step3) {
+    step3.classList?.toggle?.('is-done', false);
+    step3.classList?.toggle?.('is-current', ready && sourceReady);
+  }
+  if ($('guideStep3Badge')) {
+    $('guideStep3Badge').textContent = !latestStatus?.health?.ok
+      ? '服务未就绪'
+      : sourceCount === 0
+        ? '建议先完成第 1 步'
+        : ready ? '可立即复制安装' : '加载 Skill 中';
+  }
 }
 
 async function initReaderSkill() {
@@ -1498,23 +1554,134 @@ async function copyAgentText(text, success, statusId='agentCopyStatus') {
 // ---- 日志 -------------------------------------------------------------------
 function updateLogScrollUI() {
   $('btnScrollBottom').classList.toggle('hidden', logAutoScroll);
-  $('logStatus').textContent = `${$('logShowDetails').checked ? '含诊断细节' : '关键事件'} · ${logAutoScroll ? '跟随最新' : '已暂停跟随'}`;
+  const statusEl = $('logStatus');
+  if (statusEl) {
+    statusEl.textContent = `${$('logShowDetails').checked ? '含诊断细节' : '关键事件'} · ${logAutoScroll ? '跟随最新' : '已暂停跟随'}`;
+    if (statusEl.dataset) statusEl.dataset.live = String(logAutoScroll);
+  }
 }
 
 function updateLogText() {
   if (currentPage !== 'logs') return;
   const scroll = logView.scrollTop;
-  const lines = $('logShowDetails').checked ? detailedLogLines : logLines;
+  const baseLines = $('logShowDetails').checked ? detailedLogLines : logLines;
+  const parseEntry = (raw) => {
+    let rest = String(raw || '');
+    let time = '';
+    const timeMatch = rest.match(/^\[(\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}|\d{2}:\d{2}:\d{2})\]\s*/);
+    if (timeMatch) {
+      time = timeMatch[1].slice(-8);
+      rest = rest.slice(timeMatch[0].length);
+    }
+    let isDetail = false;
+    if (rest.startsWith('[诊断] ')) {
+      isDetail = true;
+      rest = rest.slice(5);
+    }
+    let mod = 'app';
+    let modLabel = 'app';
+    const modMatch = rest.match(/^\[([a-z-]+)\]\s*/i);
+    if (modMatch) {
+      modLabel = modMatch[1].toLowerCase();
+      mod = modLabel === 'desktop' ? 'wa' : modLabel;
+      rest = rest.slice(modMatch[0].length);
+    }
+    const isError = /失败|报错|异常|错误|不可读|不匹配|error|failed|aborted|permission_denied|not_readable|mismatch/i.test(rest);
+    const isWarn = !isError && /重试|回退|暂停|跳过|缺少|警告|不可用|未通过|timeout|warn|retry|fallback/i.test(rest);
+    const level = isError ? 'error' : isWarn ? 'warn' : 'info';
+    return { raw, time, isDetail, mod, modLabel, body: rest, level };
+  };
+  const parsed = baseLines.map(parseEntry);
+  const keyword = ($('logSearchInput')?.value || '').trim().toLowerCase();
+  const modFilter = $('logModuleFilter')?.value || '';
+  const levelFilter = $('logLevelFilter')?.value || '';
+  const filteredEntries = parsed.filter((entry) => {
+    if (modFilter && entry.mod !== modFilter) return false;
+    if (levelFilter === 'error' && entry.level !== 'error') return false;
+    if (levelFilter === 'issues' && entry.level === 'info') return false;
+    if (keyword && !entry.raw.toLowerCase().includes(keyword)) return false;
+    return true;
+  });
+  const lines = filteredEntries.map((entry) => entry.raw);
   logView.textContent = lines.join('\n') || '暂无日志';
   logView.scrollTop = logAutoScroll ? logView.scrollHeight : scroll;
+
+  const issueCount = parsed.filter((entry) => entry.level !== 'info').length;
+  const countEl = $('logCountMeta');
+  if (countEl) {
+    countEl.textContent = lines.length === parsed.length
+      ? `共 ${parsed.length} 条 · ${issueCount} 条异常`
+      : `筛选 ${lines.length} / ${parsed.length} 条 · ${issueCount} 条异常`;
+  }
+  const envEl = $('logEnvMeta');
+  if (envEl) {
+    const st = typeof latestStatus !== 'undefined' ? latestStatus : null;
+    const plat = typeof window !== 'undefined' ? (window.bridge?.platform === 'win32' ? 'Windows' : window.bridge?.platform === 'darwin' ? 'macOS' : window.bridge?.platform || '') : '';
+    const ver = st?.version ? `v${st.version}` : '运行中';
+    envEl.textContent = [ver, plat, st?.listenHost ? `${st.listenHost}:${st.listenPort || 6132}` : ''].filter(Boolean).join(' · ');
+  }
+  const connEl = $('logConnMeta');
+  if (connEl) {
+    const st = typeof latestStatus !== 'undefined' ? latestStatus : null;
+    const wx = typeof wxNavigationStatus !== 'undefined' ? wxNavigationStatus : null;
+    const waText = st?.source === 'desktop'
+      ? `WhatsApp 桌面库${st?.state === 'ready' ? '已连接' : '未就绪'}`
+      : `WhatsApp Web ${st?.state === 'ready' ? '已连接' : st?.state || '待连接'}`;
+    const wxText = wx?.connected ? '微信已连接' : '微信未连接';
+    connEl.textContent = `${waText} · ${wxText}`;
+  }
+  const pathEl = $('logPathMeta');
+  if (pathEl && typeof logFilePath !== 'undefined' && logFilePath) {
+    pathEl.textContent = logFilePath;
+    pathEl.title = logFilePath;
+  }
+
+  const structured = $('logStructuredList');
+  const emptyEl = $('logEmptyState');
+  if (structured && typeof structured.replaceChildren === 'function') {
+    const prevScroll = structured.scrollTop;
+    const rows = filteredEntries.map((entry) => {
+      const row = document.createElement('div');
+      row.className = `log-row${entry.level === 'error' ? ' is-error' : entry.level === 'warn' ? ' is-warn' : ''}${entry.isDetail ? ' is-detail' : ''}`;
+      const timeSpan = document.createElement('span');
+      timeSpan.className = 'log-time';
+      timeSpan.textContent = entry.time || '--:--:--';
+      const modSpan = document.createElement('span');
+      modSpan.className = 'log-mod';
+      if (modSpan.dataset) modSpan.dataset.mod = entry.isDetail ? 'detail' : entry.mod;
+      modSpan.textContent = entry.isDetail ? `诊断:${entry.modLabel}` : entry.modLabel;
+      const msgSpan = document.createElement('span');
+      msgSpan.className = 'log-msg';
+      msgSpan.textContent = entry.body;
+      row.append?.(timeSpan, modSpan, msgSpan);
+      return row;
+    });
+    structured.replaceChildren(...rows);
+    structured.hidden = rows.length === 0;
+    logView.hidden = true;
+    if (emptyEl) {
+      emptyEl.hidden = rows.length > 0;
+      const titleEl = $('logEmptyTitle');
+      const hintEl = $('logEmptyHint');
+      if (titleEl && hintEl) {
+        const hasFilter = Boolean(keyword || modFilter || levelFilter);
+        titleEl.textContent = hasFilter ? '当前筛选条件下无匹配日志' : '暂无运行日志';
+        hintEl.textContent = hasFilter ? '可清除搜索关键词或切回「全部模块 / 全部级别」查看完整记录。' : '当服务启动、连接数据源或产生事件时，记录会实时出现在这里。';
+      }
+    }
+    if (rows.length > 0) {
+      structured.scrollTop = logAutoScroll ? structured.scrollHeight : prevScroll;
+    }
+  }
 }
 function renderLogs(snapshot) {
   if (snapshot.revision <= logRevision) return;
   logRevision = snapshot.revision;
   logLines = snapshot.lines || [];
   detailedLogLines = snapshot.detailedLines || logLines;
+  if (typeof logFilePath !== 'undefined' && snapshot.path) logFilePath = snapshot.path;
   updateLogText();
-  $('connectionLogPreview').replaceChildren(...logLines.filter((line)=>/\[(?:wa|api|desktop)\]/.test(line)).slice(-5).map((line) => {
+  $('connectionLogPreview').replaceChildren(...logLines.filter((line)=>/\[(?:wa|api|desktop|wechat|update)\]/.test(line)).slice(-5).map((line) => {
     const row = document.createElement('li');
     row.className = 'live-log-row';
     row.textContent = line;
@@ -1746,6 +1913,9 @@ function bindEvents() {
   $('btnSaveReaderVpn').onclick=()=>{const url=$('readerVpnOrigin').value.trim();if(url)return saveVpn(url);$('readerVpnStatus').textContent='请填写私有 HTTPS 地址。';};
   $('btnDisableReaderVpn').onclick=()=>saveVpn('');
   $('btnCopyReaderVpnTarget').onclick=()=>copyAgentText($('readerVpnTarget').textContent,'已复制本机转发目标。','apiProxyFeedback');
+  if ($('btnGuideManageAccess')) {
+    $('btnGuideManageAccess').onclick = () => $('btnApiManageAccess').click();
+  }
   $('btnCopyAgentGuide').onclick = () => {
     const connection=readerConnection(readerSkill);if(connection)return copyAgentText(agentPrompt(readerSkill,AGENT_GUIDES[selectedAgent],connection),'安装提示词已复制，不含 Token。');
   };
@@ -1935,18 +2105,38 @@ function bindEvents() {
   };
   $('btnQuit').onclick = () => window.bridge.quit();
 
-  logView.addEventListener('scroll', () => {
-    const nearBottom = logView.scrollHeight - logView.scrollTop - logView.clientHeight < 40;
+  const handleLogScroll = (target) => {
+    const nearBottom = target.scrollHeight - target.scrollTop - target.clientHeight < 40;
     if (logAutoScroll !== nearBottom) {
       logAutoScroll = nearBottom;
       updateLogScrollUI();
     }
-  });
+  };
+  logView.addEventListener('scroll', () => handleLogScroll(logView));
+  $('logStructuredList')?.addEventListener('scroll', () => handleLogScroll($('logStructuredList')));
   $('btnScrollBottom').onclick = () => {
     logAutoScroll = true;
-    logView.scrollTop = logView.scrollHeight;
+    const listEl = $('logStructuredList');
+    if (listEl && !listEl.hidden) listEl.scrollTop = listEl.scrollHeight;
+    else logView.scrollTop = logView.scrollHeight;
     updateLogScrollUI();
   };
+  $('logSearchInput')?.addEventListener('input', () => { updateLogText(); });
+  $('logModuleFilter')?.addEventListener('change', () => { updateLogText(); });
+  $('logLevelFilter')?.addEventListener('change', () => { updateLogText(); });
+  if ($('btnCopyLogs')) {
+    $('btnCopyLogs').onclick = async () => {
+      const content = logView.textContent && logView.textContent !== '暂无日志' ? logView.textContent : '';
+      if (!content) { notifyApp('当前没有可复制的日志内容。', 'info'); return; }
+      const header = [`# ${$('logEnvMeta')?.textContent || 'ChatsHub'}`, `# ${$('logConnMeta')?.textContent || ''}`, `# ${$('logCountMeta')?.textContent || ''}`].join('\n');
+      try {
+        await window.bridge.copyText(`${header}\n\n${content}`);
+        notifyApp('已复制当前筛选日志与环境摘要。', 'success');
+      } catch {
+        notifyApp('未能复制到剪贴板。', 'error');
+      }
+    };
+  }
   $('btnOpenLogs').onclick = async () => {
     try {
       const r = await window.bridge.openLogs();
