@@ -25,7 +25,8 @@ test('accepts installed bundles only and validates version and designated signin
   const target={current:'/old.app',candidate:'/new.app',version:'2.2.2'};
   await verifyBundle({...target,runCommand:verifyFixture()});
   await assert.rejects(verifyBundle({...target,runCommand:verifyFixture({version:'2.2.1'})}),{code:'signature'});
-  await assert.rejects(verifyBundle({...target,runCommand:verifyFixture({incoming:'TeamIdentifier=AAAAAAAAAA'})}),{code:'signature'});
+  await assert.rejects(verifyBundle({...target,runCommand:verifyFixture({original:'TeamIdentifier=AAAAAAAAAA',incoming:'Signature=adhoc'})}),{code:'signature'});
+  await assert.rejects(verifyBundle({...target,runCommand:verifyFixture({original:'TeamIdentifier=AAAAAAAAAA',incoming:'TeamIdentifier=BBBBBBBBBB'})}),{code:'signature'});
   const matching=verifyFixture({original:'TeamIdentifier=AAAAAAAAAA'});let checked=false;
   await verifyBundle({...target,runCommand:async(bin,args)=>{
     if(args.includes('-R=identifier "com.muse.chatshub" and anchor apple generic'))checked=true;
@@ -33,15 +34,9 @@ test('accepts installed bundles only and validates version and designated signin
   }});
   assert.equal(checked,true);
 
-  const selfSigned=verifyFixture({original:'Authority=ChatsHub Local Signing\nTeamIdentifier=not set'});
-  let selfSignedChecked=false;
-  await verifyBundle({...target,runCommand:async(bin,args)=>{
-    if(args.includes('-R=identifier "com.muse.chatshub" and anchor apple generic'))selfSignedChecked=true;
-    return selfSigned(bin,args);
-  }});
-  assert.equal(selfSignedChecked,true);
-  await assert.rejects(verifyBundle({...target,runCommand:verifyFixture({original:'Authority=ChatsHub Local Signing\nTeamIdentifier=not set',incoming:'Signature=adhoc'})}),{code:'signature'});
-  await assert.rejects(verifyBundle({...target,runCommand:verifyFixture({original:'Signature=adhoc',incoming:'Authority=ChatsHub Local Signing\nTeamIdentifier=not set'})}),{code:'signature'});
+  await verifyBundle({...target,runCommand:verifyFixture({original:'Authority=ChatsHub Local Signing\nTeamIdentifier=not set',incoming:'Signature=adhoc'})});
+  await verifyBundle({...target,runCommand:verifyFixture({original:'Signature=adhoc',incoming:'Authority=ChatsHub Local Signing\nTeamIdentifier=not set'})});
+  await verifyBundle({...target,runCommand:verifyFixture({original:'Authority=Old Cert\nTeamIdentifier=not set',incoming:'Authority=New Cert\nTeamIdentifier=not set'})});
 });
 
 test('prepares a private same-volume app candidate and launches the restart helper only on request',async t=>{

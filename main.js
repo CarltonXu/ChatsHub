@@ -741,7 +741,7 @@ async function testApi(input) {
 
 // ---- IPC --------------------------------------------------------------------
 function registerIpc() {
-  const {createUpdateChecker}=require('./src/shared/release-updates');
+  const {createUpdateChecker,isNewerVersion}=require('./src/shared/release-updates');
   const {createUpdateDownloader}=require('./src/shared/update-download');
   const {createMacUpdateInstaller,createWinUpdateInstaller}=require('./src/shared/update-install');
   const supported=app.isPackaged&&((process.platform==='darwin'&&['arm64','x64'].includes(process.arch))||(process.platform==='win32'&&['x64','arm64'].includes(process.arch)));
@@ -768,7 +768,15 @@ function registerIpc() {
   async function checkUpdate(options){
     if(isQuitting)return view();
     const state=await updates.check(options);
-    if(!['downloading','verifying','preparing','ready'].includes(installer.state().status))offered=state.update;
+    const active=installer.state().status;
+    if(!['downloading','verifying','preparing'].includes(active)){
+      if(active==='ready'&&offered&&state.update&&isNewerVersion(state.update.version,offered.version)){
+        await updateInstaller.discard();
+        offered=state.update;
+      }else if(active!=='ready'){
+        offered=state.update;
+      }
+    }
     const snapshot=view();
     push('bridge:update-available-state',snapshot);
     // Discovery is read-only; only the explicit user download IPC starts a transfer.

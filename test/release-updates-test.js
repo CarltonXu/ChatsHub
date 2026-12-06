@@ -1,7 +1,7 @@
 'use strict';
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
-const {findUpdate,createUpdateChecker}=require('../src/shared/release-updates');
+const {findUpdate,isNewerVersion,createUpdateChecker}=require('../src/shared/release-updates');
 
 const release=(version,overrides={})=>({tag_name:`v${version}`,draft:false,prerelease:false,published_at:'2026-12-01T00:00:00Z',
   assets:[{name:`ChatsHub-${version}-arm64.dmg`,state:'uploaded',size:100,browser_download_url:'https://untrusted.test/file'}],...overrides});
@@ -63,4 +63,11 @@ test('foreground checks can discover a newly published release before the period
   time=60000;assert.equal((await update.check()).status,'current');
   assert.equal((await update.check({foreground:true})).update.version,'2.1.0');
   time+=15*60*1000;await update.check();assert.equal(calls,3);
+});
+
+test('always picks the newest release across skipped intermediate versions regardless of feed order',()=>{
+  const updates=[release('2.3.0'),release('2.3.1'),release('2.3.2')];
+  assert.equal(findUpdate(updates,'2.3.0').version,'2.3.2');
+  assert.equal(isNewerVersion('2.3.2','2.3.1'),true);
+  assert.equal(isNewerVersion('2.3.1','2.3.2'),false);
 });

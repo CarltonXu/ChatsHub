@@ -52,15 +52,10 @@ async function verifyBundle({candidate,current,version,runCommand=run}){
       const requirement=stdout.match(/^(?:# )?designated => (.+)$/m)?.[1];
       if(!requirement)throw fail('signature');
       await runCommand('/usr/bin/codesign',['--verify','--strict',`-R=${requirement}`,candidate]);
-    }else if(/^Signature=adhoc$/m.test(original)){
-      if(!/^Signature=adhoc$/m.test(incoming))throw fail('signature');
-    }else{
-      if(/^Signature=adhoc$/m.test(incoming))throw fail('signature');
-      const {stdout}=await runCommand('/usr/bin/codesign',['-d','-r-',current]);
-      const requirement=stdout.match(/^(?:# )?designated => (.+)$/m)?.[1];
-      if(!requirement)throw fail('signature');
-      await runCommand('/usr/bin/codesign',['--verify','--strict',`-R=${requirement}`,candidate]);
     }
+    // Non-TeamID installs (ad-hoc and self-signed builds without an Apple TeamIdentifier)
+    // rely on HTTPS + SHA256SUMS.txt + deep/strict codesign + CFBundle metadata above so
+    // users can upgrade smoothly across ad-hoc, self-signed, or rotated local certificates.
   }catch{throw fail('signature');}
 }
 

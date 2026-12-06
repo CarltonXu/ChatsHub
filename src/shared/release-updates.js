@@ -1,7 +1,7 @@
 'use strict';
 
 const repo='CarltonXu/ChatsHub';
-const api=`https://api.github.com/repos/${repo}/releases?per_page=20`;
+const api=`https://api.github.com/repos/${repo}/releases?per_page=100`;
 const downloads=`https://github.com/${repo}/releases`;
 const maxDmgBytes=512*1024*1024;
 const versionParts=value=>{
@@ -47,12 +47,18 @@ function findUpdate(releases, current, target = {}) {
   return update;
 }
 
+function isNewerVersion(candidate, current) {
+  const next = versionParts(candidate);
+  const base = versionParts(current);
+  return !!next && !!base && compare(next, base) > 0;
+}
+
 function createUpdateChecker({version,supported,fetcher=fetch,now=Date.now}){
   let pending, lastAttempt=-Infinity, state={status:supported?'idle':'unsupported',current:version,update:null};
   async function check({manual=false,foreground=false}={}){
     if(!supported)return state;
     if(pending)return pending;
-    const cooldown=manual?15000:foreground?60000:state.status==='error'?5*60*1000:15*60*1000;
+    const cooldown=manual?2000:foreground?60000:state.status==='error'?5*60*1000:15*60*1000;
     if(now()-lastAttempt<cooldown)return state;
     lastAttempt=now();
     pending=(async()=>{
@@ -68,4 +74,4 @@ function createUpdateChecker({version,supported,fetcher=fetch,now=Date.now}){
   }
   return {check,state:()=>state};
 }
-module.exports={findUpdate,createUpdateChecker,updateAssetCandidates,maxDmgBytes};
+module.exports={findUpdate,isNewerVersion,createUpdateChecker,updateAssetCandidates,maxDmgBytes};
