@@ -162,8 +162,10 @@ jobs:
         shell: pwsh
         run: |
           node scripts/prepare-wechat-runtime.js --win
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:CHATSHUB_SQLITE_BIN = (Resolve-Path "build/wechat-runtime-win/sqlite3.exe").Path
           node --test test/windows-platform-test.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build and verify Windows x64 packages
         shell: pwsh
         run: |
@@ -172,9 +174,11 @@ jobs:
             if ($env:GITHUB_REF_NAME -ne "v$version") { throw "Tag mismatch: $env:GITHUB_REF_NAME != v$version" }
           }
           node scripts/build.js --win --arch x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:CHATSHUB_PACKAGED_WCDB = (Resolve-Path "dist/win-unpacked/resources/wechat-runtime").Path
           $env:CHATSHUB_SQLITE_BIN = Join-Path $env:CHATSHUB_PACKAGED_WCDB "sqlite3.exe"
           node --test --test-name-pattern "packaged Windows" test/windows-platform-test.js
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           New-Item -ItemType Directory -Force -Path review-packages-win | Out-Null
           $exe = "dist/ChatsHub-$version-x64.exe"
           if (!(Test-Path $exe)) { throw "Missing installer: $exe" }

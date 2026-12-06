@@ -21,15 +21,18 @@ under `resources/` and `resources/macos-key-tool/`.
 | `macos-arm64/xkey_helper_4_1_13` | `a35d3fa67387e049cc30bc073f9e65b077aa1db9c5c2b183125dec695fa013b9` |
 | `macos-x64/intel_mac_key_helper` | `ff1cdd691e305f9bc78e0d260ced77d18544dd5cd049cbdf73fd0119f79a8d71` |
 
-The eight files in `win32-x64/` are unmodified copies from
-`Wxw-Gu/TraceMemo`, revision `151756e6c4f84fb78636685da6f486e25cdab44b`,
-under `resources/wcdb/win32/x64/`, `resources/runtime/win32/`, and
-`resources/key/win32/x64/`.
+The Windows WCDB binaries (`WCDB.dll`, `wcdb_api.dll`) in `win32-x64/` are
+unmodified copies from `Wxw-Gu/TraceMemo`, revision
+`49e3fcfb20eed4f94cd8f6a03f6352166a02609f`, under `resources/wcdb/win32/x64/`,
+and the remaining six files (`SDL2.dll`, MSVC CRT redistributables, and
+`wx_key.dll`) are unmodified copies from `Wxw-Gu/TraceMemo`, revision
+`151756e6c4f84fb78636685da6f486e25cdab44b`, under `resources/wcdb/win32/x64/`,
+`resources/runtime/win32/`, and `resources/key/win32/x64/`.
 
 | File | SHA-256 |
 | --- | --- |
-| `WCDB.dll` | `e6c371b728b29ec4aeb2e5fe1297f08e5d01260b3566f14c17bda4a0ecba68e4` |
-| `wcdb_api.dll` | `49188903b902bccfc887629a57fb749ad83e4ac5858e42a8393b6dc7056ed6a9` |
+| `WCDB.dll` | `1d5c7e92add00d986b98823340b4d5dd06dfb3a8c400dcae3caab4e447c9e3dc` |
+| `wcdb_api.dll` | `98c7c5e984aaf0317cbc974e212f3395a4c4f29248e46b9b54d92e59955e352e` |
 | `SDL2.dll` | `de23db1694a3c7a4a735e7ecd3d214b2023cc2267922c6c35d30c7fc7370d677` |
 | `msvcp140.dll` | `def46aa6a8f72f27bafac0c43334419486a4d1dcdb6c479a8ef7034b3e1fa4cb` |
 | `msvcp140_1.dll` | `2dd670f874562fbdca5b022df1943d70a57ba91fde559280e3a1daebe4db2380` |
