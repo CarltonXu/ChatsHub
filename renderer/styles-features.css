@@ -1246,6 +1246,85 @@ button.settings-danger-btn:hover:not(:disabled) { background: var(--red-wash); b
 .source-wizard-footer:has(> button[hidden]) { display: none; }
 .wx-multiline-note { white-space: pre-line; }
 
+.tm-status-badge { gap: 6px; }
+.tm-live-dot {
+  display: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.tm-status-badge.is-live .tm-live-dot {
+  display: inline-block;
+  animation: tm-pulse 1.3s ease-in-out infinite;
+}
+.tm-status-badge.is-live {
+  background: var(--tm-tint-badge-bg);
+  color: var(--tm-primary-dark);
+}
+.tm-wa-state-icon.is-live {
+  box-shadow: 0 0 0 0 color-mix(in srgb, var(--tm-primary) 40%, transparent);
+  animation: tm-halo 1.8s ease-out infinite;
+}
+.tm-live-progress {
+  position: relative;
+  height: 6px;
+  margin-top: 12px;
+  border-radius: 99px;
+  background: var(--tm-progress-track);
+  overflow: hidden;
+}
+.tm-live-progress-bar {
+  position: relative;
+  display: block;
+  width: 0;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--tm-primary);
+  transition: width 260ms var(--ease);
+}
+.tm-live-progress.is-running .tm-live-progress-bar::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, transparent, rgb(255 255 255 / 45%), transparent);
+  transform: translateX(-100%);
+  animation: tm-shimmer 1.4s ease-in-out infinite;
+}
+.tm-live-steps li.is-done .tm-step-dot {
+  background: var(--tm-primary-dark);
+  color: #fff;
+}
+.tm-live-steps li.is-active .tm-step-dot {
+  background: var(--tm-primary);
+  color: #fff;
+  box-shadow: 0 0 0 3px var(--tm-tint-badge-bg);
+}
+.tm-live-steps li.is-failed .tm-step-dot {
+  background: var(--red);
+  color: #fff;
+}
+.tm-live-steps li.is-pending { opacity: 0.65; }
+@keyframes tm-pulse {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.4); opacity: 0.5; }
+}
+@keyframes tm-halo {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--tm-primary) 35%, transparent); }
+  70% { box-shadow: 0 0 0 9px transparent; }
+  100% { box-shadow: 0 0 0 0 transparent; }
+}
+@keyframes tm-shimmer {
+  100% { transform: translateX(100%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tm-status-badge.is-live .tm-live-dot,
+  .tm-wa-state-icon.is-live,
+  .tm-live-progress.is-running .tm-live-progress-bar::after {
+    animation: none;
+  }
+}
+
 @media (prefers-color-scheme: dark) {
   .tm-wizard-shell {
     --tm-brand-bg: #181b19;

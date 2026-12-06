@@ -1357,8 +1357,8 @@
               <button type="button" class="tm-source-card" data-wizard-source="whatsapp">
                 <span class="tm-source-icon"><img src="platforms/whatsapp.png" alt=""></span>
                 <span class="tm-source-copy">
-                  <strong>WhatsApp · 网页扫码</strong>
-                  <small>使用本机浏览器打开官方网页版并扫码同步最近对话</small>
+                  <strong id="wizardWaChooseTitle">WhatsApp · 网页扫码 / 桌面库</strong>
+                  <small id="wizardWaChooseDesc">支持浏览器扫码同步；macOS 也支持免解密读取桌面端本地数据库</small>
                 </span>
                 <span class="tm-source-arrow" aria-hidden="true">→</span>
               </button>
@@ -1447,22 +1447,70 @@
           </form>
 
           <section data-wizard-panel="scan" hidden>
-            <div class="tm-state-card">
-              <div class="tm-state-heading">
-                <span class="tm-state-icon" aria-hidden="true">
-                  <svg viewBox="0 0 24 24"><rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><path d="M14 14h2v2h-2zm4 0h2v4h-2zm-4 4h2v2h-2zm4 2h2"/></svg>
-                </span>
-                <div>
-                  <strong>通过本机浏览器扫码连接 WhatsApp</strong>
-                  <p>ChatsHub 仅在本地同步最近会话，不代理或上传你的账号凭据。</p>
-                </div>
-              </div>
-              <ol class="tm-guide-steps">
-                <li><span>1</span><div><strong>点击下方按钮打开官方网页版</strong><small>页面将调用你电脑上的默认浏览器打开登录页</small></div></li>
-                <li><span>2</span><div><strong>用手机 WhatsApp「已关联设备」扫码</strong><small>确认登录后会自动开始同步会话列表</small></div></li>
-              </ol>
+            <div id="wizardWaTabs" class="tm-tabs" role="tablist" aria-label="WhatsApp 连接方式" hidden>
+              <button id="wizardWaTabWeb" type="button" class="tm-tab is-active" role="tab" aria-selected="true">网页扫码（Web）</button>
+              <button id="wizardWaTabDesktop" type="button" class="tm-tab" role="tab" aria-selected="false">桌面端本机库（无需解密）</button>
             </div>
-            <button id="wizardScan" type="button" class="primary tm-full-cta">打开扫码窗口</button>
+
+            <div id="wizardWaWebPane">
+              <div class="tm-state-card">
+                <div class="tm-state-heading">
+                  <span id="wizardWaStateIcon" class="tm-state-icon tm-wa-state-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24"><rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><path d="M14 14h2v2h-2zm4 0h2v4h-2zm-4 4h2v2h-2zm4 2h2"/></svg>
+                  </span>
+                  <div>
+                    <div class="tm-auto-head-row">
+                      <strong id="wizardWaStageTitle">通过本机浏览器扫码连接 WhatsApp</strong>
+                      <span id="wizardWaBadge" class="tm-status-badge"><span class="tm-live-dot" aria-hidden="true"></span><span id="wizardWaBadgeText">待开启</span></span>
+                    </div>
+                    <p id="wizardWaStageDesc">点击下方按钮后，会在独立浏览器窗口中打开官方网页版；扫完码会自动检测并开始同步会话。</p>
+                  </div>
+                </div>
+                <div id="wizardWaProgressTrack" class="tm-live-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+                  <span id="wizardWaProgressBar" class="tm-live-progress-bar"></span>
+                </div>
+                <ol id="wizardWaSteps" class="tm-guide-steps tm-live-steps">
+                  <li data-wa-step="1"><span class="tm-step-dot" aria-hidden="true">1</span><div><strong id="wizardWaStep1Title">打开官方网页版扫码窗口</strong><small id="wizardWaStep1Desc">准备独立浏览器环境并载入官方登录页</small></div></li>
+                  <li data-wa-step="2"><span class="tm-step-dot" aria-hidden="true">2</span><div><strong id="wizardWaStep2Title">手机 WhatsApp 扫码确认</strong><small id="wizardWaStep2Desc">在手机「已关联设备」对准网页二维码完成扫码</small></div></li>
+                  <li data-wa-step="3"><span class="tm-step-dot" aria-hidden="true">3</span><div><strong id="wizardWaStep3Title">捕获授权并同步会话</strong><small id="wizardWaStep3Desc">扫码后将自动切换到后台保存凭证并初始化最近聊天</small></div></li>
+                  <li data-wa-step="4"><span class="tm-step-dot" aria-hidden="true">4</span><div><strong id="wizardWaStep4Title">连接完成</strong><small id="wizardWaStep4Desc">可立即搜索历史消息、查看对话与导出记录</small></div></li>
+                </ol>
+              </div>
+              <div class="tm-action-stack">
+                <button id="wizardScan" type="button" class="primary tm-full-cta">打开扫码窗口</button>
+                <button id="wizardWaFocus" type="button" class="quiet tm-full-cta" hidden>切回已打开的扫码窗口</button>
+              </div>
+            </div>
+
+            <div id="wizardWaDesktopPane" hidden>
+              <div class="tm-state-card">
+                <div class="tm-state-heading">
+                  <span class="tm-state-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>
+                  </span>
+                  <div>
+                    <div class="tm-auto-head-row">
+                      <strong>直连 Mac 版 WhatsApp 本地数据库</strong>
+                      <span id="wizardWaDesktopBadge" class="tm-status-badge">免解密直连</span>
+                    </div>
+                    <p>直接以只读方式读取本机 WhatsApp Desktop 的聊天数据库，不需要提取或输入任何密钥；若尚未授权系统访问应用容器，只需开启「完全磁盘访问权限」或选择数据库副本。</p>
+                  </div>
+                </div>
+                <dl class="tm-diagnostics">
+                  <div><dt>读取模式</dt><dd>本机 SQLite 只读直连（无需密钥）</dd></div>
+                  <div><dt>数据库位置</dt><dd id="wizardWaDesktopPath">默认应用容器路径</dd></div>
+                  <div><dt>当前状态</dt><dd id="wizardWaDesktopState">尚未检测</dd></div>
+                </dl>
+              </div>
+              <div class="tm-action-stack">
+                <div class="guide-actions tm-action-split">
+                  <button id="wizardWaDesktopConnect" type="button" class="primary">检测并连接桌面端</button>
+                  <button id="wizardWaDesktopChoose" type="button">选择数据库文件…</button>
+                </div>
+                <button id="wizardWaDesktopAccess" type="button" class="tm-perm-btn" hidden>打开系统「完全磁盘访问权限」设置</button>
+                <button id="wizardWaDesktopDefault" type="button" class="quiet" hidden>改回默认数据库路径</button>
+              </div>
+            </div>
           </section>
 
           <section data-wizard-panel="done" hidden>

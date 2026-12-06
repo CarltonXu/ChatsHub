@@ -1566,6 +1566,7 @@ function bindEvents() {
   $('sourceWizardReplay').onclick = () => {
     fromSettings = true;
     startupMode = 'done';
+    if (latestStatus) firstSourceWizard.update({ whatsapp: latestStatus });
     firstSourceWizard.open();
   };
   const openSetup = (provider) => {

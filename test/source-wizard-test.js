@@ -174,3 +174,137 @@ test('reopening setup on either platform recognizes an existing Web connection',
     assert.deepEqual(events,['whatsapp']);
   }
 });
+
+function richFixture(platform, overrides={}) {
+  const nodes=new Map(), panels=['choose','account','key','scan','done'];
+  const sources=['wechat','whatsapp'];
+  const events=[], calls=[];
+  const document={body:{},getElementById:get,createElement:()=>({})};
+  function makeNode(id) {
+    const classes=new Set();
+    const attrs={};
+    return {
+      id,hidden:false,disabled:false,value:'',textContent:'',dataset:{},style:{width:''},
+      attributes:attrs,classes,
+      classList:{
+        toggle(cls,force){const next=force===undefined?!classes.has(cls):Boolean(force);if(next)classes.add(cls);else classes.delete(cls);return next;},
+        contains(cls){return classes.has(cls);},
+      },
+      setAttribute(name,value){attrs[name]=String(value);},
+      getAttribute(name){return attrs[name]??null;},
+      focus(){document.activeElement=this;},
+      replaceChildren(...options){this.value=options[0]?.value||'';},
+      querySelectorAll(selector){if(selector==='li')return ['1','2','3','4'].map(n=>get(`wizardWaStepLi${n}`));return [];},
+    };
+  }
+  function get(id) {
+    if(!nodes.has(id))nodes.set(id,makeNode(id));
+    return nodes.get(id);
+  }
+  ['1','2','3','4'].forEach(n=>{
+    const li=get(`wizardWaStepLi${n}`);
+    const dot=get(`wizardWaStepDot${n}`);
+    li.querySelector=sel=>sel==='.tm-step-dot'?dot:null;
+  });
+  const panelNodes=panels.map(p=>Object.assign(get(p),{dataset:{wizardPanel:p}}));
+  const buttons=sources.map(p=>Object.assign(get(p),{dataset:{wizardSource:p}}));
+  Object.assign(get('sourceWizard'),{
+    open:false,showModal(){this.open=true;},close(){this.open=false;},addEventListener(){},
+    querySelectorAll(selector){if(selector.includes('panel'))return panelNodes;if(selector.includes('source'))return buttons;return [...nodes.values()];},
+  });
+  const bridge={
+    platform,
+    wxDiscover:async()=>({accounts:['账号 A'],hasRuntime:true,secureStorage:true}),
+    wxCheckPermission:async()=>({ok:true}),
+    wxOpen:async()=>({ok:true,connected:true}),
+    openFullDiskAccess:async()=>{calls.push('disk');return {ok:true};},
+    waOpenLogin:async()=>{calls.push('waOpenLogin');return {ok:true};},
+    waFocusLogin:async()=>{calls.push('waFocusLogin');return {ok:true};},
+    ...overrides,
+  };
+  const wizard=createSourceWizard({document,bridge,onFinish:p=>events.push(p),onSkip:()=>events.push('skip')});
+  wizard.open();
+  return {wizard,get,events,calls};
+}
+
+test('WhatsApp Web onboarding reflects live QR, handoff/authenticated sync progress, and completion', async () => {
+  const {wizard,get,events,calls}=richFixture('win32',{setSource:async()=>({ok:true})});
+  get('whatsapp').onclick();
+  assert.equal(get('wizardWaTabs').hidden,true);
+  assert.equal(get('wizardWaBadgeText').textContent,'待开启');
+
+  await get('wizardScan').onclick();
+  assert.deepEqual(calls,['waOpenLogin']);
+  assert.equal(get('wizardWaProgressTrack').classList.contains('is-running'),true);
+
+  wizard.update({whatsapp:{source:'web',state:'qr',browser:{stage:'qr',visible:true,diagnostics:{officialLogin:true,qrVisible:true}}}});
+  assert.match(get('wizardWaBadgeText').textContent,/二维码已就绪/);
+  assert.equal(get('wizardWaFocus').hidden,false);
+  assert.equal(get('wizardWaProgressTrack').getAttribute('aria-valuenow'),'45');
+
+  await get('wizardWaFocus').onclick();
+  assert.deepEqual(calls,['waOpenLogin','waFocusLogin']);
+
+  wizard.update({whatsapp:{source:'web',state:'authenticated',progress:{message:'WhatsApp 页面加载：82%（不代表会话读取进度）'},browser:{stage:'handoff-background',visible:false,diagnostics:{authorized:true,browserHandoff:true}}}});
+  assert.equal(get('wizardWaBadge').classList.contains('is-live'),true);
+  assert.equal(get('wizardWaBadgeText').textContent,'切换后台同步中');
+  assert.equal(get('wizardWaStepLi2').classList.contains('is-done'),true);
+  assert.equal(get('wizardWaStepLi3').classList.contains('is-active'),true);
+  assert.equal(get('wizardScan').disabled,true);
+  assert.equal(get('wizardWaFocus').hidden,true);
+  assert.equal(get('done').hidden,true);
+
+  wizard.update({whatsapp:{source:'web',state:'ready'}});
+  assert.equal(get('done').hidden,false);
+  get('wizardFinish').onclick();
+  assert.deepEqual(events,['whatsapp']);
+});
+
+test('WhatsApp Desktop onboarding is available on macOS without decryption and handles permissions / custom DB', async () => {
+  let status={source:'web',state:'init'};
+  const calls=[];
+  const {wizard,get,events}=richFixture('darwin',{
+    getStatus:async()=>status,
+    setSource:async(src)=>{
+      calls.push(['setSource',src]);
+      status={source:src,state:'disconnected',permissionDenied:true,error:'权限不足',desktop:{dbPath:'/Users/demo/ChatStorage.sqlite',customDb:false}};
+      return {ok:true};
+    },
+    probeDesktop:async()=>{
+      calls.push(['probeDesktop']);
+      status={source:'desktop',state:'ready',desktop:{dbPath:'/Users/demo/ChatStorage.sqlite',customDb:false}};
+      return {ok:true};
+    },
+    chooseDesktopDb:async()=>{
+      calls.push(['chooseDesktopDb']);
+      status={source:'desktop',state:'disconnected',permissionDenied:false,desktop:{dbPath:'/tmp/custom.sqlite',customDb:true}};
+      return {ok:true};
+    },
+    useDefaultDesktopDb:async()=>{
+      calls.push(['useDefaultDesktopDb']);
+      status={source:'desktop',state:'ready',desktop:{dbPath:'/Users/demo/ChatStorage.sqlite',customDb:false}};
+      return {ok:true};
+    },
+    openFullDiskAccess:async()=>{calls.push(['disk']);return {ok:true};},
+  });
+
+  get('whatsapp').onclick();
+  assert.equal(get('wizardWaTabs').hidden,false);
+  get('wizardWaTabDesktop').onclick();
+  assert.equal(get('wizardWaDesktopPane').hidden,false);
+  assert.equal(get('wizardWaWebPane').hidden,true);
+
+  await get('wizardWaDesktopConnect').onclick();
+  assert.equal(get('wizardWaDesktopAccess').hidden,false);
+  assert.equal(get('done').hidden,true);
+  await get('wizardWaDesktopAccess').onclick();
+  await get('wizardWaDesktopChoose').onclick();
+  assert.equal(get('wizardWaDesktopPath').textContent,'/tmp/custom.sqlite');
+  assert.equal(get('wizardWaDesktopDefault').hidden,false);
+
+  await get('wizardWaDesktopConnect').onclick();
+  assert.equal(get('done').hidden,false);
+  get('wizardFinish').onclick();
+  assert.deepEqual(events,['whatsapp']);
+  assert.deepEqual(calls,[['setSource','desktop'],['disk'],['chooseDesktopDb'],['probeDesktop']]);
+});

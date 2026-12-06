@@ -7,11 +7,12 @@ function createSourceWizard({ document, bridge, onFinish, onSkip }) {
   const mac = bridge.platform === 'darwin';
   const win = bridge.platform === 'win32';
   const supportsAutoPlatform = mac || win;
+  const supportsDesktopMode = mac && typeof bridge.setSource === 'function';
   let panel = 'choose', provider, lastWhatsApp;
   let busy = false, autoKeyBusy = false, canRemember = false;
   let autoKeySupported = supportsAutoPlatform && typeof bridge.wxAutoKey === 'function';
-  let denied = false, connected = false;
-  let hostEnv = null, checkingEnv = false, keyTab = 'auto';
+  let denied = false, connected = false, desktopDenied = false, waLaunchPending = false;
+  let hostEnv = null, checkingEnv = false, keyTab = 'auto', waMode = 'web';
 
   const setHidden = (id, value) => {
     const el = $(id);
@@ -235,10 +236,206 @@ function createSourceWizard({ document, bridge, onFinish, onSkip }) {
     };
   }
 
+  function describeWebStage(st, launchPending) {
+    const empty = {
+      step: 0,
+      pct: 0,
+      tone: 'neutral',
+      live: false,
+      failed: false,
+      badge: '待开启',
+      title: '通过本机浏览器扫码连接 WhatsApp',
+      desc: '点击下方按钮后，会在独立浏览器窗口中打开官方网页版；扫完码会自动检测并开始同步会话。',
+      step3Desc: '扫码后将自动切换到后台保存凭证并初始化最近聊天',
+      canFocus: false,
+      scanLabel: '打开扫码窗口',
+    };
+    if (st?.source === 'desktop' && !launchPending) return empty;
+    const browser = st?.browser || {};
+    const d = browser.diagnostics || {};
+    const state = st?.state;
+    const stage = browser.stage;
+    const progressMsg = st?.progress?.message || '';
+    const isFailed = Boolean(st?.startFailure || state === 'auth_failure' || (stage === 'failed' && state !== 'ready'));
+    if (isFailed) {
+      return {
+        step: d.authorized || state === 'authenticated' ? 3 : (d.officialLogin || state === 'qr' ? 2 : 1),
+        pct: 35,
+        tone: 'warn',
+        live: false,
+        failed: true,
+        badge: '需要重试',
+        title: state === 'auth_failure' ? '扫码授权无效或已过期' : '扫码连接遇到异常',
+        desc: st?.startFailure || st?.error || '未能完成浏览器登录，请点击下方按钮重新打开扫码窗口。',
+        step3Desc: '请重新扫码完成授权同步',
+        canFocus: false,
+        scanLabel: '重新打开扫码窗口',
+      };
+    }
+    if (state === 'ready' && st?.source !== 'desktop') {
+      return {
+        step: 4,
+        pct: 100,
+        tone: 'ready',
+        live: false,
+        failed: false,
+        badge: '已连接',
+        title: 'WhatsApp Web 已连接',
+        desc: '已完成会话同步，正在进入完成确认。',
+        step3Desc: '会话索引与读取服务均已就绪',
+        canFocus: false,
+        scanLabel: '打开扫码窗口',
+      };
+    }
+    const isSyncing = Boolean(
+      state === 'authenticated'
+      || stage === 'handoff-background'
+      || d.authorized
+      || d.browserHandoff
+      || d.phase === 'browser-handoff'
+      || d.phase === 'sync'
+      || (progressMsg && /加载|同步|授权已确认|后台读取/.test(progressMsg) && state !== 'qr' && !d.officialLogin)
+    );
+    if (isSyncing) {
+      const percentMatch = progressMsg.match(/(\d{1,3})\s*%/);
+      const parsedPct = percentMatch ? Math.max(62, Math.min(92, Number(percentMatch[1]))) : null;
+      const pct = stage === 'handoff-background' ? 90 : parsedPct ?? (state === 'authenticated' ? 78 : 66);
+      return {
+        step: 3,
+        pct,
+        tone: 'live',
+        live: true,
+        failed: false,
+        badge: stage === 'handoff-background' ? '切换后台同步中' : '已扫码 · 同步中',
+        title: '已捕获登录，正在同步账号会话',
+        desc: progressMsg || '已检测到你完成扫码！正在保存会话凭证并切换到后台同步最近聊天，请稍候…',
+        step3Desc: stage === 'handoff-background' ? '正在将扫码登录切换至后台服务并载入会话列表…' : '正在验证授权并初始化 WhatsApp Web 会话…',
+        canFocus: false,
+        scanLabel: '正在同步会话…',
+      };
+    }
+    const isQr = Boolean(state === 'qr' || d.officialLogin || d.needsPairing || stage === 'qr');
+    if (isQr) {
+      return {
+        step: 2,
+        pct: d.qrVisible ? 45 : 35,
+        tone: 'live',
+        live: true,
+        failed: false,
+        badge: d.qrVisible ? '二维码已就绪 · 请扫码' : '等待扫码',
+        title: d.qrVisible ? '请在浏览器窗口中使用手机扫码' : '正在加载官方登录二维码',
+        desc: d.qrVisible
+          ? '已在独立浏览器显示二维码。打开手机 WhatsApp「已关联设备」扫码，完成后这里会自动识别并显示同步进度。'
+          : (progressMsg || '登录窗口已开启，正在等待官方网页显示二维码…'),
+        step3Desc: empty.step3Desc,
+        canFocus: browser.visible === true || d.officialLogin === true,
+        scanLabel: '打开扫码窗口',
+      };
+    }
+    if (launchPending || (stage && stage !== 'awaiting-login')) {
+      return {
+        step: 1,
+        pct: stage === 'page' ? 22 : 12,
+        tone: 'live',
+        live: true,
+        failed: false,
+        badge: '正在准备浏览器',
+        title: '正在打开官方网页版扫码窗口',
+        desc: progressMsg || '正在启动独立浏览器并载入 web.whatsapp.com，请稍候…',
+        step3Desc: empty.step3Desc,
+        canFocus: browser.visible === true,
+        scanLabel: '打开扫码窗口',
+      };
+    }
+    return empty;
+  }
+
+  function renderWaWebState() {
+    const info = describeWebStage(lastWhatsApp, waLaunchPending);
+    setText('wizardWaStageTitle', info.title);
+    setText('wizardWaStageDesc', info.desc);
+    setText('wizardWaStep3Desc', info.step3Desc);
+    setText('wizardWaBadgeText', info.badge);
+    const badge = $('wizardWaBadge');
+    if (badge) {
+      toggleClass(badge, 'is-ready', info.tone === 'ready');
+      toggleClass(badge, 'is-warn', info.tone === 'warn');
+      toggleClass(badge, 'is-live', info.tone === 'live');
+    }
+    toggleClass($('wizardWaStateIcon'), 'is-live', info.live);
+    const track = $('wizardWaProgressTrack');
+    const bar = $('wizardWaProgressBar');
+    if (track) {
+      toggleClass(track, 'is-running', info.live);
+      setAttr(track, 'aria-valuenow', String(info.pct));
+    }
+    if (bar?.style) bar.style.width = `${info.pct}%`;
+    const stepsHost = $('wizardWaSteps');
+    const stepItems = [...(stepsHost?.querySelectorAll?.('li') || [])];
+    stepItems.forEach((li, index) => {
+      const stepNum = index + 1;
+      const doneStep = info.step > stepNum || info.step === 4;
+      const activeStep = !doneStep && info.step === stepNum;
+      toggleClass(li, 'is-done', doneStep);
+      toggleClass(li, 'is-active', activeStep && !info.failed);
+      toggleClass(li, 'is-failed', activeStep && info.failed);
+      toggleClass(li, 'is-pending', info.step > 0 && !doneStep && !activeStep);
+      const dot = li.querySelector?.('.tm-step-dot');
+      if (dot) dot.textContent = doneStep ? '✓' : activeStep && info.failed ? '!' : String(stepNum);
+    });
+    const scanBtn = $('wizardScan');
+    if (scanBtn) {
+      scanBtn.textContent = info.scanLabel;
+      scanBtn.disabled = busy || info.step === 3 || info.step === 4;
+    }
+    setHidden('wizardWaFocus', !info.canFocus || typeof bridge.waFocusLogin !== 'function');
+  }
+
+  function renderWaDesktopState() {
+    const isDesktopSource = lastWhatsApp?.source === 'desktop';
+    const isReady = isDesktopSource && lastWhatsApp?.state === 'ready';
+    const needsAccess = desktopDenied || Boolean(isDesktopSource && lastWhatsApp?.permissionDenied);
+    const desktopInfo = isDesktopSource ? lastWhatsApp?.desktop : null;
+    setText('wizardWaDesktopPath', desktopInfo?.dbPath || '默认应用容器路径');
+    setHidden('wizardWaDesktopAccess', !(mac && needsAccess));
+    setHidden('wizardWaDesktopDefault', !(desktopInfo?.customDb && typeof bridge.useDefaultDesktopDb === 'function'));
+    const connectBtn = $('wizardWaDesktopConnect');
+    if (connectBtn) connectBtn.textContent = needsAccess || isDesktopSource ? '重新检测桌面端' : '检测并连接桌面端';
+    const badge = $('wizardWaDesktopBadge');
+    if (badge) {
+      badge.textContent = isReady ? '已连接 · 免解密' : needsAccess ? '等待授权' : '免解密直连';
+      toggleClass(badge, 'is-ready', isReady);
+      toggleClass(badge, 'is-warn', needsAccess);
+    }
+    setText(
+      'wizardWaDesktopState',
+      isReady
+        ? '本机数据库可读，可直接进入会话工作台'
+        : needsAccess
+          ? '需要开启「完全磁盘访问权限」或手动选择数据库文件'
+          : (isDesktopSource && lastWhatsApp?.error) || '点击下方「检测并连接桌面端」开始读取（无需密钥）'
+    );
+  }
+
   function updateControls() {
     setHidden('wizardPermission', !mac || !denied || panel !== 'account');
     setHidden('wizardBack', panel === 'choose' || panel === 'done');
     setHidden('wizardSkip', panel === 'done');
+
+    const isScanPanel = panel === 'scan';
+    const showWaDesktop = isScanPanel && supportsDesktopMode;
+    const desktopActive = showWaDesktop && waMode === 'desktop';
+    setHidden('wizardWaTabs', !showWaDesktop);
+    toggleClass($('wizardWaTabWeb'), 'is-active', !desktopActive);
+    toggleClass($('wizardWaTabDesktop'), 'is-active', desktopActive);
+    setAttr($('wizardWaTabWeb'), 'aria-selected', desktopActive ? 'false' : 'true');
+    setAttr($('wizardWaTabDesktop'), 'aria-selected', desktopActive ? 'true' : 'false');
+    setHidden('wizardWaWebPane', desktopActive);
+    setHidden('wizardWaDesktopPane', !desktopActive);
+    if (isScanPanel) {
+      if (desktopActive) renderWaDesktopState();
+      else renderWaWebState();
+    }
 
     const isKeyPanel = panel === 'key';
     const showAuto = autoKeySupported && isKeyPanel;
@@ -310,7 +507,7 @@ function createSourceWizard({ document, bridge, onFinish, onSkip }) {
       choose: ['1 / 3 · 选择来源', '欢迎使用 ChatsHub'],
       account: ['2 / 3 · 环境与账号', '连接微信'],
       key: [autoKeySupported ? '3 / 3 · 获取密钥并连接' : '3 / 3 · 验证连接', autoKeySupported ? '连接微信数据库' : '填写数据库密钥'],
-      scan: ['2 / 3 · 手机扫码', '连接 WhatsApp'],
+      scan: [waMode === 'desktop' && supportsDesktopMode ? '2 / 3 · Mac 桌面端（无需解密）' : '2 / 3 · 手机扫码', waMode === 'desktop' && supportsDesktopMode ? '连接 WhatsApp Desktop' : '连接 WhatsApp'],
       done: ['3 / 3 · 配置完成', '已连接'],
     }[next];
     setText('sourceWizardStep', step);
@@ -342,7 +539,13 @@ function createSourceWizard({ document, bridge, onFinish, onSkip }) {
 
   function ready(warning) {
     connected = true;
-    setText('wizardDoneText', `已验证 ${provider === 'wechat' ? '微信' : 'WhatsApp'} 连接。你也可以稍后在设置里添加另一个来源。`);
+    waLaunchPending = false;
+    const sourceLabel = provider === 'wechat'
+      ? '微信'
+      : waMode === 'desktop'
+        ? 'WhatsApp Desktop 本机数据库'
+        : 'WhatsApp Web';
+    setText('wizardDoneText', `已验证 ${sourceLabel} 连接。你也可以稍后在设置里添加另一个来源。`);
     show('done', warning || '');
   }
 
@@ -356,8 +559,13 @@ function createSourceWizard({ document, bridge, onFinish, onSkip }) {
       $('wizardAccount').replaceChildren();
       $('wizardAccountCards')?.replaceChildren?.();
       show('account');
-    } else if (lastWhatsApp?.state === 'ready' && lastWhatsApp.source !== 'desktop') ready();
-    else show('scan');
+    } else {
+      waMode = 'web';
+      waLaunchPending = false;
+      desktopDenied = false;
+      if (lastWhatsApp?.state === 'ready' && lastWhatsApp.source !== 'desktop') ready();
+      else show('scan');
+    }
   }
 
   dialog.querySelectorAll('[data-wizard-source]').forEach(button => {
@@ -498,11 +706,118 @@ function createSourceWizard({ document, bridge, onFinish, onSkip }) {
     });
   };
 
+  if ($('wizardWaTabWeb')) {
+    $('wizardWaTabWeb').onclick = () => {
+      if (busy) return;
+      waMode = 'web';
+      setText('sourceWizardStep', '2 / 3 · 手机扫码');
+      setText('sourceWizardTitle', '连接 WhatsApp');
+      note('');
+      updateControls();
+      if (lastWhatsApp?.state === 'ready' && lastWhatsApp.source !== 'desktop') ready();
+    };
+  }
+  if ($('wizardWaTabDesktop')) {
+    $('wizardWaTabDesktop').onclick = () => {
+      if (busy || !supportsDesktopMode) return;
+      waMode = 'desktop';
+      desktopDenied = Boolean(lastWhatsApp?.source === 'desktop' && lastWhatsApp?.permissionDenied);
+      setText('sourceWizardStep', '2 / 3 · Mac 桌面端（无需解密）');
+      setText('sourceWizardTitle', '连接 WhatsApp Desktop');
+      note('');
+      updateControls();
+      if (lastWhatsApp?.state === 'ready' && lastWhatsApp.source === 'desktop') ready();
+    };
+  }
+
   $('wizardScan').onclick = () => work(async () => {
-    note('正在打开浏览器…');
+    waLaunchPending = true;
+    renderWaWebState();
+    note('正在准备扫码窗口，请在打开的浏览器中完成扫码…');
+    if (lastWhatsApp?.source === 'desktop' && typeof bridge.setSource === 'function') {
+      const switched = await bridge.setSource('web');
+      if (switched && switched.ok === false) {
+        waLaunchPending = false;
+        renderWaWebState();
+        note(switched.error || '未能切换到 WhatsApp Web。', true);
+        return;
+      }
+    }
     const result = await bridge.waOpenLogin();
-    if (!connected) note(result?.ok ? '等待手机扫码并同步会话。' : result?.error || '未能打开扫码窗口，请重试。', !result?.ok);
+    if (!result?.ok) waLaunchPending = false;
+    if (!connected) {
+      renderWaWebState();
+      note(result?.ok ? '浏览器已启动，请在官方网页中使用手机扫码；扫完后这里会自动检测并显示同步进度。' : result?.error || '未能打开扫码窗口，请重试。', !result?.ok);
+    }
   });
+
+  if ($('wizardWaFocus')) {
+    $('wizardWaFocus').onclick = () => work(async () => {
+      const res = await bridge.waFocusLogin?.();
+      if (!res?.ok) await bridge.waOpenLogin?.();
+    });
+  }
+
+  async function refreshDesktopStatus() {
+    if (typeof bridge.getStatus !== 'function') return lastWhatsApp;
+    try {
+      const st = await bridge.getStatus();
+      if (st && typeof st === 'object') lastWhatsApp = st;
+    } catch {}
+    return lastWhatsApp;
+  }
+
+  async function runDesktopAction(pendingMessage, action) {
+    note(pendingMessage);
+    desktopDenied = false;
+    const result = await action();
+    if (result?.canceled) { note(''); return; }
+    await refreshDesktopStatus();
+    if (lastWhatsApp?.state === 'ready' && lastWhatsApp.source === 'desktop') {
+      desktopDenied = false;
+      ready();
+      return;
+    }
+    const errText = result?.error || lastWhatsApp?.error || '';
+    desktopDenied = Boolean(
+      result?.code === 'permission_denied'
+      || lastWhatsApp?.permissionDenied
+      || /授权|权限|permission/i.test(errText)
+    );
+    renderWaDesktopState();
+    if (desktopDenied) {
+      note('没有读取 WhatsApp Desktop 默认目录的权限，请先开启系统「完全磁盘访问权限」，或点击「选择数据库文件…」改选副本。', true);
+    } else if (result?.ok === false || errText) {
+      note(errText || '未检测到可读的 WhatsApp Desktop 数据库，请确认已在 Mac 安装并登录过 WhatsApp Desktop，或手动选择数据库文件。', true);
+    }
+  }
+
+  if ($('wizardWaDesktopConnect')) {
+    $('wizardWaDesktopConnect').onclick = () => work(() => runDesktopAction(
+      '正在检测本机 WhatsApp Desktop 数据库…',
+      () => (lastWhatsApp?.source === 'desktop' && typeof bridge.probeDesktop === 'function'
+        ? bridge.probeDesktop()
+        : bridge.setSource('desktop'))
+    ));
+  }
+  if ($('wizardWaDesktopChoose')) {
+    $('wizardWaDesktopChoose').onclick = () => work(() => runDesktopAction(
+      '请选择 WhatsApp Desktop 数据库文件（ChatStorage.sqlite）…',
+      () => (typeof bridge.chooseDesktopDb === 'function' ? bridge.chooseDesktopDb() : Promise.resolve({ ok: false, error: '当前版本不支持选择数据库文件。' }))
+    ));
+  }
+  if ($('wizardWaDesktopDefault')) {
+    $('wizardWaDesktopDefault').onclick = () => work(() => runDesktopAction(
+      '正在切回默认数据库路径并检测…',
+      () => (typeof bridge.useDefaultDesktopDb === 'function' ? bridge.useDefaultDesktopDb() : bridge.setSource('desktop'))
+    ));
+  }
+  if ($('wizardWaDesktopAccess')) {
+    $('wizardWaDesktopAccess').onclick = () => mac && work(async () => {
+      const result = await bridge.openFullDiskAccess();
+      note(result?.ok ? '完成系统授权后，返回这里点击「重新检测桌面端」。' : result?.error || '请在系统设置中开启「完全磁盘访问权限」。', !result?.ok);
+    });
+  }
 
   $('wizardBack').onclick = () => { if (!busy) show(panel === 'key' ? 'account' : 'choose'); };
 
@@ -521,9 +836,17 @@ function createSourceWizard({ document, bridge, onFinish, onSkip }) {
   return {
     open() {
       if (dialog.open) return;
-      connected = denied = autoKeyBusy = checkingEnv = false;
+      connected = denied = desktopDenied = autoKeyBusy = checkingEnv = waLaunchPending = false;
       hostEnv = null;
       keyTab = 'auto';
+      waMode = 'web';
+      setText('wizardWaChooseTitle', supportsDesktopMode ? 'WhatsApp · 网页扫码 / 桌面库' : 'WhatsApp · 网页扫码');
+      setText(
+        'wizardWaChooseDesc',
+        supportsDesktopMode
+          ? '支持浏览器扫码同步；也可免解密直连 Mac 版 WhatsApp 本地数据库'
+          : '使用本机浏览器打开官方网页版并扫码同步最近对话'
+      );
       show('choose');
       dialog.showModal();
       $('sourceWizardTitle').focus();
@@ -531,8 +854,33 @@ function createSourceWizard({ document, bridge, onFinish, onSkip }) {
     update({ whatsapp }) {
       lastWhatsApp = whatsapp;
       if (!dialog.open || panel !== 'scan') return;
-      if (whatsapp?.state === 'ready' && whatsapp.source !== 'desktop') ready();
-      else if (whatsapp?.startFailure || whatsapp?.state === 'auth_failure') note(whatsapp.startFailure || '登录失败，请重新打开扫码窗口。', true);
+      if (waMode === 'desktop') {
+        desktopDenied = Boolean(whatsapp?.source === 'desktop' && whatsapp?.permissionDenied);
+        renderWaDesktopState();
+        if (whatsapp?.state === 'ready' && whatsapp.source === 'desktop') {
+          ready();
+        } else if (whatsapp?.source === 'desktop' && whatsapp?.error) {
+          note(whatsapp.error, true);
+        }
+        return;
+      }
+      if (whatsapp?.source !== 'desktop' && ((whatsapp?.state && whatsapp.state !== 'init') || (whatsapp?.browser?.stage && whatsapp.browser.stage !== 'awaiting-login'))) {
+        waLaunchPending = false;
+      }
+      renderWaWebState();
+      if (whatsapp?.state === 'ready' && whatsapp.source !== 'desktop') {
+        ready();
+      } else if (whatsapp?.source !== 'desktop') {
+        if (whatsapp?.startFailure || whatsapp?.state === 'auth_failure') {
+          note(whatsapp.startFailure || whatsapp.error || '登录失败，请重新打开扫码窗口。', true);
+        } else if (whatsapp?.state === 'authenticated' || whatsapp?.browser?.diagnostics?.authorized || whatsapp?.browser?.diagnostics?.browserHandoff) {
+          note(whatsapp?.progress?.message || '已捕获扫码登录，正在同步会话列表，请稍候…');
+        } else if (whatsapp?.state === 'qr' || whatsapp?.browser?.diagnostics?.officialLogin) {
+          note('二维码已就绪，请在浏览器窗口中使用手机扫码。');
+        } else if (whatsapp?.progress?.message && waLaunchPending) {
+          note(whatsapp.progress.message);
+        }
+      }
     },
   };
 }
