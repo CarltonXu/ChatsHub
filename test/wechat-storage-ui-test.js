@@ -432,3 +432,58 @@ test('file detail facets support multi-select, exclusion, and same-scope cross-p
   $('storageReset').onclick();await new Promise(resolve=>setImmediate(resolve));
   assert.equal(calls.filter(c=>c.action==='list').at(-1).input.filters.chatSet,undefined);
 });
+
+test('storage UX upgrades: largeOld card, duplicate keep-one-select-extras, lens attach hint, explicit AI batch actions, and list export',async()=>{
+  const ids=[...html.matchAll(/\bid="(storage[^"]+)"/g)].map(v=>v[1]);
+  const nodes=new Map(ids.map(id=>[id,node(id)])), $=id=>nodes.get(id), calls=[], copied=[];
+  const tabs=['overview','space','advice','similar'].map(v=>Object.assign(node('button'),{dataset:{storageView:v}}));
+  const dupKeep={id:'dup-1',name:'原图_带会话.jpg',kind:'image',size:4096,allocated:4096,time:200,links:1,digest:'abcd1234',chat:'room1',nameOfChat:'核心群'};
+  const dupExtra={id:'dup-2',name:'副本_重复.jpg',kind:'image',size:4096,allocated:4096,time:100,links:1,digest:'abcd1234'};
+  const aiKeep={id:'ai-keep',name:'发票.pdf',kind:'document',size:1024,links:1,basis:'文件名',analysis:{decision:'keep',reason:'报销凭证',category:'票据'}};
+  const aiRev={id:'ai-rev',name:'旧广告.jpg',kind:'image',size:2048,links:1,basis:'文件名',analysis:{decision:'review',reason:'疑为群广告',category:'临时图'}};
+  const ctx=vm.createContext({$,currentPage:'storage',document:{createElement:node,querySelectorAll:s=>s==='[data-storage-view]'?tabs:[]},
+    Option:class{constructor(name,value){this.name=name;this.value=value;}},
+    window:{bridge:{
+      copyText:async(text)=>{copied.push(text);},
+      wxStatus:async()=>({connected:true,connectionId:'sample'}),onWxStatus(){},onWxStorageProgress(){},
+      async wxStorage(action,input){
+        calls.push({action,input});
+        if(action==='stats')return {ok:true,scan:{finished:100},historySupported:true,breakdown:[{kind:'image',count:2,bytes:8192}],groups:{files:2,candidates:0,large:104857600},chats:[{id:'',bytes:4096,count:1},{id:'room1',name:'核心群',bytes:4096,count:1}],pending:[]};
+        if(action==='attachment-history-start')return {ok:true,state:'paused',finished:1,total:5,scanned:10};
+        if(action==='attachment-history-chats')return {ok:true,rows:[]};
+        if(action==='list')return {ok:true,rows:[dupKeep,dupExtra],total:2,bytes:8192};
+        if(action==='intelligence-advice')return {ok:true,model:'测试模型',sent:2,analyzed:2,available:2,nextOffset:null,rows:[aiKeep,aiRev]};
+        if(action==='keep-scope')return {ok:true,kept:input.filters.ids.length};
+        if(action==='lens')return {ok:true,rows:[]};
+        if(action==='review')return {ok:true,token:'rev-1',items:[{...dupExtra,state:'needs_backup'}],summary:{total:1,ready:0,needs:1,blocked:0}};
+        return {ok:true};
+      }}}});
+  await vm.runInContext(js+'\nbindWechatStorage(); ensureWechatStorage()',ctx);
+  assert.equal($('storageLargeBytes').textContent,'100 MB');
+
+  tabs[1].onclick();await new Promise(resolve=>setImmediate(resolve));
+  assert.equal($('storageLensAttachHint').hidden,false);
+
+  $('storageRunAdvice').onclick();await new Promise(resolve=>setImmediate(resolve));
+  assert.equal($('storageAdviceBatch').hidden,false);
+  assert.equal($('storageSelected').textContent,'还没有选任何文件','explicit batch required before selecting basket');
+  await $('storageAdviceKeepAll').onclick();
+  assert.deepEqual(calls.find(c=>c.action==='keep-scope').input.filters.ids,['ai-keep']);
+  await $('storageAdviceQueueReview').onclick();
+  assert.match($('storageSelected').textContent,/已选 1 项/);
+
+  $('storageClear').onclick();await new Promise(resolve=>setImmediate(resolve));
+  $('storageCategories').children[1].onclick();await new Promise(resolve=>setImmediate(resolve));
+  assert.equal($('storageDupBar').hidden,false);
+  assert.match($('storageDupNote').textContent,/1 组重复图片/);
+  await $('storageDupSelectExtras').onclick();await new Promise(resolve=>setImmediate(resolve));
+  assert.match($('storageSelected').textContent,/已选 1 项/);
+
+  await $('storageExportList').onclick();
+  assert.match(copied[0],/原图_带会话\.jpg/);
+  assert.match(copied[0],/副本_重复\.jpg/);
+
+  $('storageBasketBar').onclick();await new Promise(resolve=>setImmediate(resolve));
+  assert.equal($('storageReviewStep1').classList.contains('is-active'),true);
+  assert.match($('storageReviewNote').textContent,/第 1 步尚未完成/);
+});

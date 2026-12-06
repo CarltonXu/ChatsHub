@@ -82,7 +82,7 @@ function bindWechatStorage(){
   const lensPageSize=8, lensKindLabels={group:'群聊',contact:'联系人',channel:'公众号',unknown:'来源未确认'};
   const lensKindOf=id=>!id?'unknown':id.endsWith('@chatroom')?'group':id.startsWith('gh_')?'channel':'contact';
   const normalizeLens=value=>String(value??'').normalize('NFKC').toLocaleLowerCase().trim();
-  let adviceNext=null, adviceRun=0;
+  let adviceNext=null, adviceRun=0, adviceRows=[];
   let trashRun=null;
   const facetNames={kind:'文件类型',chat:'会话',verdict:'清理状态',source:'关联状态',state:'管理状态'};
   const facets=new Map();
@@ -436,11 +436,22 @@ function bindWechatStorage(){
       min:Number(by('Size').value)*1024**2,before:Number.isFinite(before)?before:0,after:changedFrom*1000,keep:by('Keep').value,
       sort:by('Sort').value,...(Number(by('MaxSize').value)>0&&{max:Number(by('MaxSize').value)*1024**2}),...extra,...selectedFacets,offset};
   }
+  function pickDuplicateKeeper(items){
+    return [...items].sort((a,b)=>{
+      if(Boolean(b.kept)!==Boolean(a.kept))return b.kept?1:-1;
+      const aShared=a.links>1?1:0, bShared=b.links>1?1:0;
+      if(bShared!==aShared)return bShared-aShared;
+      const aChat=a.chat?1:0, bChat=b.chat?1:0;
+      if(bChat!==aChat)return bChat-aChat;
+      if((b.time||0)!==(a.time||0))return (b.time||0)-(a.time||0);
+      return (b.size||0)-(a.size||0);
+    })[0];
+  }
   function showTable(){
     stopListPreviews();
     const body=by('Rows');body.replaceChildren();
     const previews=[];
-    for(const r of rows){
+    const buildRow=(r)=>{
       const row=el('div','','file-row'), action=el('div','','fact');
       const {info,hit,img}=fileIdentity(r,()=>pickingReference?void setReference(r.id):showDetail(r));
       if(thumbCapable(r))previews.push({row,r,img});
@@ -449,8 +460,44 @@ function bindWechatStorage(){
       const b=button(pickingReference?'用作参考图':kept?blockedLabel(r):checked?'移出清理篮':'加入清理篮',()=>{if(pickingReference){void setReference(r.id);return;}void changeSelection([r],!picked(r));},`add-btn${kept&&!pickingReference?' locked':checked?' added':''}`);
       b.disabled=!pickingReference&&kept&&!checked;if(!windows||pickingReference)action.append(b);
       if(!pickingReference){const keep=button(r.kept?'解除保留':'保留',()=>void toggleFileKeep(r),'quiet storage-row-keep');keep.setAttribute('aria-label',`${r.kept?'解除保留':'保留'}：${r.name}`);action.append(keep);}
-      row.append(info,badge(windows?(r.kept?'已保留':'仅浏览'):kept?blockedLabel(r):r.preview?'可复核':'需确认',windows||kept?'keep':r.preview?'candidate':'check'),el('span',size(r.size),'fsize'),action);body.append(row);
+      row.append(info,badge(windows?(r.kept?'已保留':'仅浏览'):kept?blockedLabel(r):r.preview?'可复核':'需确认',windows||kept?'keep':r.preview?'candidate':'check'),el('span',size(r.size),'fsize'),action);
+      return row;
+    };
+    const isDupMode=!pickingReference&&Boolean(loadedScope?.duplicates);
+    const totalExtras=[];
+    let multiGroupCount=0, totalExtraBytes=0;
+    if(isDupMode&&rows.length){
+      const grouped=new Map(), order=[];
+      for(const r of rows){
+        if(!r.digest){order.push([null,[r]]);continue;}
+        if(!grouped.has(r.digest)){const bucket=[];grouped.set(r.digest,bucket);order.push([r.digest,bucket]);}
+        grouped.get(r.digest).push(r);
+      }
+      for(const [digest,items] of order){
+        if(digest&&items.length>=2){
+          multiGroupCount+=1;
+          const keeper=pickDuplicateKeeper(items);
+          const extras=items.filter(item=>item!==keeper&&selectable(item)&&!picked(item));
+          totalExtras.push(...extras);
+          for(const item of extras)totalExtraBytes+=Number(item.allocated||item.size||0);
+          const head=el('div','','dup-group-head');
+          const summarySpan=el('span');
+          summarySpan.append(el('strong',`相同图片内容 · ${items.length} 份`),el('span',` · 建议保留「${keeper.name}」`));
+          head.append(summarySpan);
+          if(!windows&&extras.length)head.append(button(`选出其余 ${extras.length} 份`,()=>void changeSelection(extras,true),'quiet'));
+          body.append(head);
+        }
+        for(const item of items)body.append(buildRow(item));
+      }
+      by('DupBar').hidden=multiGroupCount===0;
+      text(by('DupNote'),multiGroupCount?`当前页共 ${count(multiGroupCount)} 组重复图片${!windows&&totalExtras.length?`（保留每组最优副本后，其余 ${count(totalExtras.length)} 份约 ${size(totalExtraBytes)} 可加入清理篮）`:''}`:'');
+      by('DupSelectExtras').disabled=windows||!totalExtras.length;
+      by('DupSelectExtras').onclick=()=>void changeSelection(totalExtras,true);
+    }else{
+      by('DupBar').hidden=true;
+      for(const r of rows)body.append(buildRow(r));
     }
+    by('ExportList').disabled=!rows.length;
     observeListPreviews(previews);
     if(!rows.length)body.append(el('div','当前筛选下没有文件。去掉上面某个筛选项，或换个条件试试。','basket-empty'));
     const totals=el('div','','ds-stats');totals.append(metric('范围总量',size(scanBytes())),metric('筛选后命中',`${count(total)} 个文件 · ${size(matchedBytes)}`));
@@ -508,6 +555,15 @@ function bindWechatStorage(){
     })();
     try{await request;}finally{if(statsRead===request)statsRead=null;}
   }
+  function syncLensAttachHint(){
+    const p=attachmentIndex;
+    const hasUnknown=(summary?.chats||[]).some(r=>!r.id);
+    const showHint=Boolean(lensMode==='chat'&&summary?.historySupported&&summary?.scan&&p?.state!=='complete'&&hasUnknown);
+    by('LensAttachHint').hidden=!showHint;
+    const btn=by('LensAttachBtn');
+    btn.disabled=p?.state==='pausing';
+    btn.textContent=by('AttachmentIndexAction').textContent;
+  }
   function paintAttachmentIndex(){
     const p=attachmentIndex;
     by('AttachmentIndex').hidden=!summary?.historySupported||!summary?.scan;
@@ -523,6 +579,7 @@ function bindWechatStorage(){
       idle:'查找历史文件的发送人和会话，不需要重新扫描磁盘。',
     };
     text(by('AttachmentIndexNote'),states[p?.state]||states.idle);
+    syncLensAttachHint();
   }
   async function refreshAttachmentIndex(auto=false){
     if(!summary?.historySupported||!summary?.scan)return;
@@ -622,9 +679,20 @@ function bindWechatStorage(){
       }
     }
   }
+  function updateAdviceBatchBar(){
+    const keepItems=adviceRows.filter(f=>f.analysis?.decision==='keep'&&!f.kept);
+    const reviewItems=adviceRows.filter(f=>f.analysis?.decision==='review'&&selectable(f)&&!picked(f));
+    const hasActions=keepItems.length>0||(!windows&&reviewItems.length>0);
+    by('AdviceBatch').hidden=!adviceRows.length||!hasActions;
+    if(by('AdviceBatch').hidden)return;
+    text(by('AdviceBatchNote'),`本批结果：${count(keepItems.length)} 项建议保留 · ${count(reviewItems.length)} 项建议人工复核`);
+    by('AdviceKeepAll').hidden=!keepItems.length;
+    by('AdviceQueueReview').hidden=windows||!reviewItems.length;
+  }
   function resetAdvice(){
-    adviceNext=null;by('RunAdvice').disabled=false;by('AdviceNext').hidden=true;by('AdviceNext').disabled=false;
+    adviceNext=null;adviceRows=[];by('RunAdvice').disabled=false;by('AdviceNext').hidden=true;by('AdviceNext').disabled=false;
     by('AdviceKind').disabled=by('AdviceOrder').disabled=false;by('AdviceResults').replaceChildren();
+    by('AdviceBatch').hidden=true;by('AiSettings').classList?.toggle('is-accent',true);
     text(by('AdviceStatus'),'未运行模型。可先在「模型设置」选择文件分析模型。');
   }
   async function runAdvice(offset){
@@ -635,12 +703,18 @@ function bindWechatStorage(){
     const r=await call('intelligence-advice',{kind:by('AdviceKind').value,order:by('AdviceOrder').value,offset});
     if(old!==connection||stamp!==adviceRun)return;
     by('RunAdvice').disabled=by('AdviceNext').disabled=by('AdviceKind').disabled=by('AdviceOrder').disabled=false;
-    if(!r.ok||r.canceled){text(by('AdviceStatus'),r.canceled?'已取消，未发送文件信息。':message(r));return;}
+    if(!r.ok||r.canceled){
+      if(r.code==='advice_model_unavailable')by('AiSettings').classList?.toggle('is-accent',true);
+      text(by('AdviceStatus'),r.canceled?'已取消，未发送文件信息。':message(r));
+      return;
+    }
     adviceNext=r.nextOffset;by('AdviceNext').hidden=adviceNext==null;
     const host=by('AdviceResults');host.replaceChildren();
-    if(!r.sent){text(by('AdviceStatus'),r.available?`本批没有可分析文件 · 跳过 ${count(r.skipped)} 项`:'这个范围内没有文件。');return;}
+    if(!r.sent){adviceRows=[];updateAdviceBatchBar();text(by('AdviceStatus'),r.available?`本批没有可分析文件 · 跳过 ${count(r.skipped)} 项`:'这个范围内没有文件。');return;}
+    adviceRows=r.rows||[];
+    by('AiSettings').classList?.toggle('is-accent',false);
     text(by('AdviceStatus'),`${r.model} · ${r.local?'本机':'外部服务'} · 本批 ${count(r.analyzed)} / ${count(r.sent)} 项获得建议${r.skipped?` · 跳过 ${count(r.skipped)} 项`:''} · 当前范围共 ${count(r.available)} 项`);
-    for(const file of r.rows){
+    for(const file of adviceRows){
       const result=file.analysis, name={keep:'建议保留',review:'人工复核',unknown:'无法判断'}[result?.decision]||'未分析';
       const tone=result?.decision==='keep'?'keep':'check';
       const row=el('div','','sug'), body=el('div','','body'), meta=el('div','','meta'), act=el('div','','act');
@@ -649,9 +723,11 @@ function bindWechatStorage(){
       act.append(badge(name,tone),button('查看详情',()=>showDetail(file),'detail-btn'));
       row.append(glyph(file.kind,'thumb'),body,act);host.append(row);
     }
+    updateAdviceBatchBar();
   }
   function drawBars(){
     if(!summary||view!=='space')return;
+    syncLensAttachHint();
     for(const b of by('LensModes').children){const active=b.dataset.lensMode===lensMode;b.classList?.toggle('on',active);b.setAttribute('aria-pressed',String(active));}
     by('LensSearchTools').hidden=by('LensPager').hidden=lensMode!=='chat';
     if(lensMode!=='chat'){lensDetailRow=lensDetailSummary=null;void drawGlobalLens();return;}
@@ -1068,7 +1144,10 @@ function bindWechatStorage(){
       body.append(row);
     }
     if(stats.total>p.items.length)body.append(el('p',`显示前 ${p.items.length} 项；操作覆盖全部 ${count(stats.total)} 个所选文件。可在文件列表逐项取消。`,'hint'));
-    text(by('ReviewNote'),stats.ready?`本次可处理 ${count(stats.ready)} 项 · ${size(stats.readyBytes)}${stats.needs?'。尚未选择备份方式的文件不会处理。':''}`:stats.needs?'请先备份，或标记为不备份。':'没有符合处理条件的文件。');
+    by('ReviewStep1').classList?.toggle('is-active',stats.needs>0);
+    by('ReviewStep1').classList?.toggle('is-done',stats.needs===0&&stats.total>0);
+    by('ReviewStep2').classList?.toggle('is-active',stats.ready>0);
+    text(by('ReviewNote'),stats.ready?`本次可处理 ${count(stats.ready)} 项 · ${size(stats.readyBytes)}${stats.needs?'。尚未选择备份方式的文件不会处理。':''}`:stats.needs?'第 1 步尚未完成：请点击「选择备份位置」备份后清理，或点击「剩余项全部不备份」解锁「移入废纸篓」。':'没有符合处理条件的文件。');
     if(p.backupStopped||p.sameDisk)by('ReviewNote').textContent+=p.backupStopped?' 已停止备份，已完成的备份仍可使用。':' 备份在同一磁盘，可能抵消节省的空间。';
     by('Backup').hidden=!stats.needs;by('Trash').hidden=!stats.ready;by('RetryReview').hidden=true;
   }
@@ -1126,6 +1205,35 @@ function bindWechatStorage(){
   by('AiSettings').onclick=()=>{switchPage('settings');document.querySelector('[data-setting="models"]').click();};
   by('RunAdvice').onclick=()=>void runAdvice(0);
   by('AdviceNext').onclick=()=>{if(adviceNext!=null)void runAdvice(adviceNext);};
+  by('AdviceKeepAll').onclick=async()=>{
+    const ids=adviceRows.filter(f=>f.analysis?.decision==='keep'&&!f.kept).map(f=>f.id);
+    if(!ids.length||busy||reviewPending)return;
+    const conn=connection;reviewBusy(true);
+    const r=await call('keep-scope',{filters:{ids},selected:[]},true);
+    if(conn!==connection)return;
+    reviewBusy(false);
+    if(!r.ok){status(message(r));return;}
+    for(const f of adviceRows)if(ids.includes(f.id))f.kept=true;
+    updateAdviceBatchBar();
+    status(`已将 AI 建议的 ${count(r.kept)} 项设为安全保留`);
+    await refresh(true);
+  };
+  by('AdviceQueueReview').onclick=async()=>{
+    const items=adviceRows.filter(f=>f.analysis?.decision==='review'&&selectable(f)&&!picked(f));
+    if(!items.length||windows)return;
+    await changeSelection(items,true);
+    updateAdviceBatchBar();
+    status(`已将 ${count(items.length)} 项待复核文件加入清理篮`);
+  };
+  by('LensAttachBtn').onclick=()=>by('AttachmentIndexAction').onclick();
+  by('ExportList').onclick=async()=>{
+    if(!rows.length)return;
+    const lines=['文件名\t类型\t大小\t修改时间\t归属会话\t状态',
+      ...rows.map(r=>[r.name,labels[r.kind]||r.kind,size(r.size),date(r.time),sourceName(r),r.kept?'已保留':r.preview?'候选':'待确认'].join('\t'))];
+    const report=`# ChatsHub 空间文件清单（本页 ${rows.length} / 共 ${total} 项）\n${lines.join('\n')}`;
+    try{await bridge.copyText?.(report);status(`已复制本页 ${count(rows.length)} 项文件清单（可粘贴至表格或排查）。`);}
+    catch{status('未能复制文件清单，请重试。');}
+  };
   by('AdviceKind').onchange=by('AdviceOrder').onchange=resetAdvice;
   by('RunRule').onclick=async()=>{
     const b=by('RunRule');b.disabled=true;text(by('RuleNote'),'正在生成可编辑的筛选条件…');
