@@ -56,7 +56,7 @@ async function openWebCache(root, account) {
     tail = work.catch(() => {});
     return work;
   };
-  await run(`.output /dev/null\nPRAGMA journal_mode=WAL;\n.output stdout\nCREATE TABLE IF NOT EXISTS chats (id TEXT PRIMARY KEY, ts INTEGER, data TEXT);
+  await run(`.output ${SQLITE_NULL}\nPRAGMA journal_mode=WAL;\n.output stdout\nCREATE TABLE IF NOT EXISTS chats (id TEXT PRIMARY KEY, ts INTEGER, data TEXT);
     CREATE TABLE IF NOT EXISTS messages (chat TEXT, id TEXT, ts INTEGER, kind INTEGER, body TEXT, sender TEXT, type TEXT, data TEXT, PRIMARY KEY(chat,id));
     CREATE INDEX IF NOT EXISTS messages_time ON messages(ts DESC);
     CREATE INDEX IF NOT EXISTS messages_thread ON messages(chat,ts DESC);

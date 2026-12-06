@@ -3,7 +3,7 @@ const fs=require('node:fs/promises');
 const {spawn}=require('node:child_process');
 const {sql,regular}=require('../backup/store');
 const {createSqliteSession}=require('../shared/sqlite-worker');
-const {SQLITE_BIN,sqliteInitArgs}=require('../shared/sqlite-bin');
+const {SQLITE_BIN,SQLITE_NULL,sqliteInitArgs}=require('../shared/sqlite-bin');
 const schema=`
 CREATE TABLE IF NOT EXISTS prefs(key TEXT PRIMARY KEY,value TEXT);
 CREATE TABLE IF NOT EXISTS chats(scope TEXT NOT NULL,id TEXT NOT NULL,name TEXT NOT NULL,isGroup INTEGER NOT NULL,stamp INTEGER NOT NULL,PRIMARY KEY(scope,id));
@@ -47,7 +47,7 @@ async function openSearchIndex(file,{execute:customExecute}={}){
   const execute=customExecute||((target,statement,readonly=false,options)=>target===':memory:'?run(target,statement,readonly):(readonly?roSession:rwSession).execute(statement,options));
   const [probe]=await execute(':memory:',featureProbe).catch(()=>[]);
   const trigram=probe?.matches===1;
-  await execute(file,`.output /dev/null\nPRAGMA journal_mode=WAL;\n.output stdout\n${schema}`);
+  await execute(file,`.output ${SQLITE_NULL}\nPRAGMA journal_mode=WAL;\n.output stdout\n${schema}`);
   if(!trigram){
     // Older macOS builds ship a different SQLite. Drop hooks before modifying
     // items; leaving any former FTS tables untouched permits a later upgrade.

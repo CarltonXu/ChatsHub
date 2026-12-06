@@ -70,7 +70,7 @@ CREATE TABLE IF NOT EXISTS unlocked(id TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS storage_selection(token TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(token,id));`;
 async function init(db) {
   const file = await fs.open(db,'a',0o600); await file.close();
-  await query(db,`.output /dev/null\nPRAGMA journal_mode=WAL;\n.output stdout\n${schema}`);
+  await query(db,`.output ${SQLITE_NULL}\nPRAGMA journal_mode=WAL;\n.output stdout\n${schema}`);
 }
 const values = (g,r) => `(${[g,r.id,r.rel,r.name,r.kind,r.folder,r.chat,r.chatName].map(text).join(',')},${[+r.preview,+!!r.inventory,r.size,r.allocated,r.time,r.links].map((v)=>uint(v)).join(',')},${text(r.fingerprint)},${text(r.physical)})`;
 const attachmentNameValues=(gen,r)=>{
