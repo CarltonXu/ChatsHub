@@ -361,15 +361,16 @@ function bindWechatStorage(){
     by('Scan').textContent=summary?.scan?'重新扫描':'开始扫描';
     text(by('Account'),connection?`当前微信账号 · ${scanLabel(summary?.scan)}`:'连接账号后只扫描该账号的已识别微信文件。');
     const tally=summary?.breakdown||[], bytes=scanBytes();
-    text(by('Total'),size(bytes));text(by('SourceWx'),summary?.scan?size(bytes):'—');text(by('WxMeta'),`微信 ${size(bytes)} · WhatsApp 未接入`);
+    text(by('Total'),size(bytes));text(by('SourceWx'),summary?.scan?size(bytes):'—');text(by('WxMeta'),summary?.scan?`微信本机库 · 已盘点 ${size(bytes)}`:'等待首次扫描');
     text(by('CandidateBytes'),summary?.groups?size(summary.groups.candidates):'—');text(by('FileCount'),count(tally.reduce((n,r)=>n+r.count,0)));
     text(by('TotalMeta'),tally.map(r=>`${labels[r.kind]} ${count(r.count)}`).join(' · '));
+    text(by('LargeBytes'),summary?.groups?size(summary.groups.large||0):'—');
     const documents=summary?.folders?.find(r=>r.name==='文档附件');
     text(by('Documents'),documents?`文档与附件 · ${count(documents.count)}`:'文档与附件');
     const disk=summary?.disk,meter=el('div','','disk-track'),legend=el('div','','legend');
     text(by('DiskTotal'),disk?.total?`微信所在磁盘 · ${size(disk.total)}`:'微信所在磁盘 · 不可读取');text(by('DiskAvailable'),disk?.total?`可用 ${size(disk.available)}`:'—');
     const occupied=Math.max(0,(disk?.total||0)-(disk?.available||0)), wx=Math.min(bytes,occupied);
-    for(const [label,n,color,note] of [['系统与应用',null,'#9fb3a4','未单独统计'],['其他占用（含系统与应用）',Math.max(0,occupied-wx),'#5b7a68'],['微信缓存',wx,'#e4572e'],['WhatsApp 缓存',null,'#f2a03d','未接入'],['可用空间',disk?.available,'#e8ece8','不可读取']]){
+    for(const [label,n,color,note] of [['其他占用（含系统与应用）',Math.max(0,occupied-wx),'#5b7a68'],['微信缓存',wx,'#e4572e'],['可用空间',disk?.available,'#e8ece8','不可读取']]){
       if(disk?.total&&n){const part=el('div');part.style.background=color;part.style.flexGrow=String(n);part.title=`${label} ${size(n)}`;meter.append(part);}
       const item=el('span'), swatch=el('i');swatch.style.background=color;item.append(swatch,el('span',`${label} ${n==null?note:size(n)}`));legend.append(item);
     }
@@ -657,7 +658,7 @@ function bindWechatStorage(){
     const host=by('Bars'), values=summary.chats||[], known=values.filter(x=>x.id), top=known.slice(0,5).reduce((n,r)=>n+(r.bytes||0),0), bytes=scanBytes();
     host.replaceChildren();
     const ls=by('LensSummary'), split=el('div','','lens-split'), track=el('div','','track'), fill=el('div'), labels=el('div','','lbls');
-    fill.style.width='100%';fill.style.background='var(--sp-source-chart)';track.append(fill);labels.append(el('span',`微信 ${size(bytes)}`),el('span','WhatsApp 未接入'));
+    fill.style.width='100%';fill.style.background='var(--sp-source-chart)';track.append(fill);labels.append(el('span',`微信本机 ${size(bytes)}`),el('span','占比 100%'));
     split.append(el('span','按来源分布','ls-k'),track,labels);
     ls.replaceChildren(metric('已关联会话',`${count(known.length)} 个`),metric('前 5 个会话占比',`${bytes?Math.round(top*100/bytes):0}% · ${size(top)}`),metric('候选预览估算',summary.groups?size(summary.groups.candidates):'—'),split);
     [...ls.children].slice(0,3).forEach(node=>node.children[0].className='ls-k');
