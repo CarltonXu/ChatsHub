@@ -136,7 +136,7 @@ assert.doesNotMatch(html, /id="wxMoreChats"/);
 assert.doesNotMatch(html, /id="wxImageDialog"|id="wxImageKeysForm"/);
 assert.match(html, /id="wxMediaForm"/);
 const settingsNav = html.slice(html.indexOf('<nav aria-label="设置分类">'), html.indexOf('</nav>',html.indexOf('<nav aria-label="设置分类">')));
-assert.deepEqual([...settingsNav.matchAll(/data-setting="([^"]+)"/g)].map(([, key]) => key), ['general','sources','api','models','backup']);
+assert.deepEqual([...settingsNav.matchAll(/data-setting="([^"]+)"/g)].map(([, key]) => key), ['general','sources','api','models','integrations','backup']);
 const wechatSettings = html.slice(html.indexOf('id="wxAdvanced"'), html.indexOf('data-settings-panel="api"'));
 for (const id of ['wxAccountSettingsTitle','wxDbKeySettingsTitle','wxMediaSettingsTitle']) assert.ok(wechatSettings.includes(`id="${id}"`));
 assert.match(html,/id="waAdvanced"[\s\S]+?id="chkWebCache"[\s\S]+?id="wxConfig"/);

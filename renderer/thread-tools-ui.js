@@ -180,6 +180,14 @@
     };
   }
 
+  const selectionExitHooks = new Set();
+
+  function exitAllSelections() {
+    for (const fn of selectionExitHooks) {
+      try { fn(); } catch { /* ignore */ }
+    }
+  }
+
   function createSelectionController({ getStream, getRowMessage, isActiveView, onCopy, onAskAi, onExport, onJumpQuote }) {
     let active = false;
     let selectedIds = new Map();
@@ -191,7 +199,8 @@
     function syncBar() {
       const b = bar();
       if (!b) return;
-      const show = active && isActiveView();
+      const chatsActive = typeof document === 'undefined' || document.getElementById('page-chats')?.classList?.contains('active') !== false;
+      const show = active && chatsActive && isActiveView();
       b.hidden = !show;
       if (!show) return;
       const count = selectedIds.size;
@@ -296,6 +305,8 @@
       });
     }
 
+    selectionExitHooks.add(() => { if (active) setEnabled(false); });
+
     return {
       isEnabled: () => active,
       setEnabled,
@@ -331,6 +342,7 @@
     openMessageContextMenu,
     closeMessageContextMenu,
     createSelectionController,
+    exitAllSelections,
     highlightLocatedRow,
   };
 });

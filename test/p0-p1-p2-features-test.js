@@ -244,8 +244,10 @@ test('P2: MCP server tools, cross-source search isolation, and daily radar class
     assert.equal(initRes.result.serverInfo.name, 'chatshub-mcp');
 
     const toolsRes = await post('/api/v2/mcp', { jsonrpc: '2.0', id: 2, method: 'tools/list' });
-    assert.equal(toolsRes.result.tools.length, 6);
+    assert.equal(toolsRes.result.tools.length, 8);
     assert.ok(toolsRes.result.tools.some((t) => t.name === 'get_radar_briefing'));
+    assert.ok(toolsRes.result.tools.some((t) => t.name === 'list_assistant_proposals'));
+    assert.ok(toolsRes.result.tools.some((t) => t.name === 'get_assistant_briefing'));
 
     const radarApi = await post('/api/v2/radar', { days: 3, category: 'all' });
     assert.equal(radarApi.ok, true);

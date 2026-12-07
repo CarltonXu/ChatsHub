@@ -202,6 +202,9 @@ function switchPage(page, { automatic = false } = {}) {
   if (page !== currentPage) {
     for (const pane of $(`page-${currentPage}`)?.querySelectorAll('[data-workspace-scroll]') || []) pane.scrollTop = 0;
   }
+  if (currentPage === 'chats' && page !== 'chats') {
+    window.ChatsHubThreadTools?.exitAllSelections?.();
+  }
   if (currentPage === 'settings' && page !== 'settings') {
     $('wxAdvanced').open=false;
     $('waAdvanced').open=false;
@@ -889,9 +892,10 @@ const waSelection = window.ChatsHubThreadTools?.createSelectionController?.({
   },
   onAskAi: (rows) => {
     if (!currentChat || !rows.length) return;
-    if (typeof window.openAiAssistantDialog === 'function') {
-      window.openAiAssistantDialog({ provider: 'whatsapp', readyAt: latestStatus?.readyAt, chat: currentChat, messages: rows, scopeLabel: `已选 ${rows.length} 条 WhatsApp 消息` });
-    } else notifyApp('AI 问答助手正在初始化。');
+    waSelection?.setEnabled?.(false);
+    if (typeof window.openSelectedMessagesSummary === 'function') {
+      window.openSelectedMessagesSummary({ provider: 'whatsapp', readyAt: latestStatus?.readyAt, chat: currentChat, messages: rows, scopeLabel: `已带入 ${rows.length} 条 WhatsApp 消息，可直接在本会话生成并保存摘要。` });
+    } else notifyApp('会话摘要功能正在初始化。');
   },
   onExport: (rows) => {
     if (!currentChat || !rows.length) return;
@@ -2319,6 +2323,7 @@ function bindEvents() {
     button.onclick = () => {
       selectSettingsTab(button);
       if (button.dataset.setting === 'backup') void window.refreshBackupPlans?.();
+      if (button.dataset.setting === 'integrations') void window.refreshIntegrationsSettings?.();
       if (button.dataset.setting === 'sources') {
         selectSetupSource();
         if (!sourcePreferences.configured && !latestStatus?.savedSource && !wxNavigationStatus?.saved) startupMode='onboarding';

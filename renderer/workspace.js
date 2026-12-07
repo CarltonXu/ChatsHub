@@ -14,7 +14,7 @@ let exportSaving = false, exportJobId = null, exportCompletedJobId = null;
 let exportResultPath = '';
 let exportNameAuto = true;
 let openWechatSummary, wechatSummaryScope;
-let summarySnapshot = null, summaryOperation = null, summaryMode = '7', activeSummaryModels = [];
+let summarySnapshot = null, summaryOperation = null, summaryMode = '7', activeSummaryModels = [], summarySelectedMessages = [];
 
 function workspaceSourceLabel(st, cached = false) {
   if (st?.source === 'desktop') return 'Desktop · 只读';
@@ -175,6 +175,10 @@ function recordSpan(messages) {
 const inRange = (m, { from, until }) => (!from || m.timestamp >= from) && (!until || m.timestamp < until);
 
 function summarySelection() {
+  if (summaryMode === 'selected') {
+    if (!summarySelectedMessages.length) throw new Error('请先在会话中多选需要总结的消息。');
+    return { selected: true, messages: summarySelectedMessages.slice(0, 500) };
+  }
   if (summaryMode === 'all') return { all: true };
   if (summaryMode !== 'custom') return recentDays(Number(summaryMode));
   if (!$('summaryFrom').value || !$('summaryUntil').value) throw new Error('请选择开始和结束日期。');
@@ -219,6 +223,7 @@ function refreshSummaryScope() {
     summarySelection();
     const coverage=pending?.preview?.scope;
     $('summaryScope').textContent=coverage?`${coverage.count} 条文本 · ${preparedSpan(coverage)} · ${coverage.batches} 批。${coverage.boundary||''}${coverage.reason?` ${coverage.reason}`:''}`
+      : summaryMode==='selected' ? `已选定 ${summarySelectedMessages.length} 条消息。先确认范围，再在本会话内生成并持久化摘要。`
       : `${summarySnapshot.source}。先检查可读范围，此步骤不调用模型。${summaryMode==='all'?'「全部」以当前来源可提供的历史为准。':''}`;
     button.disabled=!chosen || (summaryOperation && (!pending || pending.busy)) || !summarySnapshot.valid();
   } catch(e){$('summaryScope').textContent=e.message;}
@@ -226,6 +231,8 @@ function refreshSummaryScope() {
 
 function setSummaryMode(mode) {
   summaryMode=mode;
+  const selBtn = $('summaryModeSelected');
+  if (selBtn) selBtn.hidden = mode !== 'selected' && !summarySelectedMessages.length;
   markChoice('[data-summary-days]',document.querySelector(`[data-summary-days="${mode}"]`));
   refreshSummaryScope();
 }
@@ -327,25 +334,43 @@ function toggleSummaryPane(snapshot) {
   else openSummaryPage(snapshot);
 }
 
-function openSummaryPage(snapshot,focusId) {
+function openSummaryPage(snapshot,focusId,options={}) {
   if(!snapshot?.valid())return;
   const same=summaryMatches(summarySnapshot,snapshot);
   if(same)snapshot=summarySnapshot;else summarySnapshot=snapshot;
+  const selectedRows = Array.isArray(options.selectedMessages) ? options.selectedMessages : [];
+  if (selectedRows.length) {
+    summarySelectedMessages = selectedRows;
+    const selBtn = $('summaryModeSelected');
+    if (selBtn) { selBtn.hidden = false; selBtn.textContent = `已选 ${selectedRows.length} 条`; }
+  } else if (!same) {
+    summarySelectedMessages = [];
+    if ($('summaryModeSelected')) $('summaryModeSelected').hidden = true;
+  }
   $('summaryChat').textContent=`${snapshot.chat.name||'会话'} · ${snapshot.source}`;
   if(currentPage!=='chats')switchPage('chats');
   showSummaryPane(snapshot.provider);
-  if(!same){
+  if(!same || selectedRows.length){
     summaryHistoryRows=[];$('summaryHistorySelect').replaceChildren();$('summaryHistorySelect').disabled=true;
     $('summaryResults').replaceChildren();$('summaryResults').hidden=true;$('summaryEmpty').hidden=false;
     $('summaryFrom').value=$('summaryUntil').value='';
     const own=summaryMatches(summaryOperation?.snapshot,snapshot)?summaryOperation:null;
-    $('summaryNote').textContent=own?.note||'';
+    $('summaryNote').textContent=selectedRows.length ? (options.scopeLabel || `已带入 ${selectedRows.length} 条选中消息，可点击下方按钮生成并保存摘要。`) : (own?.note||'');
     if(own?.inputs){$('summaryFrom').value=own.inputs.from;$('summaryUntil').value=own.inputs.until;}
-    setSummaryMode(own?.inputs?.mode||'7');
+    setSummaryMode(selectedRows.length ? 'selected' : (own?.inputs?.mode||'7'));
     void refreshSummaryModels(own?.inputs?.modelId);
   } else refreshSummaryScope();
   void refreshSummaryHistory(focusId);
 }
+
+window.openSelectedMessagesSummary = function openSelectedMessagesSummary({ provider, readyAt, chat, messages, scopeLabel } = {}) {
+  if (!chat?.id || !Array.isArray(messages) || !messages.length) return;
+  const snapshot = provider === 'wechat'
+    ? wechatSummaryScope?.(chat, readyAt)
+    : whatsAppSummaryScope(chat, readyAt);
+  if (!snapshot?.valid()) return;
+  openSummaryPage(snapshot, undefined, { selectedMessages: messages, scopeLabel });
+};
 
 function bindSummary() {
   const note=$('summaryNote');

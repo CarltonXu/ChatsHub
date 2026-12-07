@@ -450,9 +450,10 @@ function bindWechat() {
     },
     onAskAi: (rows) => {
       if (!selected || !rows.length) return;
-      if (typeof window.openAiAssistantDialog === 'function') {
-        window.openAiAssistantDialog({ provider: 'wechat', readyAt: status?.connectionId, chat: selected, messages: rows, scopeLabel: `已选 ${rows.length} 条微信消息` });
-      } else notifyApp('AI 问答助手正在初始化。');
+      wxSelection?.setEnabled?.(false);
+      if (typeof window.openSelectedMessagesSummary === 'function') {
+        window.openSelectedMessagesSummary({ provider: 'wechat', readyAt: status?.connectionId, chat: selected, messages: rows, scopeLabel: `已带入 ${rows.length} 条微信消息，可直接在本会话生成并保存摘要。` });
+      } else notifyApp('会话摘要功能正在初始化。');
     },
     onExport: (rows) => {
       if (!selected || !rows.length || !status?.connectionId) return;

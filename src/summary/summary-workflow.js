@@ -11,6 +11,10 @@ const CHUNK_ROWS = 150;
 const isId = (s) => typeof s === 'string' && s.length > 0 && s.length <= 512;
 
 function validatedRange(input) {
+  if (input?.selected === true) {
+    if (!Array.isArray(input.messages) || !input.messages.length) throw new Error('请先选择需要总结的消息。');
+    return { selected: true, count: Math.min(input.messages.length, MAX_ROWS), from: 0, until: 0 };
+  }
   if (input?.all === true) return { all: true, from: 0, until: 0 };
   const { from, until } = input || {};
   if (!(Number.isSafeInteger(from) && Number.isSafeInteger(until) && from > 0 && until > from && until <= 253402300800)) throw new Error('请选择有效的起止日期。');
@@ -203,7 +207,21 @@ function registerSummary({ ipcMain, window, store, history, currentSource, confi
     j.timer = setTimeout(() => { if (job === j) cancel('failed','摘要任务超时。'); }, 15 * 60_000);
     j.timer.unref?.();
     try {
-      const raw = await bound.service.readSummaryHistory(j.chatId, range, MAX_ROWS, (count) => { ensureCurrent(j); send(j.id, 'read', count); }, j.controller.signal);
+      const raw = range.selected
+        ? {
+            boundary: `已选 ${range.count} 条消息`,
+            messages: input.messages.slice(0, MAX_ROWS).map((m, idx) => ({
+              id: isId(m?.id) ? m.id : `sel-${idx + 1}`,
+              timestamp: Number.isSafeInteger(m?.timestamp) && m.timestamp > 0 ? m.timestamp : null,
+              senderName: m?.senderName || m?.sender || '',
+              body: typeof m?.body === 'string' && m.body.trim()
+                ? m.body
+                : (m?.attachment?.name ? `[文件] ${m.attachment.name}` : (m?.filename ? `[文件] ${m.filename}` : '')),
+              fromMe: !!m?.fromMe,
+              type: m?.type || 'chat',
+            })),
+          }
+        : await bound.service.readSummaryHistory(j.chatId, range, MAX_ROWS, (count) => { ensureCurrent(j); send(j.id, 'read', count); }, j.controller.signal);
       ensureCurrent(j);
       Object.assign(j, prepareEvidence(raw.messages));
       if (!j.evidence.length) throw new Error('选定范围内没有可供总结的文本。');

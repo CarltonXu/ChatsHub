@@ -13,9 +13,17 @@ const tokenMatches = (presented, expected) => typeof presented === 'string' && t
 function sourceError(code, status) { return Object.assign(new Error(code), { status }); }
 const capability=(entry,method)=>typeof entry.adapter[method]==='function'&&entry.adapter.supports?.(method)!==false;
 
-function createSourceRegistry({identityKey=randomBytes(32),indexedSearch,crossSearch,radarScan}={}) {
+function createSourceRegistry({identityKey=randomBytes(32),indexedSearch,crossSearch,radarScan,assistantProposals,assistantBriefing}={}) {
   const entries = new Map();
   return {
+    async assistantProposals(opts){
+      if(typeof assistantProposals!=='function')throw sourceError('assistant_unavailable',501);
+      return assistantProposals(opts);
+    },
+    async assistantBriefing(opts){
+      if(typeof assistantBriefing!=='function')throw sourceError('assistant_unavailable',501);
+      return assistantBriefing(opts);
+    },
     async radar(opts){
       if(typeof radarScan!=='function')throw sourceError('radar_unavailable',501);
       const sharedProviders=new Set([...entries.values()].filter(e=>e.shared&&e.adapter.ready()).map(e=>e.provider));

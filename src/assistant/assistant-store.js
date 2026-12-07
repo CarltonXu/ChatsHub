@@ -1,0 +1,272 @@
+'use strict';
+
+const fs = require('node:fs');
+const fsp = require('node:fs/promises');
+const path = require('node:path');
+const { randomUUID } = require('node:crypto');
+const { sql, regular } = require('../backup/store');
+const { createSqliteSession } = require('../shared/sqlite-worker');
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS proposals (
+  id TEXT PRIMARY KEY,
+  dedup_key TEXT NOT NULL UNIQUE,
+  kind TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  confidence REAL NOT NULL DEFAULT 0.75,
+  title TEXT NOT NULL,
+  summary TEXT NOT NULL DEFAULT '',
+  payload_json TEXT NOT NULL DEFAULT '{}',
+  evidence_json TEXT NOT NULL DEFAULT '[]',
+  external_ref_json TEXT NOT NULL DEFAULT 'null',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_proposals_status_time ON proposals(status, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS briefings (
+  day_key TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  digest_markdown TEXT NOT NULL DEFAULT '',
+  highlights_json TEXT NOT NULL DEFAULT '[]',
+  qa_history_json TEXT NOT NULL DEFAULT '[]',
+  stats_json TEXT NOT NULL DEFAULT '{}',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS watermarks (
+  scope_key TEXT PRIMARY KEY,
+  last_ts INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL DEFAULT 0
+);
+`;
+
+function safeJsonParse(raw, fallback) {
+  if (typeof raw !== 'string' || !raw) return fallback;
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return fallback;
+  }
+}
+
+function hydrateProposal(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    dedupKey: row.dedup_key,
+    kind: row.kind,
+    status: row.status,
+    confidence: Number(row.confidence || 0.75),
+    title: row.title,
+    summary: row.summary || '',
+    payload: safeJsonParse(row.payload_json, {}),
+    evidence: safeJsonParse(row.evidence_json, []),
+    externalRef: safeJsonParse(row.external_ref_json, null),
+    createdAt: Number(row.created_at || 0),
+    updatedAt: Number(row.updated_at || 0),
+  };
+}
+
+function hydrateBriefing(row) {
+  if (!row) return null;
+  return {
+    dayKey: row.day_key,
+    title: row.title,
+    digestMarkdown: row.digest_markdown || '',
+    highlights: safeJsonParse(row.highlights_json, []),
+    qaHistory: safeJsonParse(row.qa_history_json, []),
+    stats: safeJsonParse(row.stats_json, {}),
+    createdAt: Number(row.created_at || 0),
+    updatedAt: Number(row.updated_at || 0),
+  };
+}
+
+async function openAssistantStore(file, { execute: customExecute } = {}) {
+  await fsp.mkdir(path.dirname(file), { recursive: true });
+  if (!await regular(file, true)) {
+    await (await fsp.open(file, 'wx', 0o600)).close();
+  }
+  await fsp.chmod(file, 0o600).catch(() => {});
+
+  const rwSession = customExecute ? null : createSqliteSession(file, { readonly: false });
+  const roSession = customExecute ? null : createSqliteSession(file, { readonly: true });
+  const execute = customExecute || ((statement, readonly = false) => (readonly ? roSession : rwSession).execute(statement));
+
+  await execute(`PRAGMA journal_mode=WAL;\n${SCHEMA}`);
+
+  let tail = Promise.resolve();
+  const write = (command) => {
+    const pending = tail.then(() => execute(`BEGIN IMMEDIATE;\n${command}\nCOMMIT;`));
+    tail = pending.catch(() => {});
+    return pending;
+  };
+  const read = (statement) => execute(statement, true);
+
+  async function upsertProposals(items = []) {
+    if (!items.length) return { inserted: [], existing: [] };
+    const inserted = [];
+    const existing = [];
+    const now = Date.now();
+    for (const item of items) {
+      const dedupKey = String(item.dedupKey || '').trim().slice(0, 320);
+      if (!dedupKey) continue;
+      const [found] = await read(`SELECT * FROM proposals WHERE dedup_key=${sql(dedupKey)} LIMIT 1;`);
+      if (found) {
+        existing.push(hydrateProposal(found));
+        continue;
+      }
+      const id = String(item.id || randomUUID());
+      const confidence = Math.max(0.1, Math.min(1, Number(item.confidence || 0.75)));
+      const record = {
+        id,
+        dedupKey,
+        kind: String(item.kind || 'reminder_todo').slice(0, 48),
+        status: String(item.status || 'pending').slice(0, 32),
+        confidence,
+        title: String(item.title || '待办事项').slice(0, 220),
+        summary: String(item.summary || '').slice(0, 1000),
+        payload: item.payload && typeof item.payload === 'object' ? item.payload : {},
+        evidence: Array.isArray(item.evidence) ? item.evidence.slice(0, 8) : [],
+        externalRef: item.externalRef || null,
+        createdAt: Number(item.createdAt || now),
+        updatedAt: now,
+      };
+      await write(
+        `INSERT INTO proposals(id,dedup_key,kind,status,confidence,title,summary,payload_json,evidence_json,external_ref_json,created_at,updated_at) `
+        + `VALUES(${[
+          sql(record.id),
+          sql(record.dedupKey),
+          sql(record.kind),
+          sql(record.status),
+          confidence,
+          sql(record.title),
+          sql(record.summary),
+          sql(JSON.stringify(record.payload)),
+          sql(JSON.stringify(record.evidence)),
+          sql(JSON.stringify(record.externalRef)),
+          record.createdAt,
+          record.updatedAt,
+        ].join(',')});`,
+      );
+      inserted.push(record);
+    }
+    return { inserted, existing };
+  }
+
+  async function listProposals({ status = 'all', limit = 100 } = {}) {
+    const safeLimit = Math.max(1, Math.min(300, Number(limit) || 100));
+    const where = status && status !== 'all' ? `WHERE status=${sql(String(status))}` : '';
+    const rows = await read(`SELECT * FROM proposals ${where} ORDER BY updated_at DESC, created_at DESC LIMIT ${safeLimit};`);
+    return rows.map(hydrateProposal);
+  }
+
+  async function getProposal(id) {
+    if (!id) return null;
+    const [row] = await read(`SELECT * FROM proposals WHERE id=${sql(String(id))} LIMIT 1;`);
+    return hydrateProposal(row);
+  }
+
+  async function updateProposal(id, patch = {}) {
+    const current = await getProposal(id);
+    if (!current) return null;
+    const next = {
+      status: patch.status !== undefined ? String(patch.status) : current.status,
+      title: patch.title !== undefined ? String(patch.title).slice(0, 220) : current.title,
+      summary: patch.summary !== undefined ? String(patch.summary).slice(0, 1000) : current.summary,
+      payload: patch.payload !== undefined ? patch.payload : current.payload,
+      externalRef: patch.externalRef !== undefined ? patch.externalRef : current.externalRef,
+      updatedAt: Date.now(),
+    };
+    await write(
+      `UPDATE proposals SET status=${sql(next.status)}, title=${sql(next.title)}, summary=${sql(next.summary)}, `
+      + `payload_json=${sql(JSON.stringify(next.payload))}, external_ref_json=${sql(JSON.stringify(next.externalRef))}, `
+      + `updated_at=${next.updatedAt} WHERE id=${sql(current.id)};`,
+    );
+    return { ...current, ...next };
+  }
+
+  async function saveBriefing({ dayKey, title, digestMarkdown, highlights = [], stats = {} }) {
+    const safeDay = String(dayKey || new Date().toISOString().slice(0, 10)).slice(0, 20);
+    const now = Date.now();
+    const [prev] = await read(`SELECT * FROM briefings WHERE day_key=${sql(safeDay)} LIMIT 1;`);
+    const qaHistoryJson = prev ? prev.qa_history_json : '[]';
+    const createdAt = prev ? Number(prev.created_at || now) : now;
+    await write(
+      `INSERT OR REPLACE INTO briefings(day_key,title,digest_markdown,highlights_json,qa_history_json,stats_json,created_at,updated_at) `
+      + `VALUES(${sql(safeDay)},${sql(String(title || `${safeDay} 跨平台智能简报`).slice(0, 160))},`
+      + `${sql(String(digestMarkdown || '').slice(0, 24000))},${sql(JSON.stringify(highlights.slice(0, 20)))},`
+      + `${sql(qaHistoryJson)},${sql(JSON.stringify(stats))},${createdAt},${now});`,
+    );
+    return getBriefing(safeDay);
+  }
+
+  async function appendQaRecord(dayKey, qaItem) {
+    const safeDay = String(dayKey || new Date().toISOString().slice(0, 10)).slice(0, 20);
+    const now = Date.now();
+    const existing = await getBriefing(safeDay);
+    const list = existing?.qaHistory ? [...existing.qaHistory] : [];
+    list.unshift({
+      id: qaItem.id || randomUUID(),
+      question: String(qaItem.question || '').slice(0, 800),
+      answer: String(qaItem.answer || '').slice(0, 6000),
+      citations: Array.isArray(qaItem.citations) ? qaItem.citations.slice(0, 12) : [],
+      evidenceCount: Number(qaItem.evidenceCount || 0),
+      modelName: String(qaItem.modelName || ''),
+      createdAt: qaItem.createdAt || now,
+    });
+    const trimmed = list.slice(0, 30);
+    if (existing) {
+      await write(`UPDATE briefings SET qa_history_json=${sql(JSON.stringify(trimmed))}, updated_at=${now} WHERE day_key=${sql(safeDay)};`);
+    } else {
+      await write(
+        `INSERT INTO briefings(day_key,title,digest_markdown,highlights_json,qa_history_json,stats_json,created_at,updated_at) `
+        + `VALUES(${sql(safeDay)},${sql(`${safeDay} 跨平台智能简报`)},'','[]',${sql(JSON.stringify(trimmed))},'{}',${now},${now});`,
+      );
+    }
+    return getBriefing(safeDay);
+  }
+
+  async function getBriefing(dayKey) {
+    if (!dayKey) return null;
+    const [row] = await read(`SELECT * FROM briefings WHERE day_key=${sql(String(dayKey))} LIMIT 1;`);
+    return hydrateBriefing(row);
+  }
+
+  async function listBriefings(limit = 14) {
+    const safeLimit = Math.max(1, Math.min(60, Number(limit) || 14));
+    const rows = await read(`SELECT * FROM briefings ORDER BY day_key DESC LIMIT ${safeLimit};`);
+    return rows.map(hydrateBriefing);
+  }
+
+  async function getWatermark(scopeKey) {
+    const [row] = await read(`SELECT last_ts FROM watermarks WHERE scope_key=${sql(String(scopeKey))} LIMIT 1;`);
+    return row ? Number(row.last_ts || 0) : 0;
+  }
+
+  async function setWatermark(scopeKey, lastTs) {
+    await write(`INSERT OR REPLACE INTO watermarks(scope_key,last_ts,updated_at) VALUES(${sql(String(scopeKey))},${Math.max(0, Number(lastTs) || 0)},${Date.now()});`);
+  }
+
+  async function close() {
+    await tail.catch(() => {});
+    await Promise.all([rwSession?.close?.(), roSession?.close?.()]);
+  }
+
+  return {
+    upsertProposals,
+    listProposals,
+    getProposal,
+    updateProposal,
+    saveBriefing,
+    appendQaRecord,
+    getBriefing,
+    listBriefings,
+    getWatermark,
+    setWatermark,
+    close,
+  };
+}
+
+module.exports = { openAssistantStore };

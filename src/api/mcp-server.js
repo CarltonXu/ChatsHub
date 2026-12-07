@@ -88,6 +88,29 @@ const TOOLS = [
       additionalProperties: false,
     },
   },
+  {
+    name: 'list_assistant_proposals',
+    description: '读取 ChatsHub 主动幕僚生成的跨平台行动提案（包含待确认日程、未闭环承诺 open_loop、跨群冲突预警 conflict_alert、代拟回复草稿 reply_draft、会前简报及已自动写入日历/提醒事项的记录）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        status: { type: 'string', enum: ['all', 'pending', 'approved', 'auto_executed', 'dismissed'], description: '可选：按提案状态筛选，默认 pending' },
+        limit: { type: 'integer', minimum: 1, maximum: 100, description: '返回条数，默认 30' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'get_assistant_briefing',
+    description: '获取指定日期或最新的跨平台智能工作台每日简报（包含 Markdown 摘要、核心要点及持久化的问答历史）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        dayKey: { type: 'string', description: '可选：YYYY-MM-DD 日期，不传返回最新一份简报' },
+      },
+      additionalProperties: false,
+    },
+  },
 ];
 
 async function executeMcpTool(name, args = {}, { registry, publicMessage }) {
@@ -112,24 +135,22 @@ async function executeMcpTool(name, args = {}, { registry, publicMessage }) {
     if (typeof registry.crossSearch !== 'function') throw Object.assign(new Error('search_index_unavailable'), { status: 501 });
     return registry.crossSearch({ q, provider, kind, limit, offset });
   }
+  if (name === 'list_assistant_proposals') {
+    if (typeof registry.assistantProposals !== 'function') throw Object.assign(new Error('assistant_unavailable'), { status: 501 });
+    const status = ['all', 'pending', 'approved', 'auto_executed', 'dismissed'].includes(args.status) ? args.status : 'pending';
+    const limit = Number.isInteger(args.limit) ? Math.max(1, Math.min(100, args.limit)) : 30;
+    return { proposals: await registry.assistantProposals({ status, limit }) };
+  }
+  if (name === 'get_assistant_briefing') {
+    if (typeof registry.assistantBriefing !== 'function') throw Object.assign(new Error('assistant_unavailable'), { status: 501 });
+    const dayKey = typeof args.dayKey === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(args.dayKey) ? args.dayKey : '';
+    return { briefing: await registry.assistantBriefing({ dayKey }) };
+  }
   if (name === 'list_conversations') {
     const targets = idOk(args.sourceId) ? sharedSources.filter((s) => s.id === args.sourceId) : sharedSources;
     if (idOk(args.sourceId) && !targets.length) throw Object.assign(new Error('source_not_found'), { status: 404 });
     const limit = Number.isInteger(args.limit) ? Math.max(1, Math.min(100, args.limit)) : 30;
-    const merged = [  {
-    name: 'get_radar_briefing',
-    description: '一键获取跨微信与 WhatsApp 的最近信息雷达简报（聚合 @我、待办/确认事项、新收到文件附件与回复/撤回动态），单次调用即可掌握近期重要动态。',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        days: { type: 'integer', minimum: 1, maximum: 30, description: '扫描最近几天内的消息，默认 3 天' },
-        since: { type: 'integer', minimum: 0, description: '可选：增量截止 Unix 秒时间戳（只返回此时间后的新动态）' },
-        category: { type: 'string', enum: ['all', 'mentions', 'todos', 'documents', 'quotes'], description: '可选：过滤分类，默认 all' },
-      },
-      additionalProperties: false,
-    },
-  },
-];
+    const merged = [];
     for (const src of targets.filter((s) => s.ready && s.capabilities.conversations)) {
       try {
         const res = await registry.read(src.id, 'readerConversations', { names: true, through: limit });
@@ -172,20 +193,7 @@ async function executeMcpTool(name, args = {}, { registry, publicMessage }) {
       return { sourceId: args.sourceId, conversationId: args.conversationId, messageId: args.messageId, messages: rows.slice(Math.max(0, idx - before), idx + after + 1).map((m) => publicMessage(m, args.sourceId, args.conversationId)) };
     }
     const page = await lease.run(args.conversationId, 100, 0);
-    const rows = page?.messages || [  {
-    name: 'get_radar_briefing',
-    description: '一键获取跨微信与 WhatsApp 的最近信息雷达简报（聚合 @我、待办/确认事项、新收到文件附件与回复/撤回动态），单次调用即可掌握近期重要动态。',
-    inputSchema: {
-      type: 'object',
-      properties: {
-        days: { type: 'integer', minimum: 1, maximum: 30, description: '扫描最近几天内的消息，默认 3 天' },
-        since: { type: 'integer', minimum: 0, description: '可选：增量截止 Unix 秒时间戳（只返回此时间后的新动态）' },
-        category: { type: 'string', enum: ['all', 'mentions', 'todos', 'documents', 'quotes'], description: '可选：过滤分类，默认 all' },
-      },
-      additionalProperties: false,
-    },
-  },
-];
+    const rows = page?.messages || [];
     const idx = rows.findIndex((r) => r.id === args.messageId);
     if (idx < 0) throw Object.assign(new Error('message_not_in_page'), { status: 404 });
     return { sourceId: args.sourceId, conversationId: args.conversationId, messageId: args.messageId, messages: rows.slice(Math.max(0, idx - before), idx + after + 1).map((m) => publicMessage(m, args.sourceId, args.conversationId)) };

@@ -129,7 +129,7 @@
       <div class="summary-workbench">
         <form id="summaryForm" class="card summary-form">
           <h3>生成摘要</h3><p class="hint">先检查可读范围，再确认生成。离开页面不会取消正在处理的任务。</p>
-          <div class="choice-row" aria-label="摘要时间范围"><button type="button" class="choice" data-summary-days="7">近 7 天</button><button type="button" class="choice" data-summary-days="30">近 30 天</button><button type="button" class="choice" data-summary-days="custom">自定义</button><button type="button" class="choice" data-summary-days="all">全部可读记录</button></div>
+          <div class="choice-row" aria-label="摘要时间范围"><button type="button" class="choice" data-summary-days="selected" id="summaryModeSelected" hidden>已选消息</button><button type="button" class="choice" data-summary-days="7">近 7 天</button><button type="button" class="choice" data-summary-days="30">近 30 天</button><button type="button" class="choice" data-summary-days="custom">自定义</button><button type="button" class="choice" data-summary-days="all">全部可读记录</button></div>
           <div class="date-range" id="summaryDates" hidden><label>开始日期<input id="summaryFrom" type="date"></label><label>结束日期<input id="summaryUntil" type="date"></label></div>
           <label class="summary-model-field">分析模板<select id="summaryPreset"><option value="general">结论与待办（默认）</option><option value="meeting">会议纪要</option><option value="incident">问题排查复盘</option><option value="requirements">需求与决策追踪</option><option value="custom">自定义关注点</option></select></label>
           <label id="summaryCustomWrap" class="summary-model-field" hidden>重点关注主题<input id="summaryCustomFocus" type="text" maxlength="200" placeholder="例如：仅整理报价变更、交付时间与未确认风险"></label>
@@ -727,6 +727,7 @@
             <button type="button" data-setting="sources"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 12h8M8 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0Zm14 0a3 3 0 1 1-6 0 3 3 0 1 1 6 0Z"/></svg><span><strong>数据源</strong><small>账号与连接设置</small></span></button>
             <button type="button" data-setting="api"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v5c0 5-4 8-7 10-3-2-7-5-7-10V6zM9 12l2 2 4-4"/></svg><span><strong>API 与权限</strong><small>读取授权与网络监听</small></span></button>
             <button type="button" data-setting="models"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3v4m8-4v4M6 7h12v4a6 6 0 0 1-12 0V7zm6 10v4"/></svg><span><strong>AI 能力</strong><small>模型连接与能力分配</small></span></button>
+            <button type="button" data-setting="integrations"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v5m0 10v5M4.9 4.9l3.5 3.5m7.2 7.2 3.5 3.5M2 12h5m10 0h5M4.9 19.1l3.5-3.5m7.2-7.2 3.5-3.5"/><circle cx="12" cy="12" r="3"/></svg><span><strong>外部联动</strong><small>日历、提醒、备忘与自动化</small></span></button>
             <button type="button" data-setting="backup"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h16v12H4zM3 4h18v4H3zM9 13h6"/></svg><span><strong>自动归档</strong><small>计划、离线档案与修复</small></span></button>
           </nav>
         </aside>
@@ -1094,80 +1095,152 @@
               <form id="storageAiForm" class="workspace-form"><div class="model-fields"><label>自然语言筛选<select id="storageAiRules"></select></label><label>文件分析模型<select id="storageAiAdvice"></select></label><label>图像相似<select id="storageAiImages"><option value="vision" data-macos-only>macOS Vision（本机）</option><option value="hash">近似副本 · 感知哈希（本机）</option><option value="off">关闭</option></select></label><label data-macos-only>图片文字识别<select id="storageAiOcr"><option value="vision" data-macos-only>macOS Vision（本机）</option><option value="off">关闭</option></select></label></div><p class="hint">会话摘要沿用上方默认模型。图像功能不接入云端；文本筛选和文件分析可各自选择已通过测试的连接。</p><div class="actions"><button type="submit" class="primary">保存能力配置</button><span id="storageAiNote" class="hint" role="status"></span></div></form>
             </section>
           </section>
+          <section data-settings-panel="integrations" hidden>
+            <header class="settings-heading" data-window-drag><div><h2>外部联动与自主思考</h2><p>一次授权苹果日历、提醒事项、备忘录或本地 Markdown 目录；开启后 ChatsHub 会在后台主动梳理提案，并按你的信任策略自动落地。</p></div></header>
+            <section class="settings-card">
+              <label class="switch-row launch-option">
+                <span><strong>开启自主后台思考与行动提案</strong><small>静默追踪跨平台重要日程、未闭环承诺（Open Loop）、冲突提醒与会前简报，切页不丢失</small></span>
+                <input type="checkbox" id="chkAssistantAutopilot" class="toggle-switch" role="switch" checked>
+              </label>
+              <p id="integrationsSummary" class="hint" role="status">正在读取外部联动状态…</p>
+            </section>
+            <div class="integrations-grid">
+              <article class="settings-card integration-card" data-connector-card="calendar">
+                <div class="integration-head">
+                  <div><h3>Apple 日历</h3><span class="access-tag" data-connector-badge data-state="idle">未授权</span></div>
+                  <label class="log-detail-choice"><input type="checkbox" data-connector-enabled><span>启用</span></label>
+                </div>
+                <p class="hint" data-connector-meta>用于写入会议/日程提案，并读取未来 24 小时日程自动生成会前聊天简报。</p>
+                <div class="integration-fields">
+                  <label>默认目标日历<select data-connector-target><option value="">系统默认日历</option></select></label>
+                  <label>自动化策略<select data-connector-mode><option value="approval">准备提案，待我一键批准写入</option><option value="auto_high_confidence">高置信度自动直写（可随时撤回）</option><option value="manual">仅手动点击写入</option></select></label>
+                </div>
+                <div class="actions"><button type="button" class="primary" data-connector-auth>一键授权并连接</button><button type="button" class="quiet" data-connector-privacy hidden>打开系统隐私设置</button></div>
+              </article>
+
+              <article class="settings-card integration-card" data-connector-card="reminders">
+                <div class="integration-head">
+                  <div><h3>Apple 提醒事项</h3><span class="access-tag" data-connector-badge data-state="idle">未授权</span></div>
+                  <label class="log-detail-choice"><input type="checkbox" data-connector-enabled><span>启用</span></label>
+                </div>
+                <p class="hint" data-connector-meta>用于将 @我、待确认事项和未闭环承诺自动写入提醒事项清单。</p>
+                <div class="integration-fields">
+                  <label>默认提醒列表<select data-connector-target><option value="">默认列表</option></select></label>
+                  <label>自动化策略<select data-connector-mode><option value="approval">准备提案，待我一键批准写入</option><option value="auto_high_confidence">高置信度自动直写（可随时撤回）</option><option value="manual">仅手动点击写入</option></select></label>
+                </div>
+                <div class="actions"><button type="button" class="primary" data-connector-auth>一键授权并连接</button><button type="button" class="quiet" data-connector-privacy hidden>打开系统隐私设置</button></div>
+              </article>
+
+              <article class="settings-card integration-card" data-connector-card="notes">
+                <div class="integration-head">
+                  <div><h3>Apple 备忘录</h3><span class="access-tag" data-connector-badge data-state="idle">未授权</span></div>
+                  <label class="log-detail-choice"><input type="checkbox" data-connector-enabled><span>启用</span></label>
+                </div>
+                <p class="hint" data-connector-meta>用于归档每日跨平台简报、发票/合同文件清单、会前上下文与群聊结论。</p>
+                <div class="integration-fields">
+                  <label>默认归档文件夹<select data-connector-target><option value="">默认文件夹</option></select></label>
+                  <label>自动化策略<select data-connector-mode><option value="approval">准备提案，待我一键批准写入</option><option value="auto_high_confidence">高置信度自动直写（可随时撤回）</option><option value="manual">仅手动点击写入</option></select></label>
+                </div>
+                <div class="actions"><button type="button" class="primary" data-connector-auth>一键授权并连接</button><button type="button" class="quiet" data-connector-privacy hidden>打开系统隐私设置</button></div>
+              </article>
+
+              <article class="settings-card integration-card" data-connector-card="markdown">
+                <div class="integration-head">
+                  <div><h3>本地 Markdown / Obsidian</h3><span class="access-tag" data-connector-badge data-state="idle">未授权</span></div>
+                  <label class="log-detail-choice"><input type="checkbox" data-connector-enabled><span>启用</span></label>
+                </div>
+                <p class="hint" data-connector-meta>跨平台支持（macOS / Windows）：直接生成带引用来源的 Markdown 文件。</p>
+                <div class="integration-fields">
+                  <label>当前归档目录<div class="settings-path" data-connector-target>尚未选择本地目录</div></label>
+                  <label>自动化策略<select data-connector-mode><option value="approval">准备提案，待我一键批准写入</option><option value="auto_high_confidence">高置信度自动直写（可随时撤回）</option><option value="manual">仅手动点击写入</option></select></label>
+                </div>
+                <div class="actions"><button type="button" class="primary" data-connector-auth>选择目录并授权</button></div>
+              </article>
+            </div>
+          </section>
         </div>
       </div>
     </section>
 
     <section class="page workspace-page assistant-page" id="page-assistant" aria-labelledby="assistantPageTitle">
       <header class="workspace-header" data-window-drag>
-        <div><h2 id="assistantPageTitle">智能工作台</h2><p class="page-lede">实时扫描跨平台重要动态，结合全文索引与引用核对直接问答；同样已通过 API / MCP 对外部 Agent 开放。</p></div>
-        <button type="button" id="btnOpenAgentSync" class="quiet">查看外部 Agent 接入 →</button>
+        <div>
+          <h2 id="assistantPageTitle">智能工作台</h2>
+          <p class="page-lede" id="assistantConnectorBar">主动幕僚：后台提炼日程、未闭环承诺与跨群冲突，并沉淀每日简报与追问历史。</p>
+        </div>
+        <div class="assistant-header-actions">
+          <button type="button" id="btnOpenIntegrations" class="quiet">⚙ 外部联动设置</button>
+          <button type="button" id="btnOpenAgentSync" class="quiet">外部 Agent / MCP →</button>
+          <button type="button" id="assistantRunNow" class="primary">立即深度思考</button>
+        </div>
       </header>
       <div class="workspace-body assistant-layout" data-workspace-scroll>
-        <section class="card assistant-radar-pane" aria-labelledby="radarTitle">
+        <section class="card assistant-proposals-pane" aria-labelledby="proposalsTitle">
           <div class="assistant-pane-head">
-            <div><h3 id="radarTitle">跨平台信息雷达</h3><p id="radarSummary" class="hint" role="status">点击「扫描动态」查看近期 @我、待办、文件与回复提醒。</p></div>
-            <div class="assistant-pane-actions">
-              <button type="button" id="radarRefresh" class="quiet">扫描动态</button>
-              <button type="button" id="radarAskAi" class="primary" disabled>AI 梳理清单</button>
+            <div><h3 id="proposalsTitle">行动提案与执行动态</h3><p id="proposalsSummary" class="hint" role="status">正在加载本地提案库…</p></div>
+            <div class="radar-pills" role="group" aria-label="提案视图筛选">
+              <button type="button" data-proposal-tab="pending" aria-pressed="true">待审批</button>
+              <button type="button" data-proposal-tab="executed" aria-pressed="false">已写入 / 自动已办</button>
+              <button type="button" data-proposal-tab="all" aria-pressed="false">全部</button>
+              <button type="button" data-proposal-tab="radar" aria-pressed="false">雷达原讯</button>
             </div>
           </div>
-          <div class="radar-toolbar assistant-radar-toolbar">
-            <div class="radar-pills" role="group" aria-label="时间范围">
-              <button type="button" data-radar-days="1" aria-pressed="false">近 24 小时</button>
-              <button type="button" data-radar-days="3" aria-pressed="true">近 3 天</button>
-              <button type="button" data-radar-days="7" aria-pressed="false">近 7 天</button>
+          <div id="assistantProposalsList" class="proposal-feed"></div>
+          <div id="assistantRadarSubpane" class="assistant-radar-subpane" hidden>
+            <div class="radar-toolbar assistant-radar-toolbar">
+              <div class="radar-pills" role="group" aria-label="时间范围">
+                <button type="button" data-radar-days="1" aria-pressed="false">近 24 小时</button>
+                <button type="button" data-radar-days="3" aria-pressed="true">近 3 天</button>
+                <button type="button" data-radar-days="7" aria-pressed="false">近 7 天</button>
+              </div>
+              <div class="radar-pills" role="group" aria-label="动态分类">
+                <button type="button" data-radar-cat="all" aria-pressed="true">全部</button>
+                <button type="button" data-radar-cat="mentions" aria-pressed="false">@我</button>
+                <button type="button" data-radar-cat="todos" aria-pressed="false">待办跟进</button>
+                <button type="button" data-radar-cat="documents" aria-pressed="false">文件附件</button>
+                <button type="button" data-radar-cat="quotes" aria-pressed="false">回复与撤回</button>
+              </div>
+              <div class="assistant-pane-actions">
+                <button type="button" id="radarRefresh" class="quiet">扫描动态</button>
+                <button type="button" id="radarAskAi" class="primary" disabled>AI 梳理清单</button>
+              </div>
             </div>
-            <div class="radar-pills" role="group" aria-label="动态分类">
-              <button type="button" data-radar-cat="all" aria-pressed="true">全部</button>
-              <button type="button" data-radar-cat="mentions" aria-pressed="false">@我</button>
-              <button type="button" data-radar-cat="todos" aria-pressed="false">待办跟进</button>
-              <button type="button" data-radar-cat="documents" aria-pressed="false">文件附件</button>
-              <button type="button" data-radar-cat="quotes" aria-pressed="false">回复与撤回</button>
-            </div>
+            <p id="radarSummary" class="hint" role="status">点击「扫描动态」查看近期原始规则命中条目。</p>
+            <div id="radarList" class="radar-list assistant-radar-list"></div>
           </div>
-          <div id="radarList" class="radar-list assistant-radar-list"></div>
         </section>
-        <section class="card assistant-ai-pane" aria-labelledby="aiAssistantTitle">
+
+        <section class="card assistant-ai-pane" aria-labelledby="briefingTitle">
           <div class="assistant-pane-head">
-            <div><h3 id="aiAssistantTitle">跨会话 AI 助手 <kbd class="kbd-hint">⌘J</kbd></h3><p id="aiAskScopeNote" class="hint"></p></div>
-            <button type="button" id="aiAskResetContext" class="quiet" hidden>切回跨平台全部会话</button>
+            <div><h3 id="briefingTitle">每日简报与持久追问</h3><p id="aiAskScopeNote" class="hint">按天归档跨平台重点、会议准备与问答记录，切页与重启均保留。</p></div>
+            <div class="assistant-pane-actions">
+              <select id="assistantBriefingSelect" aria-label="选择简报日期"></select>
+              <button type="button" id="assistantBriefingSave" class="quiet">存入备忘录</button>
+            </div>
           </div>
+          <article id="assistantBriefingCard" class="assistant-briefing-card">
+            <p class="hint">点击「立即深度思考」或等待后台自动完成增量分析后，此处将显示今日跨平台简报。</p>
+          </article>
           <form id="aiAskForm" class="ai-assistant-body">
             <div class="ai-ask-controls">
-              <div class="ai-ask-scopes" role="group" aria-label="回答检索范围">
-                <button type="button" data-ai-scope="selected" aria-pressed="false" hidden>已选消息</button>
-                <button type="button" data-ai-scope="chat" aria-pressed="false" hidden>当前会话</button>
-                <button type="button" data-ai-scope="global" aria-pressed="true">全部跨平台会话</button>
-              </div>
+              <span class="hint">基于全部跨平台历史与当前简报追问 <kbd class="kbd-hint">⌘J</kbd></span>
               <div class="ai-ask-quick">
-                <button type="button" class="quiet" data-ai-preset-q="总结这些记录里的核心结论和明确待办事项">重点与待办</button>
-                <button type="button" class="quiet" data-ai-preset-q="梳理涉及时间节点、价格报价或方案拍板的决定">决策与排期</button>
-                <button type="button" class="quiet" data-ai-preset-q="列出所有提到的文件、链接或需要我确认的问题">文档与待确认</button>
+                <button type="button" class="quiet" data-ai-preset-q="整理今天所有我欠别人或别人待我确认的未闭环事项">查漏补缺</button>
+                <button type="button" class="quiet" data-ai-preset-q="梳理本周跨群提到价格、报价或合同条款的变化和差异">跨群报价核对</button>
+                <button type="button" class="quiet" data-ai-preset-q="列出本周新收到的发票、合同和重要文档附件">文件发票汇总</button>
               </div>
             </div>
-            <textarea id="aiAskQuestion" rows="3" maxlength="800" placeholder="输入自然语言问题，例如：上周研发群关于版本发布最后拍板在哪天？或查一下最近收到的发票图片内容…"></textarea>
+            <textarea id="aiAskQuestion" rows="2" maxlength="800" placeholder="输入跨会话追问（结果将持久化保存在右侧历史列表中）…"></textarea>
             <div class="ai-ask-footer">
-              <label>分析模型 <select id="aiAskModel"></select></label>
+              <label>模型 <select id="aiAskModel"></select></label>
               <div class="ai-ask-buttons">
                 <button type="button" id="aiAskOpenModels" class="quiet">配置模型</button>
-                <button type="submit" id="aiAskSubmit" class="primary" disabled>检索并回答</button>
+                <button type="submit" id="aiAskSubmit" class="primary" disabled>追问并保存</button>
               </div>
             </div>
             <p id="aiAskStatus" class="hint" role="status"></p>
-            <section id="aiAskResult" class="ai-ask-result" hidden></section>
           </form>
-          <div class="assistant-agent-prompts">
-            <div class="assistant-agent-prompts-head">
-              <strong>习惯在 Claude Code / Gemini / OpenClaw 里使用？</strong>
-              <span class="hint">点选复制常用提问，让外部 Agent 直接调用 ChatsHub 雷达与全文检索：</span>
-            </div>
-            <div class="assistant-agent-prompt-chips">
-              <button type="button" class="quiet" data-copy-agent-prompt="用 ChatsHub 帮我拉取今天的信息雷达简报（get_radar_briefing），按 @我、待办事项和重要附件整理一份今日行动清单。">📋 每日雷达行动清单</button>
-              <button type="button" class="quiet" data-copy-agent-prompt="通过 ChatsHub 跨微信和 WhatsApp 全文搜索最近关于「报价/合同/发票」的消息（包括语音转写和图片文字），列出时间、来源群聊和原文结论。">🔎 跨平台合同/发票检索</button>
-              <button type="button" class="quiet" data-copy-agent-prompt="用 ChatsHub 检查最近 3 天所有群里提到截止时间或需要我确认的问题，附上原消息所在会话和发言人。">⏰ 遗漏待办与截止日检查</button>
-            </div>
-          </div>
+          <section id="assistantQaList" class="qa-history-list" aria-label="持久追问历史"></section>
         </section>
       </div>
     </section>
@@ -1744,7 +1817,7 @@
   <div class="thread-select-actions">
     <button type="button" id="threadSelectAll" class="quiet">全选当前</button>
     <button type="button" id="threadSelectCopy" class="quiet" disabled>复制对话</button>
-    <button type="button" id="threadSelectAsk" class="quiet" disabled>AI 总结/提问</button>
+    <button type="button" id="threadSelectAsk" class="quiet" disabled>AI 总结已选</button>
     <button type="button" id="threadSelectExport" class="primary" disabled>导出精选</button>
     <button type="button" id="threadSelectCancel" class="quiet">取消</button>
   </div>
@@ -1752,6 +1825,7 @@
 <script src="wechat-recall.js"></script>
 <script src="quote-ui.js"></script>
 <script src="thread-tools-ui.js"></script>
+<script src="connectors-ui.js"></script>
 <script src="ai-assistant-ui.js"></script>
 <script src="radar-ui.js"></script>
 <script src="wechat-media-cache.js"></script>

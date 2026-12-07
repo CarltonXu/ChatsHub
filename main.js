@@ -37,6 +37,9 @@ const { registerSummary } = require('./src/summary/summary-workflow');
 const { registerAiAssistant } = require('./src/summary/ai-assistant');
 const { scanRadar } = require('./src/summary/radar');
 const { createSummaryHistory } = require('./src/summary/summary-history');
+const { createConnectorManager } = require('./src/assistant/connectors');
+const { openAssistantStore } = require('./src/assistant/assistant-store');
+const { createProactiveEngine } = require('./src/assistant/proactive-engine');
 const { defaultDesktopPath } = require('./src/whatsapp/desktop-source');
 const { loadReaderSkill, renderReaderSkill, apiConnectionInfo, DEFAULT_API_PORT } = require('./src/api/reader-skill');
 const {vpnOrigin,startReaderGateway,READER_GATEWAY_PORT}=require('./src/api/reader-gateway');
@@ -94,12 +97,17 @@ const sourceRegistry = createSourceRegistry({
     getWechat:()=>sharedProviders?.has('wechat')?wechat.current():null,
     getWhatsapp:()=>sharedProviders?.has('whatsapp')&&serviceState==='ready'?{service,readyAt:liveInfo?.readyAt,pushname:liveInfo?.me?.pushname,account:liveInfo?.me?.wid}:null,
   }),
+  assistantProposals:(opts)=>assistantStore?.listProposals(opts)||[],
+  assistantBriefing:async({dayKey})=>dayKey?assistantStore?.getBriefing(dayKey):(await assistantStore?.listBriefings(1))?.[0]||null,
 });
 const videoTokens = createVideoTokens();
 protocol?.registerSchemesAsPrivileged([{ scheme: MEDIA_SCHEME, privileges: { standard: true, stream: true, secure: true, supportFetchAPI: true } }]);
 let wechat;
 let wechatStorage;
 let summary;
+let connectors;
+let assistantStore;
+let proactiveEngine;
 let readerGateway, readerGatewayBusy=false, readerGatewayError='', gatewayStartup=null;
 const readerGatewayStatus=()=>({ok:true,origin:config.readerVpnOrigin||'',active:!!readerGateway,
   target:`http://127.0.0.1:${READER_GATEWAY_PORT}`,error:readerGatewayError});
@@ -646,6 +654,8 @@ async function quitApp() {
     await safely(() => exportController?.stop(), 3000);
     try { wechatStorage?.revoke?.(); } catch {}
     try { summary?.invalidate?.(); } catch {}
+    try { proactiveEngine?.stopAutopilot?.(); } catch {}
+    await safely(() => assistantStore?.close?.(), 1500);
     await safely(() => wechat?.stop(), 3000);
     try {
       if (service) await withTimeout(Promise.resolve().then(() => service.stop()), 4000);
@@ -1100,6 +1110,114 @@ function registerIpc() {
     },
   });
   registerAiAssistant({ ipcMain, window: () => mainWindow, dialog, store, searchIndex, getBound: getSummaryBound });
+  connectors = createConnectorManager(path.join(app.getPath('userData'), 'connectors.json'));
+  const assistantReady = openAssistantStore(path.join(app.getPath('userData'), 'assistant.db')).then((db) => {
+    assistantStore = db;
+    proactiveEngine = createProactiveEngine({
+      assistantStore: db,
+      connectors,
+      modelStore: store,
+      searchIndex,
+      getWechat: () => wechat.current(),
+      getWhatsapp: () => serviceState === 'ready' ? { service, readyAt: liveInfo?.readyAt, pushname: liveInfo?.me?.pushname, account: liveInfo?.me?.wid } : null,
+      notify: (ev) => push('bridge:assistant-updated', ev),
+    });
+    proactiveEngine.startAutopilot();
+    const initialRun = setTimeout(() => {
+      if (!isQuitting && connectors.status().autopilot) {
+        void proactiveEngine.runCycle({ days: 3, force: false }).catch(() => {});
+      }
+    }, 12_000);
+    initialRun.unref?.();
+    return db;
+  });
+  const ensureAssistant = async () => { await assistantReady; return { assistantStore, proactiveEngine }; };
+
+  handleMain('bridge:connectors-status', () => connectors.status(), { ok: false });
+  handleMain('bridge:connectors-update', (_event, patch) => {
+    const res = connectors.updatePreferences(patch);
+    proactiveEngine?.startAutopilot();
+    return res;
+  }, { ok: false });
+  handleMain('bridge:connectors-authorize', async (_event, id, opts) => {
+    try {
+      return await connectors.authorize(id, opts);
+    } catch (e) {
+      return { ok: false, error: e?.message || '授权失败。', needsSystemPrivacy: !!e?.needsSystemPrivacy };
+    }
+  }, { ok: false });
+  handleMain('bridge:connectors-choose-markdown-dir', async () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, canceled: true };
+    const picked = await dialog.showOpenDialog(mainWindow, {
+      title: '选择 Markdown / Obsidian 归档目录',
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    if (picked.canceled || !picked.filePaths?.[0]) return { ok: false, canceled: true };
+    return connectors.authorize('markdown', { folderPath: picked.filePaths[0] });
+  }, { ok: false });
+  handleMain('bridge:open-privacy-automation', async () => {
+    if (process.platform !== 'darwin') return { ok: false, error: '仅 macOS 提供自动化隐私设置。' };
+    try {
+      await shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_Automation');
+      return { ok: true };
+    } catch {
+      return { ok: false, error: '请手动打开「系统设置 → 隐私与安全性 → 自动化」。' };
+    }
+  }, { ok: false });
+
+  handleMain('bridge:assistant-state', async () => {
+    const { proactiveEngine: eng } = await ensureAssistant();
+    return eng.getWorkspaceState();
+  }, { ok: false });
+  handleMain('bridge:assistant-run', async (_event, opts) => {
+    const { proactiveEngine: eng } = await ensureAssistant();
+    return eng.runCycle(opts || {});
+  }, { ok: false });
+  handleMain('bridge:assistant-ask', async (_event, input) => {
+    const { proactiveEngine: eng } = await ensureAssistant();
+    try {
+      return await eng.askAndPersist(input || {});
+    } catch (e) {
+      return { ok: false, error: e?.message || '跨会话 AI 问答失败。' };
+    }
+  }, { ok: false });
+  handleMain('bridge:assistant-approve', async (_event, id, overrides) => {
+    const { proactiveEngine: eng } = await ensureAssistant();
+    try {
+      return await eng.approveProposal(id, overrides || {});
+    } catch (e) {
+      return { ok: false, error: e?.message || '执行批准动作失败。' };
+    }
+  }, { ok: false });
+  handleMain('bridge:assistant-undo', async (_event, id) => {
+    const { proactiveEngine: eng } = await ensureAssistant();
+    try {
+      return await eng.undoProposal(id);
+    } catch (e) {
+      return { ok: false, error: e?.message || '撤回操作失败。' };
+    }
+  }, { ok: false });
+  handleMain('bridge:assistant-dismiss', async (_event, id) => {
+    const { proactiveEngine: eng } = await ensureAssistant();
+    return eng.dismissProposal(id);
+  }, { ok: false });
+  handleMain('bridge:assistant-save-briefing', async (_event, dayKey, targetConnector = 'notes') => {
+    const { assistantStore: db } = await ensureAssistant();
+    const b = dayKey ? await db.getBriefing(dayKey) : (await db.listBriefings(1))[0];
+    if (!b) return { ok: false, error: '找不到该日期的简报内容。' };
+    try {
+      const ref = await connectors.execute({
+        id: `brief-${b.dayKey}`,
+        kind: 'note_digest',
+        title: b.title,
+        summary: b.digestMarkdown || b.highlights?.join('\n') || '暂无正文',
+        payload: { title: b.title, body: b.digestMarkdown, targetConnector },
+      });
+      return { ok: true, externalRef: ref };
+    } catch (e) {
+      return { ok: false, error: e?.message || '写入简报失败。' };
+    }
+  }, { ok: false });
   ipcMain.handle('bridge:radar-scan', async (event, input) => {
     if (!isMainRendererFrame(event)) return { ok: false, error: '当前页面无权执行雷达扫描。' };
     const days = Number.isInteger(input?.days) ? input.days : 3;
