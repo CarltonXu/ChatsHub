@@ -47,6 +47,13 @@ CREATE TABLE IF NOT EXISTS ignored_patterns (
   reason TEXT NOT NULL DEFAULT '',
   created_at INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS run_traces (
+  id TEXT PRIMARY KEY,
+  trace_json TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_run_traces_time ON run_traces(created_at DESC);
 `;
 
 function safeJsonParse(raw, fallback) {
@@ -274,6 +281,21 @@ async function openAssistantStore(file, { execute: customExecute } = {}) {
     await write(`INSERT OR REPLACE INTO watermarks(scope_key,last_ts,updated_at) VALUES(${sql(String(scopeKey))},${Math.max(0, Number(lastTs) || 0)},${Date.now()});`);
   }
 
+  async function saveTrace(trace) {
+    if (!trace?.id) return;
+    const createdAt = Number(trace.startedAt || Date.now());
+    await write(
+      `INSERT OR REPLACE INTO run_traces(id,trace_json,created_at) VALUES(${sql(String(trace.id))},${sql(JSON.stringify(trace).slice(0, 32000))},${createdAt});\n`
+      + `DELETE FROM run_traces WHERE id NOT IN (SELECT id FROM run_traces ORDER BY created_at DESC LIMIT 40);`,
+    );
+  }
+
+  async function listTraces(limit = 40) {
+    const safeLimit = Math.max(1, Math.min(50, Number(limit) || 40));
+    const rows = await read(`SELECT trace_json FROM run_traces ORDER BY created_at DESC LIMIT ${safeLimit};`);
+    return rows.map((r) => safeJsonParse(r.trace_json, null)).filter(Boolean);
+  }
+
   async function close() {
     await tail.catch(() => {});
     await Promise.all([rwSession?.close?.(), roSession?.close?.()]);
@@ -293,6 +315,8 @@ async function openAssistantStore(file, { execute: customExecute } = {}) {
     listBriefings,
     getWatermark,
     setWatermark,
+    saveTrace,
+    listTraces,
     close,
   };
 }

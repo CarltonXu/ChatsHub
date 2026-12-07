@@ -639,13 +639,6 @@
 
   window.syncAssistantConnectorSummary = function syncAssistantConnectorSummary(connState) {
     const bar = byId('assistantConnectorBar');
-    const liveBadge = byId('assistantLiveBadge');
-    if (liveBadge) {
-      liveBadge.innerHTML = connState?.autopilot
-        ? '<span class="live-pulse" aria-hidden="true"></span>后台实时监控中'
-        : '后台监控已暂停';
-      liveBadge.classList.toggle('is-paused', !connState?.autopilot);
-    }
     if (!bar || !connState) return;
     const enabled = Object.entries(connState.connectors || {})
       .filter(([, v]) => v.enabled && v.authorized)
@@ -654,13 +647,187 @@
     bar.textContent = `已排除 ${blCount} 个黑名单会话 · ${enabled.length ? `已接入：${enabled.join('、')}` : '暂未授权外部应用，可在右上角设置接入日历/提醒事项'}`;
   };
 
+  let latestTraceState = null;
+
+  function triggerLabel(trigger) {
+    return {
+      'live:wechat': '微信实时变更',
+      'live:whatsapp': 'WhatsApp 实时变更',
+      startup: '启动首扫',
+      interval: '定时兜底扫描',
+      manual: '手动诊断扫描',
+      prompt_update: '关注规则修改触发',
+    }[trigger] || trigger || '后台扫描';
+  }
+
+  function traceStatusLabel(status) {
+    return {
+      running: '分析中',
+      ok: '已完成',
+      skipped: '无新消息跳过',
+      degraded: '降级运行',
+      error: '执行报错',
+    }[status] || '已完成';
+  }
+
+  function renderShadowStatusBadge(traceState) {
+    const badge = byId('assistantLiveBadge');
+    const txt = byId('assistantLiveBadgeText');
+    if (!badge || !txt || !traceState) return;
+    const drawer = byId('assistantShadowDrawer');
+    const arrow = drawer && !drawer.hidden ? '▴' : '▾';
+    badge.classList.remove('is-paused', 'is-running', 'is-error', 'is-pending');
+
+    if (traceState.runningTrace) {
+      const cur = traceState.runningTrace.stages?.find((s) => s.state === 'running');
+      badge.classList.add('is-running');
+      txt.textContent = `正在执行：${cur?.name || '分析中'} · 影子 ${arrow}`;
+    } else if (traceState.pendingTrigger) {
+      badge.classList.add('is-pending');
+      const sec = Math.max(1, Math.round((traceState.pendingTrigger.fireAt - Date.now()) / 1000));
+      txt.textContent = `捕获新动态（${sec}s 后分析）· 影子 ${arrow}`;
+    } else if (traceState.lastError) {
+      badge.classList.add('is-error');
+      txt.textContent = `⚠ 上轮分析异常/降级 · 影子 ${arrow}`;
+    } else if (!traceState.autopilot) {
+      badge.classList.add('is-paused');
+      txt.textContent = `后台监控已暂停 · 影子 ${arrow}`;
+    } else if (traceState.lastCycleAt) {
+      const t = new Date(traceState.lastCycleAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
+      txt.textContent = `后台监控中 · 最近 ${t} · 影子 ${arrow}`;
+    } else {
+      txt.textContent = `后台实时监控中 · 运行影子 ${arrow}`;
+    }
+  }
+
+  function renderShadowDrawer() {
+    const traceState = latestTraceState;
+    renderShadowStatusBadge(traceState);
+    const drawer = byId('assistantShadowDrawer');
+    const hbRow = byId('shadowHeartbeatRow');
+    const listEl = byId('assistantTraceList');
+    if (!drawer || drawer.hidden || !traceState) return;
+
+    if (hbRow) {
+      const wx = traceState.heartbeats?.wechat || {};
+      const wa = traceState.heartbeats?.whatsapp || {};
+      const fmtT = (ms) => ms ? new Date(ms).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }) : '暂无监听事件';
+      const wmText = traceState.watermarkTs ? new Date(traceState.watermarkTs * 1000).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }) : '无';
+      hbRow.textContent = `微信[${wx.connected ? '在线' : '未连接'} · 最近事件:${fmtT(wx.lastEventAt)}] ｜ WhatsApp[${wa.connected ? '在线' : '未连接'} · 最近事件:${fmtT(wa.lastEventAt)}] ｜ 水位线:${wmText} ｜ 定时周期:${traceState.intervalMinutes || 30}分钟`;
+    }
+
+    if (!listEl) return;
+    const frag = document.createDocumentFragment();
+
+    if (traceState.pendingTrigger) {
+      const pCard = document.createElement('div');
+      pCard.className = 'shadow-trace-card is-pending';
+      const h = document.createElement('div');
+      h.className = 'shadow-trace-head';
+      const title = document.createElement('strong');
+      title.textContent = `⏳ 监听排队防抖中：${triggerLabel(traceState.pendingTrigger.trigger)}`;
+      const sec = Math.max(0, Math.round((traceState.pendingTrigger.fireAt - Date.now()) / 1000));
+      const tm = document.createElement('span');
+      tm.className = 'shadow-trace-status';
+      tm.textContent = `预计 ${sec} 秒后触发扫描`;
+      h.append(title, tm);
+      const sub = document.createElement('p');
+      sub.className = 'hint';
+      sub.textContent = `${traceState.pendingTrigger.reason || '等待消息稳定后开始全链路筛选'}${traceState.pendingTrigger.chatName ? `（${traceState.pendingTrigger.chatName}）` : ''}`;
+      pCard.append(h, sub);
+      frag.append(pCard);
+    }
+
+    const runs = [
+      ...(traceState.runningTrace ? [traceState.runningTrace] : []),
+      ...(traceState.traces || []),
+    ].slice(0, 12);
+
+    if (!runs.length && !traceState.pendingTrigger) {
+      const emp = document.createElement('p');
+      emp.className = 'hint';
+      emp.textContent = '暂无运行轨迹记录，可点击右上角「立即触发诊断扫描」测试完整链路。';
+      frag.append(emp);
+    }
+
+    for (const run of runs) {
+      const card = document.createElement('div');
+      card.className = `shadow-trace-card is-${run.status || 'ok'}`;
+
+      const head = document.createElement('div');
+      head.className = 'shadow-trace-head';
+      const title = document.createElement('strong');
+      const startStr = new Date(run.startedAt || Date.now()).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+      title.textContent = `${startStr} · ${triggerLabel(run.trigger)}`;
+      const statusTag = document.createElement('span');
+      statusTag.className = `shadow-trace-status is-${run.status || 'ok'}`;
+      const dur = run.finishedAt && run.startedAt ? ` (${((run.finishedAt - run.startedAt) / 1000).toFixed(1)}s)` : '';
+      statusTag.textContent = `${traceStatusLabel(run.status)}${dur}`;
+      head.append(title, statusTag);
+
+      const summary = document.createElement('p');
+      summary.className = 'shadow-trace-summary';
+      summary.textContent = run.summaryText || '';
+
+      const stagesEl = document.createElement('div');
+      stagesEl.className = 'shadow-stages';
+      for (const st of run.stages || []) {
+        const row = document.createElement('div');
+        row.className = `shadow-stage is-${st.state || 'pending'}`;
+        const keyBadge = document.createElement('span');
+        keyBadge.className = 'shadow-stage-key';
+        keyBadge.textContent = `${st.key} ${st.name}`;
+        const body = document.createElement('div');
+        body.className = 'shadow-stage-body';
+        const detail = document.createElement('p');
+        detail.textContent = st.detail || '';
+        body.append(detail);
+
+        if (Array.isArray(st.hits) && st.hits.length) {
+          const hitList = document.createElement('div');
+          hitList.className = 'shadow-sublist';
+          for (const hit of st.hits) {
+            const line = document.createElement('div');
+            line.className = 'shadow-subitem';
+            line.textContent = `[${hit.provider === 'wechat' ? '微信' : 'WA'} · ${hit.chatName}] ${hit.tag} · ${hit.sender}：${hit.text}`;
+            hitList.append(line);
+          }
+          body.append(hitList);
+        }
+
+        if (Array.isArray(st.dropped) && st.dropped.length) {
+          const dropList = document.createElement('div');
+          dropList.className = 'shadow-sublist';
+          for (const dr of st.dropped) {
+            const line = document.createElement('div');
+            line.className = 'shadow-subitem is-dropped';
+            line.textContent = `已丢弃 [${dr.chatName || ''} · ${dr.sender || ''}] “${dr.snippet || ''}” → ${dr.reason || ''}`;
+            dropList.append(line);
+          }
+          body.append(dropList);
+        }
+
+        row.append(keyBadge, body);
+        stagesEl.append(row);
+      }
+
+      card.append(head, summary, stagesEl);
+      frag.append(card);
+    }
+
+    listEl.replaceChildren(frag);
+  }
+
   async function loadAssistantState() {
     if (!window.bridge?.assistantState) return null;
     const st = await window.bridge.assistantState().catch(() => null);
     if (!st?.ok) return null;
     latestState = st;
+    if (st.traceState) latestTraceState = st.traceState;
     window.syncAssistantConnectorSummary?.(st.connectors);
     renderTriageList();
+    renderShadowDrawer();
+    renderShadowStatusBadge(latestTraceState);
     return st;
   }
 
@@ -731,8 +898,55 @@
     if (byId('btnOpenIntegrations')) byId('btnOpenIntegrations').onclick = () => window.openIntegrationsSettings?.();
     if (byId('btnOpenAgentSync')) byId('btnOpenAgentSync').onclick = () => { if (typeof switchPage === 'function') switchPage('api'); };
 
-    window.bridge?.onAssistantUpdated?.(() => {
-      if (byId('page-assistant')?.classList?.contains('active')) void loadAssistantState();
+    const toggleShadowDrawer = async (forceOpen = null) => {
+      const drawer = byId('assistantShadowDrawer');
+      const badge = byId('assistantLiveBadge');
+      if (!drawer) return;
+      const open = forceOpen === null ? drawer.hidden : !!forceOpen;
+      drawer.hidden = !open;
+      if (badge) badge.setAttribute('aria-expanded', String(open));
+      if (open && window.bridge?.assistantTrace) {
+        const ts = await window.bridge.assistantTrace().catch(() => null);
+        if (ts?.ok) latestTraceState = ts;
+      }
+      renderShadowDrawer();
+    };
+
+    if (byId('assistantLiveBadge')) {
+      byId('assistantLiveBadge').onclick = () => void toggleShadowDrawer();
+    }
+    if (byId('btnShadowClose')) {
+      byId('btnShadowClose').onclick = () => void toggleShadowDrawer(false);
+    }
+    if (byId('btnShadowRunNow')) {
+      byId('btnShadowRunNow').onclick = async () => {
+        const btn = byId('btnShadowRunNow');
+        if (!btn) return;
+        btn.disabled = true;
+        btn.textContent = '诊断扫描中…';
+        try {
+          await toggleShadowDrawer(true);
+          const res = await window.bridge?.assistantRun?.({ days: 3, force: true, trigger: 'manual' });
+          if (res?.traceState) latestTraceState = res.traceState;
+          if (!res?.ok && typeof notifyApp === 'function') {
+            notifyApp(res?.error || '扫描失败，请查看影子详情。', 'error');
+          }
+          await loadAssistantState();
+        } finally {
+          btn.disabled = false;
+          btn.textContent = '立即触发诊断扫描';
+        }
+      };
+    }
+
+    window.bridge?.onAssistantUpdated?.((ev) => {
+      if (ev?.traceState) {
+        latestTraceState = ev.traceState;
+        if (byId('page-assistant')?.classList?.contains('active')) renderShadowDrawer();
+      }
+      if (ev?.type !== 'trace-updated' && byId('page-assistant')?.classList?.contains('active')) {
+        void loadAssistantState();
+      }
     });
   }
 

@@ -7,6 +7,7 @@ const path = require('node:path');
 const { test } = require('node:test');
 
 const { validatedRange } = require('../src/summary/summary-workflow');
+const { scanRadar } = require('../src/summary/radar');
 const { createConnectorManager } = require('../src/assistant/connectors');
 const { openAssistantStore } = require('../src/assistant/assistant-store');
 const {
@@ -262,6 +263,8 @@ test('Proactive engine filters banter & blacklist, evolves timelines, appends ex
     }]);
     const seededProp = existingSeed.inserted[0];
     const decodedAi = decodeGatekeeperResponse(JSON.stringify({
+      ignoredNoiseCount: 1,
+      dropped: [{ ref: 2, reason: '群内开玩笑 @我，非实际任务' }],
       events: [{
         mergeIntoId: seededProp.id,
         kind: 'reminder_todo',
@@ -271,9 +274,51 @@ test('Proactive engine filters banter & blacklist, evolves timelines, appends ex
         summary: '合同初稿已在微信发出，WhatsApp 客户侧要求确认附件 B 后用印。',
         refs: [1],
       }],
-    }), [{ id: 'ev-c', provider: 'whatsapp', chatId: 'c2', chatName: 'Client Legal', sender: 'Sam', timestamp: nowSec - 60, text: 'Signed PDF ready soon' }], new Set([seededProp.id]));
+    }), [
+      { id: 'ev-c', provider: 'whatsapp', chatId: 'c2', chatName: 'Client Legal', sender: 'Sam', timestamp: nowSec - 60, text: 'Signed PDF ready soon' },
+      { id: 'ev-d', provider: 'wechat', chatId: 'c1', chatName: '合同群', sender: '小赵', timestamp: nowSec - 30, text: '@Carlton 请客喝奶茶哈哈' },
+    ], new Set([seededProp.id]));
     assert.equal(decodedAi.events.length, 1);
     assert.equal(decodedAi.events[0].mergeIntoId, seededProp.id);
+    assert.equal(decodedAi.dropped.length, 1);
+    assert.match(decodedAi.dropped[0].reason, /玩笑/);
+
+    // scanRadar filters blacklisted chats BEFORE applying maxChats cap
+    const radarRes = await scanRadar({
+      maxChats: 1,
+      isBlacklisted: (_p, cid) => cid === 'bl-chat',
+      getWechat: () => ({
+        readyAt: 'wx1',
+        account: 'self-wx',
+        service: {
+          ready: () => true,
+          profile: async () => ({ name: 'Carlton' }),
+          conversations: async () => ({
+            chats: [
+              { id: 'bl-chat', name: '广告群', isGroup: true, lastMessageTime: nowSec - 10 },
+              { id: 'real-chat', name: '项目交付群', isGroup: true, lastMessageTime: nowSec - 20 },
+            ],
+          }),
+          messages: async (id) => ({
+            ok: true,
+            messages: [{ id: `m-${id}`, fromMe: false, senderName: 'PM', timestamp: nowSec - 15, type: 'chat', body: '@Carlton 请确认今天发布时间' }],
+          }),
+        },
+      }),
+    });
+    assert.equal(radarRes.skippedBlacklist, 1);
+    assert.equal(radarRes.items.length, 1);
+    assert.equal(radarRes.items[0].chatId, 'real-chat');
+    assert.equal(radarRes.items[0].category, 'mentions');
+
+    // Trace state captures source heartbeats, 6 pipeline stages, and persists run history
+    engine.recordSourceSignal({ provider: 'wechat', reason: 'db-change', chatId: 'g1', chatName: '核心客户合同群' });
+    const traceAfter = await engine.getTraceState();
+    assert.equal(traceAfter.heartbeats.wechat.lastChatName, '核心客户合同群');
+    assert.ok(traceAfter.traces.length >= 1);
+    assert.equal(traceAfter.traces[0].stages.length, 6);
+    const persistedTraces = await store.listTraces(10);
+    assert.ok(persistedTraces.length >= 1);
 
     const detached = await engine.detachEvidenceItem(seededProp.id, { itemId: 'ev-b', provider: 'whatsapp', chatId: 'c2', splitToNew: true });
     assert.equal(detached.ok, true);

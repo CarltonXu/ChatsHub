@@ -520,7 +520,11 @@ async function startBridgeService({ strictHost = false } = {}) {
       if (serviceState === 'ready') push('bridge:chats-invalidated', event);
       for(const id of event.chatIds||[])searchIndex?.invalidate('whatsapp',id);
       searchIndex?.wake();
-      proactiveEngine?.scheduleLiveCheck();
+      proactiveEngine?.scheduleLiveCheck?.(18_000, {
+        provider: 'whatsapp',
+        reason: event?.reason || 'chats-changed',
+        chatId: Array.isArray(event?.chatIds) ? (event.chatIds[0] || '') : '',
+      });
     },
   });
   starting = false;
@@ -869,7 +873,7 @@ function registerIpc() {
     onKeyStatus: (event) => push('bridge:wx-key-status', event),
     onSearchProgress: (event) => push('bridge:wx-search-progress', event),
     onStatus: (event) => { wechatStorage?.revoke(); push('bridge:wx-status-changed', event); backup?.wake(); },
-    onChange:event=>{push('bridge:wx-data-changed',event);searchIndex?.invalidate('wechat',event.chatId);searchIndex?.wake();proactiveEngine?.scheduleLiveCheck();},
+    onChange:event=>{push('bridge:wx-data-changed',event);searchIndex?.invalidate('wechat',event.chatId);searchIndex?.wake();proactiveEngine?.scheduleLiveCheck?.(18_000,{provider:'wechat',reason:event?.transport||'db-change',chatId:event?.chatId||''});},
     onVoiceTranscript: ({ chatId, id, text }) => void searchIndex?.enrichMessage({ provider: 'wechat', chatId, id, prefix: '语音转写', text }),
     credentials: openWechatCredentials(path.join(app.getPath('userData'), 'wechat-connection.json'), safeStorage),
     resources: app.isPackaged ? path.join(process.resourcesPath, 'wechat-runtime') : path.join(__dirname, 'build', process.platform === 'win32' ? 'wechat-runtime-win' : 'wechat-runtime') });
@@ -1126,7 +1130,7 @@ function registerIpc() {
     proactiveEngine.startAutopilot();
     const initialRun = setTimeout(() => {
       if (!isQuitting && connectors.status().autopilot) {
-        void proactiveEngine.runCycle({ days: 3, force: false }).catch(() => {});
+        void proactiveEngine.runCycle({ days: 3, force: false, trigger: 'startup' }).catch(() => {});
       }
     }, 12_000);
     initialRun.unref?.();
@@ -1155,7 +1159,7 @@ function registerIpc() {
   handleMain('bridge:connectors-update', (_event, patch) => {
     const res = connectors.updatePreferences(patch);
     proactiveEngine?.startAutopilot();
-    if (typeof patch?.customPrompt === 'string') proactiveEngine?.scheduleLiveCheck(4000);
+    if (typeof patch?.customPrompt === 'string') proactiveEngine?.scheduleLiveCheck?.(4000, { trigger: 'prompt_update', reason: '自定义规则修改' });
     return res;
   }, { ok: false });
   handleMain('bridge:connectors-authorize', async (_event, id, opts) => {
@@ -1188,9 +1192,17 @@ function registerIpc() {
     const { proactiveEngine: eng } = await ensureAssistant();
     return eng.getWorkspaceState();
   }, { ok: false });
+  handleMain('bridge:assistant-trace', async () => {
+    const { proactiveEngine: eng } = await ensureAssistant();
+    return eng.getTraceState();
+  }, { ok: false });
   handleMain('bridge:assistant-run', async (_event, opts) => {
     const { proactiveEngine: eng } = await ensureAssistant();
-    return eng.runCycle(opts || {});
+    try {
+      return await eng.runCycle(opts || {});
+    } catch (e) {
+      return { ok: false, error: e?.message || '扫描执行失败。', traceState: await eng.getTraceState() };
+    }
   }, { ok: false });
   handleMain('bridge:assistant-ask', async (_event, input) => {
     const { proactiveEngine: eng } = await ensureAssistant();

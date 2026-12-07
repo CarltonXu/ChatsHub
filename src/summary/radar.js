@@ -16,13 +16,13 @@ function classifyRadarMessage(m, { selfName = '', selfId = '' } = {}) {
     };
   }
   const body = String(m.body || '').trim();
-  const mentionsMe = Array.isArray(m.mentions) && m.mentions.some((x) => {
+  const mentionsMe = !!m.mentionedMe || (Array.isArray(m.mentions) && m.mentions.some((x) => {
     if (!x) return false;
     if (x.id === 'notify@all' || x.name === '所有人') return true;
-    if (selfId && x.id === selfId) return true;
+    if (selfId && (x.id === selfId || String(x.id).split('@')[0] === String(selfId).split('@')[0])) return true;
     return selfName && x.name === selfName;
-  });
-  const textMentionsMe = !!(selfName && body.includes(`@${selfName}`)) || /@所有人\b/.test(body);
+  }));
+  const textMentionsMe = !!(selfName && body.includes(`@${selfName}`)) || /@(?:所有人|all)\b/i.test(body);
   if (!m.fromMe && (mentionsMe || textMentionsMe)) {
     return { category: 'mentions', tag: '@我', priority: 5, reason: '群聊或对话中直接提及你' };
   }
@@ -35,12 +35,13 @@ function classifyRadarMessage(m, { selfName = '', selfId = '' } = {}) {
   return null;
 }
 
-async function scanRadar({ getWechat, getWhatsapp, days = 3, since = 0, category = 'all', maxChats = 18 } = {}) {
+async function scanRadar({ getWechat, getWhatsapp, days = 3, since = 0, category = 'all', maxChats = 18, isBlacklisted = null } = {}) {
   const safeDays = Number.isInteger(days) ? Math.max(1, Math.min(30, days)) : 3;
   const fallbackSince = Math.floor(Date.now() / 1000) - safeDays * 86400;
   const sinceTs = Number.isSafeInteger(since) && since > 0 ? Math.max(since, fallbackSince) : fallbackSince;
   const items = [];
   const counts = { mentions: 0, todos: 0, documents: 0, quotes: 0 };
+  let skippedBlacklist = 0;
 
   const collect = (provider, connection, chat, msgs, selfMeta = {}) => {
     for (const m of msgs || []) {
@@ -76,10 +77,17 @@ async function scanRadar({ getWechat, getWhatsapp, days = 3, since = 0, category
       const chatsRes = await wx.service.conversations('all', 0, { includeAvatars: false }).catch(() => null);
       const activeChats = (chatsRes?.chats || [])
         .filter((c) => !c.lastMessageTime || c.lastMessageTime >= sinceTs)
+        .filter((c) => {
+          if (isBlacklisted?.('wechat', c.id)) {
+            skippedBlacklist++;
+            return false;
+          }
+          return true;
+        })
         .slice(0, maxChats);
       for (const chat of activeChats) {
         const res = await wx.service.messages(chat.id, 35, 0, { includeAvatars: false }).catch(() => null);
-        if (res?.ok) collect('wechat', wx.readyAt, chat, res.messages, { selfName: profile?.name || '', selfId: wx.account || '' });
+        if (res?.ok) collect('wechat', wx.readyAt, chat, res.messages, { selfName: chat.selfName || profile?.name || '', selfId: wx.account || '' });
       }
     } catch { /* partial failure in one provider shouldn't block radar */ }
   }
@@ -90,6 +98,13 @@ async function scanRadar({ getWechat, getWhatsapp, days = 3, since = 0, category
       const chatsRes = await wa.service.readChats('all', undefined, { preferCache: true, recentOnly: true }).catch(() => null);
       const activeChats = (chatsRes?.chats || [])
         .filter((c) => !c.lastMessageTime || c.lastMessageTime >= sinceTs)
+        .filter((c) => {
+          if (isBlacklisted?.('whatsapp', c.id)) {
+            skippedBlacklist++;
+            return false;
+          }
+          return true;
+        })
         .slice(0, maxChats);
       for (const chat of activeChats) {
         const res = await wa.service.readMessages(chat.id, 35, { recentOnly: true }).catch(() => null);
@@ -105,6 +120,7 @@ async function scanRadar({ getWechat, getWhatsapp, days = 3, since = 0, category
     since: sinceTs,
     generatedAt: Date.now(),
     counts,
+    skippedBlacklist,
     items: items.slice(0, 150),
   };
 }

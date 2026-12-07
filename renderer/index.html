@@ -1232,7 +1232,7 @@
         <div class="assistant-title-block">
           <div class="assistant-title-row">
             <h2 id="assistantPageTitle">智能工作台</h2>
-            <span id="assistantLiveBadge" class="assistant-live-badge"><span class="live-pulse" aria-hidden="true"></span>后台实时分析中</span>
+            <button type="button" id="assistantLiveBadge" class="assistant-live-badge" aria-expanded="false" aria-controls="assistantShadowDrawer"><span class="live-pulse" aria-hidden="true"></span><span id="assistantLiveBadgeText">后台实时监控中 · 运行影子 ▾</span></button>
           </div>
           <p class="page-lede" id="assistantConnectorBar">自动从微信与 WhatsApp 过滤噪点、聚合跨数据源真实事件并持续追踪闭环状态。</p>
         </div>
@@ -1243,6 +1243,20 @@
       </header>
 
       <div class="workspace-body assistant-shell" data-workspace-scroll>
+        <section id="assistantShadowDrawer" class="shadow-drawer card" aria-label="运行影子诊断流水线" hidden>
+          <div class="shadow-drawer-head">
+            <div>
+              <strong>运行影子 · 监听与 AI 研判全链路追踪</strong>
+              <div id="shadowHeartbeatRow" class="shadow-heartbeats">正在读取后台监听心跳…</div>
+            </div>
+            <div class="shadow-drawer-actions">
+              <button type="button" id="btnShadowRunNow" class="primary">立即触发诊断扫描</button>
+              <button type="button" id="btnShadowClose" class="quiet">收起</button>
+            </div>
+          </div>
+          <div id="assistantTraceList" class="shadow-trace-list"></div>
+        </section>
+
         <div class="assistant-master-detail">
           <section class="card assistant-proposals-pane" aria-labelledby="proposalsTitle">
             <div class="assistant-pane-head">

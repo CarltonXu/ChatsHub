@@ -212,7 +212,7 @@ function isBanterNoise(body) {
   return false;
 }
 
-function normalizeTimeline(rows = []) {
+function normalizeTimeline(rows = [], maxItems = 24) {
   const byKey = new Map();
   for (const ev of rows) {
     if (!ev || !ev.id) continue;
@@ -231,9 +231,10 @@ function normalizeTimeline(rows = []) {
       });
     }
   }
+  const safeMax = Math.max(1, Math.min(200, Number(maxItems) || 24));
   return [...byKey.values()]
     .sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0))
-    .slice(-24)
+    .slice(-safeMax)
     .map((item, idx) => ({ ...item, ref: idx + 1 }));
 }
 
@@ -550,8 +551,8 @@ const GATEKEEPER_INSTRUCTION = [
   '   - `summary` 是结合下方时间线所有原始信息后形成的完整研判概述、当前卡点与可执行建议（下方时间线才是原始聊天，上方不要再重复粘贴碎片原话）。',
   '5. 只依据真实存在的 refs 编号提炼事实，绝不编造对话或时间。',
   '6. 支持 kind：calendar_event（日程）、reminder_todo（待办跟进）、open_loop（未闭环承诺）、conflict_alert（跨群/跨平台结论或排期冲突）、meeting_briefing（会前准备）、note_digest（重要文件发票或方案拍板归档）。',
-  '7. 只返回合法 JSON（无 markdown 代码块）：',
-  '{"ignoredNoiseCount":0,"digestTitle":"今日跨平台事件概览","digestMarkdown":"两三句精准客观的今日核心局势汇报","events":[{"mergeIntoId":null,"kind":"reminder_todo","topicKey":"project-v2-release","confidence":0.9,"status":"pending","title":"提炼后的明确事项标题","analysisReason":"完整研判依据与跨源证据说明","summary":"综合提炼后的完整事件描述、当前卡点与建议下一步动作","outcomeNote":"当前最新进展备注（如有）","refs":[1,2,3],"payload":{"title":"写入外部应用的精简标题","startIso":"","dueIso":"","conflictA":"","conflictB":"","targetConnector":"reminders"}}]}',
+  '7. 只返回合法 JSON（无 markdown 代码块）。若有明确被你判断为闲聊/噪点而丢弃的关键消息（尤其是群内 @我 但属于玩笑/无实质要求的消息），可简要列入 dropped 方便用户溯源：',
+  '{"ignoredNoiseCount":0,"dropped":[{"ref":4,"reason":"群内玩笑闲聊，非实际待办"}],"digestTitle":"今日跨平台事件概览","digestMarkdown":"两三句精准客观的今日核心局势汇报","events":[{"mergeIntoId":null,"kind":"reminder_todo","topicKey":"project-v2-release","confidence":0.9,"status":"pending","title":"提炼后的明确事项标题","analysisReason":"完整研判依据与跨源证据说明","summary":"综合提炼后的完整事件描述、当前卡点与建议下一步动作","outcomeNote":"当前最新进展备注（如有）","refs":[1,2,3],"payload":{"title":"写入外部应用的精简标题","startIso":"","dueIso":"","conflictA":"","conflictB":"","targetConnector":"reminders"}}]}',
 ].join('\n');
 
 const EVOLUTION_INSTRUCTION = [
@@ -601,9 +602,25 @@ function decodeGatekeeperResponse(raw, evidence, existingIds = new Set()) {
       evidence: timeline,
     });
   }
+  const dropped = [];
+  for (const drop of Array.isArray(parsed?.dropped) ? parsed.dropped.slice(0, 12) : []) {
+    const idx = Number(drop?.ref);
+    const ev = Number.isSafeInteger(idx) && idx >= 1 && idx <= evidence.length ? evidence[idx - 1] : null;
+    if (!ev) continue;
+    dropped.push({
+      ref: idx,
+      provider: ev.provider,
+      chatName: ev.chatName,
+      sender: ev.sender,
+      snippet: String(ev.text || '').slice(0, 80),
+      reason: String(drop.reason || 'AI 守门员判定为噪点/非待办').slice(0, 120),
+    });
+  }
   return {
     digestTitle: typeof parsed?.digestTitle === 'string' && parsed.digestTitle.trim() ? parsed.digestTitle.trim().slice(0, 120) : `${localDayKey()} 跨平台事件概览`,
     digestMarkdown: typeof parsed?.digestMarkdown === 'string' ? parsed.digestMarkdown.trim().slice(0, 6000) : '',
+    ignoredNoiseCount: Number(parsed?.ignoredNoiseCount || dropped.length || 0),
+    dropped,
     events,
   };
 }
@@ -612,6 +629,75 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
   let inflight = null;
   let timer = null;
   let liveDebounceTimer = null;
+  let runningTrace = null;
+  let pendingTrigger = null;
+  let traceBuffer = [];
+  let traceHydrated = false;
+  let lastWatermarkTs = 0;
+  let lastError = '';
+  let lastCycleAt = 0;
+  const sourceHeartbeats = {
+    wechat: { lastEventAt: 0, lastChatId: '', lastChatName: '', reason: '' },
+    whatsapp: { lastEventAt: 0, lastChatId: '', lastChatName: '', reason: '' },
+  };
+
+  function getTraceState() {
+    const wx = getWechat?.();
+    const wa = getWhatsapp?.();
+    const prefs = connectors?.status?.() || {};
+    return {
+      ok: true,
+      autopilot: !!prefs.autopilot,
+      intervalMinutes: Number(prefs.autoIntervalMinutes || 30),
+      watermarkTs: lastWatermarkTs,
+      lastCycleAt,
+      lastError,
+      pendingTrigger,
+      runningTrace,
+      traces: traceBuffer.slice(0, 35),
+      heartbeats: {
+        wechat: {
+          connected: !!wx?.service?.ready?.(),
+          ...sourceHeartbeats.wechat,
+        },
+        whatsapp: {
+          connected: !!wa?.service,
+          ...sourceHeartbeats.whatsapp,
+        },
+      },
+    };
+  }
+
+  function emitTraceUpdate() {
+    notify?.({ type: 'trace-updated', traceState: getTraceState() });
+  }
+
+  async function ensureTracesHydrated() {
+    if (traceHydrated) return;
+    traceHydrated = true;
+    try {
+      const [wm, saved] = await Promise.all([
+        assistantStore?.getWatermark?.('proactive_last_ts').catch(() => 0),
+        assistantStore?.listTraces?.(35).catch(() => []),
+      ]);
+      if (wm) lastWatermarkTs = Number(wm || 0);
+      if (Array.isArray(saved) && saved.length && !traceBuffer.length) {
+        traceBuffer = saved;
+      }
+    } catch { /* ignore store hydration issues */ }
+  }
+
+  function recordSourceSignal({ provider = '', reason = 'change', chatId = '', chatName = '' } = {}) {
+    if (provider === 'wechat' || provider === 'whatsapp') {
+      sourceHeartbeats[provider] = {
+        lastEventAt: Date.now(),
+        lastChatId: String(chatId || ''),
+        lastChatName: String(chatName || ''),
+        reason: String(reason || 'change'),
+      };
+      emitTraceUpdate();
+    }
+  }
 
   const isBlacklisted = (provider, chatId) => !!connectors?.isBlacklisted?.(provider, chatId);
 
@@ -685,6 +771,25 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
       }
     }
 
+    // Force-include high-priority radar signals (especially @我 mentions) so they are never pushed out by noisy chats
+    const priorityKeys = new Set();
+    const highSignals = (radarItems || []).filter((r) => !isBlacklisted(r.provider, r.chatId) && (r.category === 'mentions' || r.priority >= 3));
+    for (const r of highSignals.slice(0, 35)) {
+      const k = `${r.provider || 'wechat'}:${r.chatId || ''}:${r.id}`;
+      priorityKeys.add(k);
+      raw.push({
+        id: r.id,
+        provider: r.provider || 'wechat',
+        connection: r.connection || null,
+        chatId: r.chatId || '',
+        chatName: r.chatName || r.chatId || '会话',
+        sender: r.fromMe ? '我' : (r.senderName || '成员'),
+        fromMe: !!r.fromMe,
+        timestamp: r.timestamp || 0,
+        text: r.body || '',
+      });
+    }
+
     // Cross-source index linking: pull matching historical/sibling messages from the other platform
     if (searchIndex?.searchAcross) {
       const seedText = radarItems.slice(0, 10).map((r) => `${r.chatName} ${r.body}`).join(' ');
@@ -708,7 +813,18 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
       }
     }
 
-    return normalizeTimeline(raw).slice(-90);
+    const deduped = normalizeTimeline(raw, 200);
+    if (deduped.length <= 90) return deduped;
+    const pinned = [];
+    const rest = [];
+    for (const item of deduped) {
+      if (priorityKeys.has(`${item.provider}:${item.chatId}:${item.id}`)) pinned.push(item);
+      else rest.push(item);
+    }
+    const keepRest = Math.max(0, 90 - pinned.length);
+    return [...pinned, ...rest.slice(-keepRest)]
+      .sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0))
+      .map((item, idx) => ({ ...item, ref: idx + 1 }));
   }
 
   async function evolveActiveProposals(threads = [], chosenModel = null) {
@@ -836,163 +952,297 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
     return autoResults;
   }
 
-  async function runCycle({ days = 3, force = false } = {}) {
+  async function runCycle({ days = 3, force = false, trigger = 'manual' } = {}) {
     if (inflight) return inflight;
     inflight = (async () => {
-      const nowSec = Math.floor(Date.now() / 1000);
+      await ensureTracesHydrated();
+      const startedAt = Date.now();
+      const nowSec = Math.floor(startedAt / 1000);
       const dayKey = localDayKey();
-      const watermark = await assistantStore.getWatermark('proactive_last_ts');
+      pendingTrigger = null;
 
-      const [rawRadar, threads, upcomingEvents, ignoredPatterns] = await Promise.all([
-        scanRadar({ days, getWechat, getWhatsapp, maxChats: 18 }),
-        collectRecentThreads({ days, maxChats: 16 }),
-        connectors?.readUpcomingCalendarEvents?.({ hours: 24 }).catch(() => []) || [],
-        assistantStore.listIgnoredPatterns(10).catch(() => []),
-      ]);
+      const trace = {
+        id: `tr-${startedAt}-${Math.random().toString(36).slice(2, 7)}`,
+        trigger: String(trigger || 'manual'),
+        force: !!force,
+        startedAt,
+        finishedAt: null,
+        status: 'running',
+        summaryText: '正在扫描数据源并准备分析…',
+        stages: [
+          { key: 'S1', name: '监听捕获', state: 'ok', detail: `触发方式：${trigger}${force ? '（强制重扫）' : ''}` },
+          { key: 'S2', name: '范围与水位', state: 'running', detail: '正在读取微信与 WhatsApp 会话列表…' },
+          { key: 'S3', name: '初筛命中', state: 'pending', detail: '等待数据源采集完成' },
+          { key: 'S4', name: 'AI 研判与归属', state: 'pending', detail: '待进入研判' },
+          { key: 'S5', name: '入库分流', state: 'pending', detail: '待处理' },
+          { key: 'S6', name: '外部联动回写', state: 'pending', detail: '待检查' },
+        ],
+      };
+      const setStage = (idx, patch) => {
+        trace.stages[idx] = { ...trace.stages[idx], ...patch };
+      };
+      runningTrace = trace;
+      emitTraceUpdate();
 
-      // Enforce blacklist on radar items as well
-      const radarItems = (rawRadar.items || []).filter((i) => !isBlacklisted(i.provider, i.chatId));
-      const modelsInfo = modelStore?.list?.() || { models: [], defaultId: '' };
-      const chosen = modelStore?.get?.(modelsInfo.defaultId);
+      try {
+        const watermark = await assistantStore.getWatermark('proactive_last_ts');
+        lastWatermarkTs = Number(watermark || 0);
 
-      // Step 1: Incrementally evolve existing open events with new messages
-      const evolved = await evolveActiveProposals(threads, chosen?.tested ? chosen : null);
+        const wxConnected = !!getWechat?.()?.service?.ready?.();
+        const waConnected = !!getWhatsapp?.()?.service;
+        setStage(0, {
+          state: (wxConnected || waConnected) ? 'ok' : 'warn',
+          detail: `触发：${trigger}${force ? '（强制扫描）' : ''}｜微信：${wxConnected ? '在线' : '未连接'} · WhatsApp：${waConnected ? '在线' : '未连接'}`,
+        });
 
-      const openLoops = detectOpenLoopsFromThreads(threads, nowSec);
-      const latestItemTs = Math.max(0, ...radarItems.map((i) => i.timestamp || 0), ...threads.flatMap((t) => (t.messages || []).map((m) => m.timestamp || 0)));
-      const hasNewSignals = force || latestItemTs > watermark || !await assistantStore.getBriefing(dayKey);
+        const [rawRadar, threads, upcomingEvents, ignoredPatterns] = await Promise.all([
+          scanRadar({ days, getWechat, getWhatsapp, maxChats: 18, isBlacklisted }),
+          collectRecentThreads({ days, maxChats: 16 }),
+          connectors?.readUpcomingCalendarEvents?.({ hours: 24 }).catch(() => []) || [],
+          assistantStore.listIgnoredPatterns(10).catch(() => []),
+        ]);
 
-      const existingOpen = [
-        ...await assistantStore.listProposals({ status: 'pending', limit: 100 }),
-        ...await assistantStore.listProposals({ status: 'progressing', limit: 100 }),
-        ...await assistantStore.listProposals({ status: 'approved', limit: 60 }),
-        ...await assistantStore.listProposals({ status: 'auto_executed', limit: 60 }),
-      ];
-      const existingIdSet = new Set(existingOpen.map((p) => p.id));
+        const radarItems = (rawRadar.items || []).filter((i) => !isBlacklisted(i.provider, i.chatId));
+        const modelsInfo = modelStore?.list?.() || { models: [], defaultId: '' };
+        const chosen = modelStore?.get?.(modelsInfo.defaultId);
 
-      let proposalsToSave = [];
-      let digestTitle = `${dayKey} 跨平台事件概览`;
-      let digestMarkdown = '';
-      let usedModel = false;
-
-      if (chosen?.tested && hasNewSignals && (threads.length || radarItems.length || upcomingEvents.length)) {
-        try {
-          const pool = await buildCrossSourcePool(threads, radarItems);
-          if (pool.length) {
-            const existingCatalog = existingOpen.slice(0, 24).map((p) => ({
-              id: p.id,
-              kind: p.kind,
-              status: p.status,
-              title: p.title,
-              summary: String(p.summary || '').slice(0, 140),
-              chats: [...new Set((p.evidence || []).map((e) => `${e.provider === 'wechat' ? '微信' : 'WA'}:${e.chatName}`))],
-            }));
-            const raw = await askModel(chosen, modelStore.credentials(chosen), GATEKEEPER_INSTRUCTION, {
-              today: dayKey,
-              userDirectives: connectors?.status?.()?.customPrompt || '',
-              existingOpenEvents: existingCatalog,
-              recentlyIgnoredByUser: ignoredPatterns.map((x) => `${x.title}${x.reason ? ` (${x.reason})` : ''}`),
-              upcomingCalendarEvents: upcomingEvents.slice(0, 6),
-              openLoopHints: openLoops.slice(0, 6).map((l) => ({ owner: l.loopOwner, chat: l.chatName, reason: l.reason, body: l.message.body })),
-              crossSourceMessages: pool.map((e) => ({
-                ref: e.ref,
-                platform: e.provider === 'wechat' ? '微信' : 'WhatsApp',
-                chat: e.chatName,
-                sender: e.sender,
-                time: e.timestamp ? new Date(e.timestamp * 1000).toISOString().slice(0, 16) : '',
-                text: e.text,
-              })),
-            });
-            const aiOut = decodeGatekeeperResponse(raw, pool, existingIdSet);
-            if (aiOut) {
-              usedModel = true;
-              digestTitle = aiOut.digestTitle;
-              digestMarkdown = aiOut.digestMarkdown;
-              proposalsToSave = aiOut.events;
-            }
-          }
-        } catch {
-          // Graceful fallback if model call fails
-        }
-      }
-
-      if (!usedModel && hasNewSignals) {
-        proposalsToSave = buildRuleProposals({ radarItems, openLoops, upcomingEvents, threads });
-      }
-
-      if (!digestMarkdown) {
         const msgCount = threads.reduce((acc, t) => acc + (t.messages?.length || 0), 0);
-        digestMarkdown = chosen?.tested
-          ? `后台已实时检索微信与 WhatsApp 共 ${threads.length} 个活跃会话（${msgCount} 条近期消息），AI 守门员已过滤闲聊噪点。`
-          : `已扫描 ${threads.length} 个活跃会话，建议在「设置 → AI 能力」配置模型以开启语义噪点过滤与跨平台深度关联。`;
-      }
+        const latestItemTs = Math.max(0, ...radarItems.map((i) => i.timestamp || 0), ...threads.flatMap((t) => (t.messages || []).map((m) => m.timestamp || 0)));
+        const briefingExists = !!await assistantStore.getBriefing(dayKey);
+        const hasNewSignals = force || latestItemTs > watermark || !briefingExists;
 
-      // Only run heuristic text clustering on rule fallback; respect AI separation boundaries!
-      const dedupedCandidates = usedModel ? proposalsToSave : consolidateSimilarMatters(proposalsToSave);
+        setStage(1, {
+          state: hasNewSignals ? 'ok' : 'skip',
+          detail: `扫描活跃会话 ${threads.length} 个（${msgCount} 条近期消息），黑名单跳过 ${Number(rawRadar.skippedBlacklist || 0)} 个会话｜最新消息时间 ${latestItemTs ? new Date(latestItemTs * 1000).toLocaleTimeString('zh-CN', { hour12: false }) : '无'} vs 水位线 ${watermark ? new Date(watermark * 1000).toLocaleTimeString('zh-CN', { hour12: false }) : '无'}${hasNewSignals ? ' → 进入研判' : ' → 无新消息跳过模型调用'}`,
+        });
 
-      const trulyNew = [];
-      let mergedIntoExisting = 0;
-      for (const cand of dedupedCandidates) {
-        let match = null;
-        if (cand.mergeIntoId) {
-          match = existingOpen.find((ex) => ex.id === cand.mergeIntoId) || null;
-        } else if (usedModel) {
-          // Strict dedup only when AI explicitly decided this is a separate event
-          match = existingOpen.find((ex) => (cand.dedupKey && ex.dedupKey === cand.dedupKey) || shareExactEvidence(ex, cand)) || null;
-        } else {
-          match = existingOpen.find((ex) => areMattersSimilar(ex, cand)) || null;
-        }
-        if (match) {
-          const merged = mergeTwoMatters(match, cand);
-          const grewTimeline = (merged.evidence?.length || 0) > (match.evidence?.length || 0);
-          const nextStatus = cand.status === 'auto_resolved' && ['pending', 'progressing'].includes(match.status)
-            ? 'auto_resolved'
-            : (cand.status === 'progressing' && match.status === 'pending' ? 'progressing' : match.status);
-          if (grewTimeline || merged.summary !== match.summary || merged.title !== match.title || nextStatus !== match.status) {
-            const nextPayload = { ...(merged.payload || {}) };
-            if (grewTimeline && !nextPayload.resolutionNote) {
-              nextPayload.resolutionNote = `已关联补充 ${merged.evidence.length - (match.evidence?.length || 0)} 条新上下文对话`;
+        const mentionHits = radarItems.filter((r) => r.category === 'mentions');
+        const todoHits = radarItems.filter((r) => r.category === 'todos');
+        const docHits = radarItems.filter((r) => r.category === 'documents');
+        const openLoops = detectOpenLoopsFromThreads(threads, nowSec);
+
+        setStage(2, {
+          state: (radarItems.length || openLoops.length) ? 'ok' : 'skip',
+          detail: `规则初筛命中 ${radarItems.length} 条（@我 ${mentionHits.length} / 待办关键词 ${todoHits.length} / 附件 ${docHits.length}），未闭环承诺 ${openLoops.length} 条`,
+          hits: [...mentionHits, ...todoHits.filter((x) => x.priority >= 4), ...docHits].slice(0, 8).map((r) => ({
+            provider: r.provider,
+            chatName: r.chatName,
+            sender: r.senderName,
+            tag: r.tag,
+            time: r.timestamp ? new Date(r.timestamp * 1000).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false }) : '',
+            text: String(r.body || '').slice(0, 90),
+          })),
+        });
+        emitTraceUpdate();
+
+        // Step 1: Incrementally evolve existing open events with new messages
+        const evolved = await evolveActiveProposals(threads, chosen?.tested ? chosen : null);
+
+        const existingOpen = [
+          ...await assistantStore.listProposals({ status: 'pending', limit: 100 }),
+          ...await assistantStore.listProposals({ status: 'progressing', limit: 100 }),
+          ...await assistantStore.listProposals({ status: 'approved', limit: 60 }),
+          ...await assistantStore.listProposals({ status: 'auto_executed', limit: 60 }),
+        ];
+        const existingIdSet = new Set(existingOpen.map((p) => p.id));
+
+        let proposalsToSave = [];
+        let digestTitle = `${dayKey} 跨平台事件概览`;
+        let digestMarkdown = '';
+        let usedModel = false;
+        let modelError = '';
+        let droppedByAi = [];
+        let ignoredNoiseCount = 0;
+        let poolSize = 0;
+
+        if (!hasNewSignals) {
+          setStage(3, { state: 'skip', detail: '未检测到晚于水位线的新增消息，本次未调用大模型（0 Token 消耗）。' });
+        } else if (!chosen?.tested) {
+          setStage(3, { state: 'warn', detail: '未配置已测试通过的默认 AI 模型，仅使用本地收紧规则兜底筛选。' });
+        } else if (threads.length || radarItems.length || upcomingEvents.length) {
+          try {
+            const pool = await buildCrossSourcePool(threads, radarItems);
+            poolSize = pool.length;
+            if (pool.length) {
+              const existingCatalog = existingOpen.slice(0, 24).map((p) => ({
+                id: p.id,
+                kind: p.kind,
+                status: p.status,
+                title: p.title,
+                summary: String(p.summary || '').slice(0, 140),
+                chats: [...new Set((p.evidence || []).map((e) => `${e.provider === 'wechat' ? '微信' : 'WA'}:${e.chatName}`))],
+              }));
+              const raw = await askModel(chosen, modelStore.credentials(chosen), GATEKEEPER_INSTRUCTION, {
+                today: dayKey,
+                userDirectives: connectors?.status?.()?.customPrompt || '',
+                existingOpenEvents: existingCatalog,
+                recentlyIgnoredByUser: ignoredPatterns.map((x) => `${x.title}${x.reason ? ` (${x.reason})` : ''}`),
+                upcomingCalendarEvents: upcomingEvents.slice(0, 6),
+                openLoopHints: openLoops.slice(0, 6).map((l) => ({ owner: l.loopOwner, chat: l.chatName, reason: l.reason, body: l.message.body })),
+                crossSourceMessages: pool.map((e) => ({
+                  ref: e.ref,
+                  platform: e.provider === 'wechat' ? '微信' : 'WhatsApp',
+                  chat: e.chatName,
+                  sender: e.sender,
+                  time: e.timestamp ? new Date(e.timestamp * 1000).toISOString().slice(0, 16) : '',
+                  text: e.text,
+                })),
+              });
+              const aiOut = decodeGatekeeperResponse(raw, pool, existingIdSet);
+              if (aiOut) {
+                usedModel = true;
+                digestTitle = aiOut.digestTitle;
+                digestMarkdown = aiOut.digestMarkdown;
+                proposalsToSave = aiOut.events;
+                droppedByAi = aiOut.dropped || [];
+                ignoredNoiseCount = aiOut.ignoredNoiseCount || droppedByAi.length;
+              } else {
+                modelError = 'AI 返回结果不是合法 JSON，已降级为本地规则引擎。';
+              }
+            } else {
+              setStage(3, { state: 'skip', detail: '过滤后跨源消息池为空，未触发 AI 调用。' });
             }
-            const updated = await assistantStore.updateProposal(match.id, {
-              status: nextStatus,
-              title: merged.title,
-              summary: merged.summary,
-              payload: nextPayload,
-              evidence: merged.evidence,
-            });
-            if (updated) {
-              mergedIntoExisting++;
-              Object.assign(match, updated);
-              if (updated.externalRef && (grewTimeline || nextPayload.resolutionNote)) {
-                await connectors?.appendOutcomeNote?.(updated.externalRef, `[ChatsHub 更新] ${nextPayload.resolutionNote || updated.summary.slice(0, 120)}`).catch(() => {});
+          } catch (err) {
+            modelError = `AI 调用异常（${err?.message || '请求失败'}），已降级为本地规则。`;
+          }
+        }
+
+        if (!usedModel && hasNewSignals) {
+          proposalsToSave = buildRuleProposals({ radarItems, openLoops, upcomingEvents, threads });
+        }
+
+        if (hasNewSignals && chosen?.tested && (poolSize > 0 || modelError)) {
+          const createdTitles = proposalsToSave.filter((x) => !x.mergeIntoId).map((x) => x.title);
+          const mergedTitles = proposalsToSave.filter((x) => !!x.mergeIntoId).map((x) => x.title);
+          setStage(3, {
+            state: modelError ? 'error' : 'ok',
+            detail: modelError
+              ? modelError
+              : `模型「${chosen.label || chosen.model}」分析 ${poolSize} 条跨源消息：新识别 ${createdTitles.length} 项、合并进已有事件 ${mergedTitles.length} 项、守门员过滤闲聊噪音 ${ignoredNoiseCount} 条`,
+            created: createdTitles.slice(0, 8),
+            merged: mergedTitles.slice(0, 8),
+            dropped: droppedByAi.slice(0, 8),
+          });
+        }
+
+        if (!digestMarkdown) {
+          digestMarkdown = chosen?.tested
+            ? `后台已实时检索微信与 WhatsApp 共 ${threads.length} 个活跃会话（${msgCount} 条近期消息），AI 守门员已过滤闲聊噪点。`
+            : `已扫描 ${threads.length} 个活跃会话，建议在「设置 → AI 能力」配置模型以开启语义噪点过滤与跨平台深度关联。`;
+        }
+
+        // Only run heuristic text clustering on rule fallback; respect AI separation boundaries!
+        const dedupedCandidates = usedModel ? proposalsToSave : consolidateSimilarMatters(proposalsToSave);
+
+        const trulyNew = [];
+        let mergedIntoExisting = 0;
+        for (const cand of dedupedCandidates) {
+          let match = null;
+          if (cand.mergeIntoId) {
+            match = existingOpen.find((ex) => ex.id === cand.mergeIntoId) || null;
+          } else if (usedModel) {
+            // Strict dedup only when AI explicitly decided this is a separate event
+            match = existingOpen.find((ex) => (cand.dedupKey && ex.dedupKey === cand.dedupKey) || shareExactEvidence(ex, cand)) || null;
+          } else {
+            match = existingOpen.find((ex) => areMattersSimilar(ex, cand)) || null;
+          }
+          if (match) {
+            const merged = mergeTwoMatters(match, cand);
+            const grewTimeline = (merged.evidence?.length || 0) > (match.evidence?.length || 0);
+            const nextStatus = cand.status === 'auto_resolved' && ['pending', 'progressing'].includes(match.status)
+              ? 'auto_resolved'
+              : (cand.status === 'progressing' && match.status === 'pending' ? 'progressing' : match.status);
+            if (grewTimeline || merged.summary !== match.summary || merged.title !== match.title || nextStatus !== match.status) {
+              const nextPayload = { ...(merged.payload || {}) };
+              if (grewTimeline && !nextPayload.resolutionNote) {
+                nextPayload.resolutionNote = `已关联补充 ${merged.evidence.length - (match.evidence?.length || 0)} 条新上下文对话`;
+              }
+              const updated = await assistantStore.updateProposal(match.id, {
+                status: nextStatus,
+                title: merged.title,
+                summary: merged.summary,
+                payload: nextPayload,
+                evidence: merged.evidence,
+              });
+              if (updated) {
+                mergedIntoExisting++;
+                Object.assign(match, updated);
+                if (updated.externalRef && (grewTimeline || nextPayload.resolutionNote)) {
+                  await connectors?.appendOutcomeNote?.(updated.externalRef, `[ChatsHub 更新] ${nextPayload.resolutionNote || updated.summary.slice(0, 120)}`).catch(() => {});
+                }
               }
             }
+            continue;
           }
-          continue;
+          trulyNew.push(cand);
         }
-        trulyNew.push(cand);
+
+        const { inserted } = await assistantStore.upsertProposals(trulyNew);
+        const autoExecuted = await applyAutoPolicies(inserted);
+
+        setStage(4, {
+          state: (inserted.length || mergedIntoExisting || evolved.length) ? 'ok' : 'skip',
+          detail: `新增待确认 ${inserted.length} 条 · 关联合并进既有事件 ${mergedIntoExisting} 条 · 增量进展追踪更新 ${evolved.length} 条`,
+        });
+        setStage(5, {
+          state: autoExecuted.length ? 'ok' : 'skip',
+          detail: autoExecuted.length
+            ? `已自动直写外部应用 ${autoExecuted.length} 条：${autoExecuted.map((x) => x.title).join('、').slice(0, 100)}`
+            : (inserted.length ? '新条目保留在「待确认」，等待你审核后写入外部应用。' : '无需要外部同步的新增事项。'),
+        });
+
+        await assistantStore.saveBriefing({
+          dayKey,
+          title: digestTitle,
+          digestMarkdown,
+          highlights: inserted.slice(0, 5).map((p) => p.title),
+          stats: {
+            threadsScanned: threads.length,
+            evolvedCount: evolved.length + mergedIntoExisting,
+            newProposals: inserted.length,
+            autoExecuted: autoExecuted.length,
+            usedModel,
+          },
+        });
+        if (latestItemTs > watermark) {
+          await assistantStore.setWatermark('proactive_last_ts', latestItemTs);
+          lastWatermarkTs = latestItemTs;
+        }
+
+        lastCycleAt = Date.now();
+        lastError = modelError || '';
+        trace.finishedAt = lastCycleAt;
+        trace.status = modelError ? 'degraded' : (!hasNewSignals ? 'skipped' : 'ok');
+        trace.summaryText = modelError
+          ? `降级完成：${modelError}`
+          : (!hasNewSignals
+            ? `跳过重复扫描（无新消息）；追踪已有事件更新 ${evolved.length} 条`
+            : `扫描 ${threads.length} 会话｜命中 ${radarItems.length} 信号 → 新增 ${inserted.length} / 合并 ${mergedIntoExisting} / 过滤噪音 ${ignoredNoiseCount}`);
+
+        traceBuffer.unshift(trace);
+        if (traceBuffer.length > 40) traceBuffer = traceBuffer.slice(0, 40);
+        runningTrace = null;
+        await assistantStore?.saveTrace?.(trace).catch(() => {});
+
+        const snapshot = await getWorkspaceState();
+        notify?.({ type: 'updated', insertedCount: inserted.length, evolvedCount: evolved.length + mergedIntoExisting, autoExecutedCount: autoExecuted.length, snapshot, traceState: getTraceState() });
+        return { ok: true, usedModel, insertedCount: inserted.length, evolvedCount: evolved.length + mergedIntoExisting, autoExecutedCount: autoExecuted.length, snapshot, trace };
+      } catch (err) {
+        const msg = err?.message || '后台分析周期执行失败';
+        lastCycleAt = Date.now();
+        lastError = msg;
+        trace.finishedAt = lastCycleAt;
+        trace.status = 'error';
+        trace.summaryText = `执行失败：${msg}`;
+        const badIdx = trace.stages.findIndex((s) => s.state === 'running' || s.state === 'pending');
+        if (badIdx >= 0) setStage(badIdx, { state: 'error', detail: msg });
+        traceBuffer.unshift(trace);
+        if (traceBuffer.length > 40) traceBuffer = traceBuffer.slice(0, 40);
+        runningTrace = null;
+        await assistantStore?.saveTrace?.(trace).catch(() => {});
+        emitTraceUpdate();
+        throw err;
       }
-
-      const { inserted } = await assistantStore.upsertProposals(trulyNew);
-      const autoExecuted = await applyAutoPolicies(inserted);
-      await assistantStore.saveBriefing({
-        dayKey,
-        title: digestTitle,
-        digestMarkdown,
-        highlights: inserted.slice(0, 5).map((p) => p.title),
-        stats: {
-          threadsScanned: threads.length,
-          evolvedCount: evolved.length + mergedIntoExisting,
-          newProposals: inserted.length,
-          autoExecuted: autoExecuted.length,
-          usedModel,
-        },
-      });
-      if (latestItemTs > watermark) await assistantStore.setWatermark('proactive_last_ts', latestItemTs);
-
-      const snapshot = await getWorkspaceState();
-      notify?.({ type: 'updated', insertedCount: inserted.length, evolvedCount: evolved.length + mergedIntoExisting, autoExecutedCount: autoExecuted.length, snapshot });
-      return { ok: true, usedModel, insertedCount: inserted.length, evolvedCount: evolved.length + mergedIntoExisting, autoExecutedCount: autoExecuted.length, snapshot };
     })();
     try {
       return await inflight;
@@ -1199,6 +1449,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
   }
 
   async function getWorkspaceState() {
+    await ensureTracesHydrated();
     const [proposals, briefings] = await Promise.all([
       assistantStore.listProposals({ status: 'all', limit: 150 }),
       assistantStore.listBriefings(7),
@@ -1208,6 +1459,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
       connectors: connectors.status(),
       proposals,
       briefings,
+      traceState: getTraceState(),
       counts: {
         pending: proposals.filter((p) => p.status === 'pending').length,
         progressing: proposals.filter((p) => p.status === 'progressing').length,
@@ -1218,15 +1470,29 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
     };
   }
 
-  function scheduleLiveCheck(delayMs = 18_000) {
+  function scheduleLiveCheck(delayMs = 18_000, meta = {}) {
+    if (meta?.provider) recordSourceSignal(meta);
     if (!connectors?.status?.()?.autopilot) return;
     if (liveDebounceTimer) clearTimeout(liveDebounceTimer);
+    const now = Date.now();
+    const wait = Math.max(500, Number(delayMs) || 18_000);
+    const triggerTag = meta?.provider ? `live:${meta.provider}` : (meta?.trigger || 'live');
+    pendingTrigger = {
+      scheduledAt: now,
+      fireAt: now + wait,
+      trigger: triggerTag,
+      provider: meta?.provider || '',
+      chatName: meta?.chatName || '',
+      reason: meta?.reason || '消息变动防抖队列',
+    };
+    emitTraceUpdate();
     liveDebounceTimer = setTimeout(() => {
       liveDebounceTimer = null;
+      pendingTrigger = null;
       if (connectors?.status?.()?.autopilot) {
-        void runCycle({ days: 3, force: false }).catch(() => {});
+        void runCycle({ days: 3, force: false, trigger: triggerTag }).catch(() => {});
       }
-    }, delayMs);
+    }, wait);
     liveDebounceTimer.unref?.();
   }
 
@@ -1237,7 +1503,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
     const ms = Math.max(10, prefs.autoIntervalMinutes || 30) * 60_000;
     timer = setInterval(() => {
       if (connectors.status().autopilot) {
-        void runCycle({ days: 3, force: false }).catch(() => {});
+        void runCycle({ days: 3, force: false, trigger: 'interval' }).catch(() => {});
       }
     }, ms);
     timer.unref?.();
@@ -1246,6 +1512,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
   function stopAutopilot() {
     if (timer) { clearInterval(timer); timer = null; }
     if (liveDebounceTimer) { clearTimeout(liveDebounceTimer); liveDebounceTimer = null; }
+    pendingTrigger = null;
   }
 
   return {
@@ -1259,6 +1526,11 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
     detachEvidenceItem,
     deleteProposal,
     getWorkspaceState,
+    getTraceState: async () => {
+      await ensureTracesHydrated();
+      return getTraceState();
+    },
+    recordSourceSignal,
     scheduleLiveCheck,
     startAutopilot,
     stopAutopilot,
