@@ -226,6 +226,11 @@ function bindUnifiedSearch(){
           appendHighlighted(preview,hit.body||(hit.file?`文件：${hit.file}`:'非文本消息'),request.q);
         }
         content.append(header,preview);
+        if(hit.extra){
+          const extraLine=element('small',null,'unified-hit-origin');
+          appendHighlighted(extraLine,hit.extra,request.q);
+          content.append(extraLine);
+        }
         if(hit.kind==='attachment'&&hit.name&&hit.file&&hit.name!==hit.file){
           content.append(element('small',`所在会话：${hit.name}`,'unified-hit-origin'));
         }

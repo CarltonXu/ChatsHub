@@ -1083,6 +1083,67 @@ async function createWechatSource({ directory, resources, staging, key, reader, 
         if (missingQuotes.size > 1000) missingQuotes.delete(missingQuotes.values().next().value);
         return { ok: true, found: false };
       },
+      async dateWindow(chatId, startTs, endTs) {
+        if (!ids.has(chatId)) await readConversations('all', 0, { refresh: true }).catch(() => {});
+        if (!ids.has(chatId) || !Number.isSafeInteger(startTs) || !Number.isSafeInteger(endTs) || startTs < 1 || endTs <= startTs) {
+          return { ok: false, error: '请选择有效的日期。' };
+        }
+        if (direct) {
+          const day = await readMessages(chatId, 40, 0, { range: { from: startTs, until: endTs }, ascending: true, includeAvatars: true });
+          if (!day?.ok) return day || { ok: false, error: '未能按日期定位消息。' };
+          if (day.messages.length) {
+            const firstTarget = day.messages[0];
+            const prev = await readMessages(chatId, 20, 0, { range: { until: startTs }, includeAvatars: true }).catch(() => null);
+            const merged = [...new Map([...(prev?.ok ? prev.messages : []), ...day.messages].map((m) => [m.id, m])).values()]
+              .sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
+            return { ok: true, chat: day.chat, messages: merged, targetId: firstTarget.id, nextAnchor: prev?.nextAnchor || null, matchedExactDay: true };
+          }
+          const earlier = await readMessages(chatId, 40, 0, { range: { until: endTs }, includeAvatars: true });
+          if (!earlier?.ok) return earlier || { ok: false, error: '未能按日期定位消息。' };
+          if (earlier.messages.length) {
+            return { ok: true, chat: earlier.chat, messages: earlier.messages, targetId: earlier.messages.at(-1).id, nextAnchor: earlier.nextAnchor || null, matchedExactDay: false };
+          }
+          return { ok: false, error: '所选日期及之前暂无本机记录。' };
+        }
+        const recent = await readMessages(chatId, 200, 0, { includeAvatars: false });
+        if (!recent?.ok || !recent.messages.length) return { ok: false, error: '当前快照暂无该日期记录。' };
+        const hit = recent.messages.find((m) => m.timestamp >= startTs && m.timestamp < endTs)
+          || [...recent.messages].reverse().find((m) => m.timestamp && m.timestamp < endTs);
+        return hit
+          ? { ok: true, chat: recent.chat, messages: recent.messages, targetId: hit.id, matchedExactDay: hit.timestamp >= startTs && hit.timestamp < endTs }
+          : { ok: false, error: '当前快照暂无所选日期及之前的记录。' };
+      },
+      async chatMedia(chatId, { category = 'all', limit = 80, cursor = null } = {}) {
+        if (!ids.has(chatId)) await readConversations('all', 0, { refresh: true }).catch(() => {});
+        if (!ids.has(chatId)) return { ok: false, error: 'chat_not_found' };
+        const maxItems = Math.max(1, Math.min(200, Number(limit) || 80));
+        const accept = (m) => {
+          if (category === 'image') return m.type === 'image';
+          if (category === 'video') return m.type === 'video';
+          if (category === 'document') return m.type === 'document';
+          if (category === 'link') return m.rich?.kind === 'share' || m.rich?.kind === 'channel' || /https?:\/\/\S+/i.test(m.body || '');
+          return ['image', 'video', 'document'].includes(m.type) || m.rich?.kind === 'share' || /https?:\/\/\S+/i.test(m.body || '');
+        };
+        const items = [];
+        let offset = Number.isInteger(cursor?.offset) ? cursor.offset : 0;
+        let anchor = cursor?.anchor || null;
+        let hasMore = false;
+        const maxPages = direct ? 6 : 1;
+        for (let i = 0; i < maxPages && items.length < maxItems; i++) {
+          const page = await readMessages(chatId, 100, offset, { includeAvatars: false, ...(direct && anchor ? { anchor } : {}) });
+          if (!page?.ok) return page || { ok: false, error: 'db_read_failed' };
+          for (let j = page.messages.length - 1; j >= 0; j--) {
+            const m = page.messages[j];
+            if (accept(m)) items.push(m);
+            if (items.length >= maxItems) break;
+          }
+          if (page.nextOffset == null || (direct && !page.nextAnchor)) { hasMore = false; anchor = null; offset = 0; break; }
+          hasMore = true;
+          offset = page.nextOffset;
+          anchor = page.nextAnchor || null;
+        }
+        return { ok: true, items, hasMore, nextCursor: hasMore ? { offset, anchor } : null };
+      },
       readSummaryHistory: (id, range, cap, progress, signal) => readWechatSummaryHistory(readMessages, id, range, cap, progress, signal),
       stop,
     };

@@ -75,6 +75,24 @@ function mountQueryRoutes(app,{registry,publicMessage}) {
     return res.json(auditResult(res,data));
   };
   post('/query/messages',async(body,res)=>json(res,{ok:true,...await readPage(body,options(body,[]))}));
+  post('/query/search-all', async (body, res) => {
+    if (!body || typeof body !== 'object' || Array.isArray(body)) throw fail('invalid_query');
+    if (Object.keys(body).some((k) => !['q', 'provider', 'kind', 'timeRange', 'limit', 'offset'].includes(k))) throw fail('unknown_parameter');
+    const q = typeof body.q === 'string' ? body.q.trim() : '';
+    const provider = body.provider ?? 'all';
+    const kind = body.kind ?? 'messages';
+    const limit = body.limit ?? 20;
+    const offset = body.offset ?? 0;
+    if (!q || q.length > 200 || /[\x00-\x1f]/.test(q) || !['all', 'wechat', 'whatsapp', 'archive'].includes(provider)
+      || !['all', 'messages', 'conversation', 'attachment'].includes(kind) || !integer(limit, 1, 100) || !integer(offset, 0, 100000)) {
+      throw fail('invalid_query');
+    }
+    const tr = body.timeRange || {};
+    if (!tr || typeof tr !== 'object' || Array.isArray(tr) || Object.keys(tr).some((k) => !['from', 'until'].includes(k))) throw fail('invalid_time_range');
+    const range = { ...(tr.from ? { from: tr.from } : {}), ...(tr.until ? { until: tr.until } : {}) };
+    const result = await registry.crossSearch({ q, provider, kind, limit, offset, range });
+    return json(res, { ok: true, ...result });
+  });
   post('/query/message-context',async(body,res)=>{
     const opts = options(body,['messageId','before','after','timestamp']);
     const {messageId,before=3,after=3}=body;

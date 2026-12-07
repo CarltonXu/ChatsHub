@@ -102,6 +102,32 @@ async function openWebCache(root, account) {
     async thread(id) {
       return (await run(`SELECT data FROM messages WHERE chat=${literal(id)} ORDER BY ts DESC,id DESC LIMIT 200;`)).map((r) => JSON.parse(r.data)).reverse();
     },
+    async dateContext(chatId, startTs, endTs) {
+      const inDay = await run(`SELECT id FROM messages WHERE chat=${literal(chatId)} AND ts>=${stamp(startTs)} AND ts<${stamp(endTs)} ORDER BY ts ASC, id ASC LIMIT 1;`);
+      if (inDay.length) {
+        const targetId = inDay[0].id;
+        return { ok: true, targetId, matchedExactDay: true, messages: await this.messageContext(chatId, targetId, { before: 12, after: 24 }) };
+      }
+      const earlier = await run(`SELECT id FROM messages WHERE chat=${literal(chatId)} AND ts>0 AND ts<${stamp(endTs)} ORDER BY ts DESC, id DESC LIMIT 1;`);
+      if (earlier.length) {
+        const targetId = earlier[0].id;
+        return { ok: true, targetId, matchedExactDay: false, messages: await this.messageContext(chatId, targetId, { before: 20, after: 12 }) };
+      }
+      return null;
+    },
+    async chatMedia(chatId, { category = 'all', limit = 80, offset = 0 } = {}) {
+      const max = Math.max(1, Math.min(200, Number(limit) || 80));
+      const off = Math.max(0, Number.isInteger(offset) ? offset : 0);
+      const filter = category === 'image' ? `type='image'`
+        : category === 'video' ? `type='video'`
+        : category === 'document' ? `type='document'`
+        : category === 'link' ? `(instr(lower(body),'http://')>0 OR instr(lower(body),'https://')>0)`
+        : `(type IN ('image','video','document') OR instr(lower(body),'http://')>0 OR instr(lower(body),'https://')>0)`;
+      const rows = await run(`SELECT data FROM messages WHERE chat=${literal(chatId)} AND ${filter} ORDER BY ts DESC, id DESC LIMIT ${max + 1} OFFSET ${off};`);
+      const items = rows.slice(0, max).map((r) => JSON.parse(r.data));
+      const hasMore = rows.length > max;
+      return { ok: true, items, hasMore, nextOffset: hasMore ? off + max : null };
+    },
     async messageContext(chatId,id,{before=12,after=12}={}) {
       const older=Number.isInteger(before)&&before>=0&&before<=25?before+1:13, newer=Number.isInteger(after)&&after>=0&&after<=25?after:12;
       const stanza = typeof id === 'string' && id.startsWith('stanza:') ? id.slice(7) : '';

@@ -508,6 +508,45 @@ function createDesktopSource(filename = defaultDesktopPath()) {
       return null;
     },
     async exportImage(chatId,id){return this.readerMediaFile(chatId,id,'image');},
+    async dateWindow(chatId, startTs, endTs) {
+      if (!Number.isSafeInteger(startTs) || !Number.isSafeInteger(endTs) || startTs < 1 || endTs <= startTs) {
+        return { ok: false, error: '请选择有效的日期。' };
+      }
+      const startD = startTs - epoch, endD = endTs - epoch;
+      const inDay = await query(`SELECT m.Z_PK mid FROM ZWAMESSAGE m JOIN ZWACHATSESSION s ON s.Z_PK=m.ZCHATSESSION
+        WHERE ${visible} AND s.ZCONTACTJID=${quote(chatId)} AND m.ZMESSAGEDATE>=${startD} AND m.ZMESSAGEDATE<${endD}
+        ORDER BY m.ZMESSAGEDATE ASC, m.Z_PK ASC LIMIT 1;`);
+      if (inDay.length) {
+        const targetId = String(inDay[0].mid);
+        const messages = await this.messageContext(chatId, targetId, { before: 12, after: 24 });
+        return { ok: true, messages, targetId, matchedExactDay: true };
+      }
+      const earlier = await query(`SELECT m.Z_PK mid FROM ZWAMESSAGE m JOIN ZWACHATSESSION s ON s.Z_PK=m.ZCHATSESSION
+        WHERE ${visible} AND s.ZCONTACTJID=${quote(chatId)} AND m.ZMESSAGEDATE<${endD}
+        ORDER BY COALESCE(m.ZMESSAGEDATE,-100000000000) DESC, m.Z_PK DESC LIMIT 1;`);
+      if (earlier.length) {
+        const targetId = String(earlier[0].mid);
+        const messages = await this.messageContext(chatId, targetId, { before: 20, after: 12 });
+        return { ok: true, messages, targetId, matchedExactDay: false };
+      }
+      return { ok: false, error: '所选日期及之前暂无本机记录。' };
+    },
+    async chatMedia(chatId, { category = 'all', limit = 80, offset = 0 } = {}) {
+      const max = countLimit(limit, 200), off = Number.isInteger(offset) && offset >= 0 ? offset : 0;
+      const mediaType = ref('m', pick(columns, ['ZMESSAGETYPE']));
+      const filter = category === 'image' ? `${mediaType}=1`
+        : category === 'video' ? `${mediaType}=2`
+        : category === 'document' ? `${mediaType}=8`
+        : category === 'link' ? `(COALESCE(${mediaType},0)=7 OR instr(lower(COALESCE(m.ZTEXT,'')),'http://')>0 OR instr(lower(COALESCE(m.ZTEXT,'')),'https://')>0)`
+        : `(${mediaType} IN (1,2,7,8) OR instr(lower(COALESCE(m.ZTEXT,'')),'http://')>0 OR instr(lower(COALESCE(m.ZTEXT,'')),'https://')>0)`;
+      const rows = await query(`SELECT s.ZCONTACTJID id, s.ZPARTNERNAME name, ${messageFields()}
+        FROM ZWAMESSAGE m JOIN ZWACHATSESSION s ON s.Z_PK=m.ZCHATSESSION ${mediaJoin()} ${memberJoin()} ${parentJoin()}
+        WHERE ${visible} AND s.ZCONTACTJID=${quote(chatId)} AND ${filter}
+        GROUP BY m.Z_PK ORDER BY m.ZMESSAGEDATE DESC, m.Z_PK DESC LIMIT ${max + 1} OFFSET ${off};`);
+      const items = rows.slice(0, max).map((row) => message(row));
+      const hasMore = rows.length > max;
+      return { ok: true, items, hasMore, nextOffset: hasMore ? off + max : null };
+    },
     async messageContext(chatId,id,{before=12,after=12}={}) {
       if (!/^\d{1,16}$/.test(id) || !Number.isSafeInteger(Number(id))) return [];
       const older=Number.isInteger(before)&&before>=0&&before<=25?before+1:13, newer=Number.isInteger(after)&&after>=0&&after<=25?after:12;

@@ -177,6 +177,45 @@ function registerSearchIndex({ipcMain,window,home,discover,busy=()=>false,notify
     })();
   }
   return {wake:tick,readerSearch,
+    async enrichMessage({provider,chatId,id,prefix,text:rawText}){
+      await ready;
+      if(!enabled||closed||maintenance||!provider||!chatId||!id||typeof rawText!=='string'||!rawText.trim())return false;
+      const store=await db.catch(()=>null);
+      if(!store)return false;
+      const clean=rawText.replace(/\s+/g,' ').trim().slice(0,3800);
+      const formatted=prefix?`[${prefix}] ${clean}`:clean;
+      let updated=false;
+      for(const p of plans.values()){
+        if(p.source.provider!==provider||!p.source.current())continue;
+        await store.setExtra(p.source.scope,chatId,id,formatted).catch(()=>{});
+        updated=true;
+      }
+      if(updated)notify();
+      return updated;
+    },
+    async searchAcross({q,provider='all',kind='messages',chatId=null,range={},limit=40,offset=0}={}){
+      await ready;
+      if(!enabled)return {enabled:false,hits:[],total:0,pageSize:limit,nextOffset:null};
+      const query=typeof q==='string'?q.trim():'';
+      if(!query)return {enabled:true,hits:[],total:0,pageSize:limit,nextOffset:null};
+      const sources=(await candidates()).filter(s=>provider==='all'||(s.kind==='archive'?provider==='archive':s.provider===provider));
+      const scopes=sources.map(s=>s.scope), byScope=new Map(sources.map(s=>[s.scope,s]));
+      const store=await db;
+      const page=await store.search({q:query,scopes,kind,chatId,range,limit,offset,includeTotal:true});
+      const hits=page.hits.flatMap(r=>{const s=byScope.get(r.scope);return s?.current()?[{...r,provider:s.provider,sourceKind:s.kind,sourceLabel:s.label,connection:s.connection}]:[];});
+      return {enabled:true,...page,offset,hits};
+    },
+    async listCatalog(){
+      await ready;
+      const sources=(await candidates()).filter(s=>s.current());
+      const out=[];
+      for(const s of sources){
+        const p=plans.get(s.scope);
+        if(!p?.chats?.length)continue;
+        out.push({provider:s.provider,kind:s.kind,label:s.label,connection:s.connection,chats:p.chats});
+      }
+      return out;
+    },
     async clearWeb(){
       await ready;
       const store=await db.catch(()=>null);if(!store)return;

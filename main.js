@@ -34,6 +34,8 @@ const {registerSearchIndex}=require('./src/search/index-service');
 const { registerBackup } = require('./src/backup/service');
 const { openModelStore, connectionRoute } = require('./src/summary/summary-models');
 const { registerSummary } = require('./src/summary/summary-workflow');
+const { registerAiAssistant } = require('./src/summary/ai-assistant');
+const { scanRadar } = require('./src/summary/radar');
 const { createSummaryHistory } = require('./src/summary/summary-history');
 const { defaultDesktopPath } = require('./src/whatsapp/desktop-source');
 const { loadReaderSkill, renderReaderSkill, apiConnectionInfo, DEFAULT_API_PORT } = require('./src/api/reader-skill');
@@ -81,7 +83,7 @@ let chatsJob = null;
 let lifecycleBusy = false;
 let exportController;
 let backup, searchIndex;
-const sourceRegistry = createSourceRegistry({identityKey:()=>config.readerIdentityKey,indexedSearch:(scope,opts)=>searchIndex?.readerSearch(scope,opts)});
+const sourceRegistry = createSourceRegistry({identityKey:()=>config.readerIdentityKey,indexedSearch:(scope,opts)=>searchIndex?.readerSearch(scope,opts),crossSearch:(opts)=>searchIndex?.searchAcross(opts)});
 const videoTokens = createVideoTokens();
 protocol?.registerSchemesAsPrivileged([{ scheme: MEDIA_SCHEME, privileges: { standard: true, stream: true, secure: true, supportFetchAPI: true } }]);
 let wechat;
@@ -846,6 +848,7 @@ function registerIpc() {
     onSearchProgress: (event) => push('bridge:wx-search-progress', event),
     onStatus: (event) => { wechatStorage?.revoke(); push('bridge:wx-status-changed', event); backup?.wake(); },
     onChange:event=>{push('bridge:wx-data-changed',event);searchIndex?.invalidate('wechat',event.chatId);searchIndex?.wake();},
+    onVoiceTranscript: ({ chatId, id, text }) => void searchIndex?.enrichMessage({ provider: 'wechat', chatId, id, prefix: '语音转写', text }),
     credentials: openWechatCredentials(path.join(app.getPath('userData'), 'wechat-connection.json'), safeStorage),
     resources: app.isPackaged ? path.join(process.resourcesPath, 'wechat-runtime') : path.join(__dirname, 'build', process.platform === 'win32' ? 'wechat-runtime-win' : 'wechat-runtime') });
   const archiveSource = (provider) => {
@@ -931,7 +934,9 @@ function registerIpc() {
         return image&&!image.isEmpty()?image.toPNG():null;
       }finally{clearTimeout(timer);}
     },
-    validateImage:(url)=>!nativeImage.createFromDataURL(url).isEmpty(),notify:(event)=>{
+    validateImage:(url)=>!nativeImage.createFromDataURL(url).isEmpty(),
+    onImageOcr: ({ chatId, id, text }) => void searchIndex?.enrichMessage({ provider: 'wechat', chatId, id, prefix: '图片文字', text }),
+    notify:(event)=>{
       if(event.phase==='error')logLine(`[storage] 扫描失败 · ${event.step||'prepare'} · ${event.code} · 已盘点 ${event.count||0} 项 · 跳过 ${event.skipped||0} 项 · ${Math.round((event.endedAt-event.startedAt)/1000)} 秒`);
       if(event.phase==='done')logLine(`[storage] 扫描完成 · ${event.count||0} 项 · 核验 ${event.checked||0} 项 · 跳过 ${event.skipped||0} 项 · ${Math.round((event.endedAt-event.startedAt)/1000)} 秒`);
       if(event.phase==='trash-result'){
@@ -1066,8 +1071,9 @@ function registerIpc() {
     if (serviceState !== 'ready' || !service?.groupMembers) return { ok: false, error: '当前来源未就绪。' };
     try { return await service.groupMembers(chatId); } catch { return { ok: false, error: '暂时无法读取群成员列表。' }; }
   });
+  const getSummaryBound = (provider) => provider === 'wechat' ? wechat.current() : ({ service: serviceState === 'ready' ? service : null, readyAt: liveInfo?.readyAt, account: liveInfo?.me?.wid, mode: liveInfo?.source });
   summary = registerSummary({ ipcMain, window: () => mainWindow, store, history:createSummaryHistory(path.join(app.getPath('userData'),'summary-history.bin'),safeStorage),
-    currentSource: (provider) => provider === 'wechat' ? wechat.current() : ({ service: serviceState === 'ready' ? service : null, readyAt: liveInfo?.readyAt, account: liveInfo?.me?.wid, mode:liveInfo?.source }),
+    currentSource: getSummaryBound,
     notify: (event) => { push('bridge:summary-progress',event);publishTaskCount(); },
     confirm: async ({ model, scope }) => {
       if (!mainWindow || mainWindow.isDestroyed()) return false;
@@ -1081,6 +1087,20 @@ function registerIpc() {
         buttons: ['取消', remote ? '发送并生成' : '生成部分摘要'], defaultId: 0, cancelId: 0, noLink: true });
       return result.response === 1;
     },
+  });
+  registerAiAssistant({ ipcMain, window: () => mainWindow, dialog, store, searchIndex, getBound: getSummaryBound });
+  ipcMain.handle('bridge:radar-scan', async (event, input) => {
+    if (!isMainRendererFrame(event)) return { ok: false, error: '当前页面无权执行雷达扫描。' };
+    const days = Number.isInteger(input?.days) ? input.days : 3;
+    try {
+      return await scanRadar({
+        days,
+        getWechat: () => wechat.current(),
+        getWhatsapp: () => serviceState === 'ready' ? { service, readyAt: liveInfo?.readyAt, pushname: liveInfo?.me?.pushname, account: liveInfo?.me?.wid } : null,
+      });
+    } catch (e) {
+      return { ok: false, error: e?.message || '雷达简报扫描失败。' };
+    }
   });
   const scopedThreadRequest = (handler, error) => async (_event, input) => {
     const { chatId, id, readyAt } = input || {}, source = service;
@@ -1096,6 +1116,18 @@ function registerIpc() {
     if (!input?.connectionId || wechat.current().readyAt !== input.connectionId) return { ok: false };
     return summary.context(input.refId, input.chatId, input.id, 'wechat') || { ok: false };
   });
+  const scopedChatRequest = (handler, error) => async (_event, input) => {
+    const { chatId, readyAt } = input || {}, source = service;
+    const valid = (v) => typeof v === 'string' && v.length > 0 && v.length <= 512;
+    const sameSource = () => !!source && source === service && serviceState === 'ready' && readyAt === liveInfo?.readyAt;
+    if (!sameSource() || !valid(chatId)) return { ok: false, error: '会话来源已变更，请重新打开。' };
+    try {
+      const result = await handler(source, chatId, input);
+      return sameSource() ? result : { ok: false, error: '会话来源已变更，请重新打开。' };
+    } catch { return { ok: false, error }; }
+  };
+  ipcMain.handle('bridge:wa-date-window', scopedChatRequest((s, chat, input) => s.dateWindow(chat, input.startTs, input.endTs), '未能按日期定位消息，请稍后重试。'));
+  ipcMain.handle('bridge:wa-chat-media', scopedChatRequest((s, chat, input) => s.chatMedia(chat, { category: input.category, limit: input.limit, offset: input.offset }), '未能读取媒体与文件清单。'));
   ipcMain.handle('bridge:message-context', scopedThreadRequest((s, chat, id, input) => summary.context(input.refId, chat, id) || s.messageContext(chat, id), '无法读取原文，请稍后重试。'));
   ipcMain.handle('bridge:read-image', scopedThreadRequest(async (s, chat, id) => {
     const url = await s.readImage(chat, id);

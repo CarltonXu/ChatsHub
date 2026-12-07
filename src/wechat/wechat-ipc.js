@@ -29,7 +29,7 @@ function watchWechatChanges(directory, notify, watchDirectory = watch) {
   return () => { for (const watcher of watchers) watcher.close(); };
 }
 
-function registerWechat({ ipcMain, dialog, window, shell, registry, resources, credentials, mediaCredentials, videos, stickers, validateMediaSample, documentsDir, userDataDir, logDir, platform = process.platform, logLine = () => {}, autoKey = startWindowsAutoKey, macAutoKey = startMacAutoKey, onKeyStatus = () => {}, onSearchProgress = () => {}, onStatus = () => {}, onChange = () => {}, onShareChange = () => {}, openSource = createWechatSource }) {
+function registerWechat({ ipcMain, dialog, window, shell, registry, resources, credentials, mediaCredentials, videos, stickers, validateMediaSample, documentsDir, userDataDir, logDir, platform = process.platform, logLine = () => {}, autoKey = startWindowsAutoKey, macAutoKey = startMacAutoKey, onKeyStatus = () => {}, onSearchProgress = () => {}, onStatus = () => {}, onChange = () => {}, onShareChange = () => {}, onVoiceTranscript = () => {}, openSource = createWechatSource }) {
   let source, unregister, accounts = [], busy = false, closing = false, connectionId = null, unreadAccount = null;
   let restoreState='idle',restoreError=null,restoreStarted=false,permissionDenied=false;
   const denied=e=>['EACCES','EPERM','permission_denied'].includes(e?.code||e?.message);
@@ -71,12 +71,16 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
     }
     if(!live())throw new Error('source_changed');
     if(transcribe){
-      if(asset.transcript)return {ok:true,text:asset.transcript,durationMs:asset.durationMs};
+      if(asset.transcript){
+        try{onVoiceTranscript({chatId:input.chatId,id:input.id,text:asset.transcript});}catch{}
+        return {ok:true,text:asset.transcript,durationMs:asset.durationMs};
+      }
       if(speech.busy)throw new Error('source_busy');
       speech.busy=true;
       try{
         asset.transcript ||= await transcribeWechatVoice(resources,asset.wav);
         if(!live())throw new Error('source_changed');
+        if(asset.transcript){try{onVoiceTranscript({chatId:input.chatId,id:input.id,text:asset.transcript});}catch{}}
         return {ok:true,text:asset.transcript,durationMs:asset.durationMs};
       }finally{speech.busy=false;}
     }
@@ -520,6 +524,20 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
       || typeof input.serverId !== 'string' || !/^[1-9]\d{0,24}$/.test(input.serverId)) return { ok: false, error: '引用标识无效。' };
     const maxTimestamp = Number.isSafeInteger(input.maxTimestamp) && input.maxTimestamp > 0 && input.maxTimestamp < 2147483647 ? input.maxTimestamp : undefined;
     return read((s) => s.resolveQuote ? s.resolveQuote(input.chatId, input.serverId, maxTimestamp) : { ok: true, found: false });
+  });
+  handle('bridge:wx-date-window', (_event, input) => {
+    if (!input?.connectionId || input.connectionId !== connectionId) return stale();
+    if (typeof input.chatId !== 'string' || !input.chatId || input.chatId.length > 512
+      || !Number.isSafeInteger(input.startTs) || !Number.isSafeInteger(input.endTs)) return { ok: false, error: '日期范围无效。' };
+    return read((s) => s.dateWindow ? s.dateWindow(input.chatId, input.startTs, input.endTs) : { ok: false, error: '当前来源不支持按日期定位。' });
+  });
+  handle('bridge:wx-chat-media', (_event, input) => {
+    if (!input?.connectionId || input.connectionId !== connectionId) return stale();
+    if (typeof input.chatId !== 'string' || !input.chatId || input.chatId.length > 512) return { ok: false, error: '会话标识无效。' };
+    const category = ['all', 'image', 'video', 'document', 'link'].includes(input.category) ? input.category : 'all';
+    const limit = Number.isInteger(input.limit) ? Math.max(1, Math.min(200, input.limit)) : 80;
+    const cursor = input.cursor && typeof input.cursor === 'object' ? input.cursor : null;
+    return read((s) => s.chatMedia ? s.chatMedia(input.chatId, { category, limit, cursor }) : { ok: false, error: '当前来源不支持媒体清单。' });
   });
   const accountStatus = () => {
     const saved = credentials?.saved() || false;

@@ -67,7 +67,7 @@ async function hashPath(file){
   const fd=await fs.open(file,C.O_RDONLY|C.O_NOFOLLOW|C.O_NONBLOCK);
   try{if(!(await fd.stat()).isFile()) fail('path_changed');return await hashHandle(fd);}finally{await fd.close();}
 }
-function createStorageService({home,helper,connection,dialog,shell,window,videos,validateImage,thumbnailImage,nativeThumbnail,imageFingerprint,intelligence,notify=()=>{},native=nativeCall(helper)}){
+function createStorageService({home,helper,connection,dialog,shell,window,videos,validateImage,thumbnailImage,nativeThumbnail,imageFingerprint,intelligence,notify=()=>{},onImageOcr=()=>{},native=nativeCall(helper)}){
   let active,opening,job,operation,plan,analysis;
   const isLive=(s)=>connection().readyAt===s?.id && connection().service===s?.source;
   const check=(s)=>{if(!isLive(s)) fail('source_changed');};
@@ -607,12 +607,20 @@ function createStorageService({home,helper,connection,dialog,shell,window,videos
       check(s);return {name:ref.name,total:page.total,results,engine};
     }));
   }
+  async function publishImageOcr(s, id, recognized) {
+    if (!recognized) return;
+    try {
+      const refs = await query(s.db, `SELECT DISTINCT chat, message FROM storage_refs WHERE gen=(SELECT gen FROM storage_meta LIMIT 1) AND id=${text(id)} AND message IS NOT NULL AND message<>'' LIMIT 4;`);
+      for (const ref of refs) onImageOcr({ chatId: ref.chat, id: ref.message, text: recognized });
+    } catch { /* search index enrichment is best-effort */ }
+  }
   async function inspectImage(s,row,dir){
       if(row.kind!=='image')fail('invalid_file');
       const recognized=(await intelligence.invoke('ocr',[await imageFile(s,row,dir,`${row.id}.png`)])).replace(/\u0000/g,'').trim();
       const sensitiveResult=sensitiveFile(recognized);
       check(s);
       await query(s.db,`INSERT INTO inspections VALUES(${text(row.id)},${+sensitiveResult}) ON CONFLICT(id) DO UPDATE SET protected=excluded.protected;`);
+      void publishImageOcr(s, row.id, recognized);
       return {sensitive:sensitiveResult||sensitiveFile(row.name),text:recognized.slice(0,4000)};
   }
   async function inspect(s,id){
@@ -655,8 +663,8 @@ function createStorageService({home,helper,connection,dialog,shell,window,videos
               if(row.kind==='image'&&ocrs<3&&intelligence.config().ocr!=='off'){
                 ocrs++;
                 const file=await imageFile(s,row,dir,`advice-${idx}.png`);
-                const value=(await intelligence.invoke('ocr',[file],7000)).trim().slice(0,450);
-                if(value){meta.excerpt=value;meta.excerptKind='图片 OCR';}
+                const value=(await intelligence.invoke('ocr',[file],7000)).replace(/\u0000/g,'').trim();
+                if(value){meta.excerpt=value.slice(0,450);meta.excerptKind='图片 OCR';void publishImageOcr(s,row.id,value);}
               }else if(row.kind==='document'&&/\.(?:txt|md|csv|tsv)$/i.test(row.name)){
                 const fd=await openChecked(s.root,row);
                 try{

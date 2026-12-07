@@ -8,15 +8,15 @@ const schema=`
 CREATE TABLE IF NOT EXISTS prefs(key TEXT PRIMARY KEY,value TEXT);
 CREATE TABLE IF NOT EXISTS chats(scope TEXT NOT NULL,id TEXT NOT NULL,name TEXT NOT NULL,isGroup INTEGER NOT NULL,stamp INTEGER NOT NULL,PRIMARY KEY(scope,id));
 CREATE TABLE IF NOT EXISTS checkpoints(scope TEXT NOT NULL,chat TEXT NOT NULL,data TEXT NOT NULL,PRIMARY KEY(scope,chat));
-CREATE TABLE IF NOT EXISTS items(key INTEGER PRIMARY KEY,scope TEXT NOT NULL,chat TEXT NOT NULL,id TEXT NOT NULL,kind TEXT NOT NULL,ts INTEGER NOT NULL,body TEXT NOT NULL,sender TEXT NOT NULL,file TEXT NOT NULL,details TEXT,UNIQUE(scope,chat,id,kind));
+CREATE TABLE IF NOT EXISTS items(key INTEGER PRIMARY KEY,scope TEXT NOT NULL,chat TEXT NOT NULL,id TEXT NOT NULL,kind TEXT NOT NULL,ts INTEGER NOT NULL,body TEXT NOT NULL,sender TEXT NOT NULL,file TEXT NOT NULL,details TEXT,extra TEXT NOT NULL DEFAULT '',UNIQUE(scope,chat,id,kind));
 CREATE INDEX IF NOT EXISTS item_time ON items(scope,kind,ts DESC,key DESC);`;
 const ftsSchema=`
-CREATE VIRTUAL TABLE IF NOT EXISTS words USING fts5(body,sender,file,content='items',content_rowid='key',tokenize='trigram');
-CREATE TRIGGER IF NOT EXISTS ix_insert AFTER INSERT ON items BEGIN INSERT INTO words(rowid,body,sender,file) VALUES(new.key,new.body,new.sender,new.file); END;
-CREATE TRIGGER IF NOT EXISTS ix_delete AFTER DELETE ON items BEGIN INSERT INTO words(words,rowid,body,sender,file) VALUES('delete',old.key,old.body,old.sender,old.file); END;
-CREATE TRIGGER IF NOT EXISTS ix_update AFTER UPDATE OF body,sender,file ON items WHEN new.body<>old.body OR new.sender<>old.sender OR new.file<>old.file BEGIN
- INSERT INTO words(words,rowid,body,sender,file) VALUES('delete',old.key,old.body,old.sender,old.file);
- INSERT INTO words(rowid,body,sender,file) VALUES(new.key,new.body,new.sender,new.file); END;`;
+CREATE VIRTUAL TABLE IF NOT EXISTS words USING fts5(body,sender,file,extra,content='items',content_rowid='key',tokenize='trigram');
+CREATE TRIGGER IF NOT EXISTS ix_insert AFTER INSERT ON items BEGIN INSERT INTO words(rowid,body,sender,file,extra) VALUES(new.key,new.body,new.sender,new.file,new.extra); END;
+CREATE TRIGGER IF NOT EXISTS ix_delete AFTER DELETE ON items BEGIN INSERT INTO words(words,rowid,body,sender,file,extra) VALUES('delete',old.key,old.body,old.sender,old.file,old.extra); END;
+CREATE TRIGGER IF NOT EXISTS ix_update AFTER UPDATE OF body,sender,file,extra ON items WHEN new.body<>old.body OR new.sender<>old.sender OR new.file<>old.file OR new.extra<>old.extra BEGIN
+ INSERT INTO words(words,rowid,body,sender,file,extra) VALUES('delete',old.key,old.body,old.sender,old.file,old.extra);
+ INSERT INTO words(rowid,body,sender,file,extra) VALUES(new.key,new.body,new.sender,new.file,new.extra); END;`;
 function run(file,statement,read=false){
   return new Promise((resolve,reject)=>{
     const p=spawn(SQLITE_BIN,['-batch','-bail','-json',...sqliteInitArgs(),...(read?['-readonly']:[]),file],{stdio:['pipe','pipe','ignore']});
@@ -54,10 +54,15 @@ async function openSearchIndex(file,{execute:customExecute}={}){
     await execute(file,`BEGIN IMMEDIATE; ${removeFTSTriggers} DELETE FROM prefs WHERE key='fts-active'; COMMIT;`);
   }
   if(!(await execute(file,'PRAGMA table_info(items);',true)).some(col=>col.name==='details'))await execute(file,'ALTER TABLE items ADD COLUMN details TEXT;');
+  if(!(await execute(file,'PRAGMA table_info(items);',true)).some(col=>col.name==='extra'))await execute(file,"ALTER TABLE items ADD COLUMN extra TEXT NOT NULL DEFAULT '';");
   if(trigram){
     const [active]=await execute(file,"SELECT value FROM prefs WHERE key='fts-active';",true);
-    await execute(file,`BEGIN IMMEDIATE; ${ftsSchema}
-      ${active?.value==='1'?'':"INSERT INTO words(words) VALUES('rebuild'); INSERT OR REPLACE INTO prefs VALUES('fts-active','1');"}
+    const [version]=await execute(file,"SELECT value FROM prefs WHERE key='fts-version';",true);
+    const migrate = active?.value !== '1' || version?.value !== '2';
+    await execute(file,`BEGIN IMMEDIATE;
+      ${migrate ? `${removeFTSTriggers} DROP TABLE IF EXISTS words;` : ''}
+      ${ftsSchema}
+      ${migrate ? "INSERT INTO words(words) VALUES('rebuild'); INSERT OR REPLACE INTO prefs VALUES('fts-active','1'); INSERT OR REPLACE INTO prefs VALUES('fts-version','2');" : ''}
       COMMIT;`);
   }
   let tail=Promise.resolve(), compactBarrier=Promise.resolve();
@@ -101,6 +106,11 @@ async function openSearchIndex(file,{execute:customExecute}={}){
       }
       statements.push(checkpoint(scope,key,state));return write(statements.join('\n'));
     },
+    setExtra(scope, chat, id, extraText) {
+      const clean = text(extraText, 4096);
+      if (!cleanId(chat) || !cleanId(id) || !clean) return Promise.resolve();
+      return write(`UPDATE items SET extra=${sql(clean)} WHERE scope=${sql(scope)} AND chat=${sql(chat)} AND id=${sql(id)} AND extra<>${sql(clean)};`);
+    },
     checkpoint:(scope,chat,state)=>write(checkpoint(scope,chat,state)),
     reset:scope=>write(['items','chats','checkpoints'].map(table=>`DELETE FROM ${table}${scope?` WHERE scope=${sql(scope)}`:''};`).join('\n')+(!scope&&trigram?"\nINSERT INTO words(words) VALUES('rebuild');":'')),
     clearNamespace:namespace=>{
@@ -115,13 +125,13 @@ async function openSearchIndex(file,{execute:customExecute}={}){
       const phrase=`"${query.replaceAll('"','""')}"`;
       const kinds=kind==='all'?'':kind==='messages'?"AND i.kind IN ('message','attachment')":`AND i.kind=${sql(kind)}`;
       const queryBackend=fts?'fts5_trigram':'sqlite_scan';
-      const conditions=fts?`${reader?'{body sender} : ':''}${phrase}`:null;
-      const match=fts?`words MATCH ${sql(conditions)}`:(reader?['i.body','i.sender']:['i.body','i.sender','i.file']).map(field=>`instr(lower(${field}),lower(${sql(query)}))>0`).join(' OR ');
+      const conditions=fts?`${reader?'{body sender extra} : ':''}${phrase}`:null;
+      const match=fts?`words MATCH ${sql(conditions)}`:(reader?['i.body','i.sender','i.extra']:['i.body','i.sender','i.file','i.extra']).map(field=>`instr(lower(${field}),lower(${sql(query)}))>0`).join(' OR ');
       const filters=[chatId?`i.chat=${sql(chatId)}`:null,range.from?`i.ts>=${sql(range.from)}`:null,range.until?`i.ts>0 AND i.ts<${sql(range.until)}`:null,before?`(i.ts,i.key)<(${sql(before.ts)},${sql(before.key)})`:null].filter(Boolean);
       const pageSize=Math.max(1,Math.min(100,Number.isInteger(limit)?limit:40));
       const fromClause=`FROM ${fts?'words JOIN items i ON i.key=words.rowid':'items i'} JOIN chats c ON c.scope=i.scope AND c.id=i.chat
         WHERE i.scope IN (${scopes.map(sql).join(',')}) AND (${match}) ${kinds} ${filters.map(f=>`AND ${f}`).join(' ')}`;
-      const rows=await read(`SELECT i.key,i.scope,i.chat,i.id,i.kind,i.ts,${reader?'substr(i.body,1,4096)':'substr(i.body,1,440)'} body,i.sender,i.file,c.name,c.isGroup${reader?',i.details':''} ${fromClause} ORDER BY i.ts DESC,i.key DESC LIMIT ${pageSize+1} OFFSET ${sql(offset)};`,{signal});
+      const rows=await read(`SELECT i.key,i.scope,i.chat,i.id,i.kind,i.ts,${reader?'substr(i.body,1,4096)':'substr(i.body,1,440)'} body,substr(i.extra,1,320) extra,i.sender,i.file,c.name,c.isGroup${reader?',i.details':''} ${fromClause} ORDER BY i.ts DESC,i.key DESC LIMIT ${pageSize+1} OFFSET ${sql(offset)};`,{signal});
       const total=includeTotal?Number((await read(`SELECT count(*) AS total ${fromClause};`,{signal}))[0]?.total||0):null;
       const hits=rows.slice(0,pageSize),more=rows.length>pageSize,last=hits.at(-1);
       return {hits,queryBackend,...(includeTotal?{total,pageSize}:{}),nextOffset:more?offset+pageSize:null,...(reader?{nextKey:more?{ts:last.ts,key:last.key}:null}:{})};

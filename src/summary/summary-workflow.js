@@ -3,6 +3,7 @@
 const { decodeSummary } = require('./conversation-summary');
 const { askModel, modelList, testConnection, connectionRoute } = require('./summary-models');
 const { summaryScopeKey } = require('./summary-history');
+const { getSummaryPreset } = require('./summary-presets');
 const MAX_ROWS = 3000;
 const MAX_BYTES = 240_000;
 const CHUNK_BYTES = 12_000;
@@ -54,7 +55,8 @@ async function runBatches(job, ask, progress) {
   for (const [i, chunk] of job.chunks.entries()) {
     progress('summarize', i, job.chunks.length);
     try {
-      const raw = await ask('总结这一批真实聊天文本。', chunk);
+      const instruction = job.preset?.instruction || '总结这一批真实聊天文本。';
+      const raw = await ask(instruction, chunk);
       groups.push(verified(raw, new Set(chunk.map(({ ref }) => ids[ref - 1]))));
     } catch (e) {
       const first = chunk[0]?.time?.slice(0, 10) || '日期未知', last = chunk.at(-1)?.time?.slice(0, 10) || '日期未知';
@@ -192,7 +194,8 @@ function registerSummary({ ipcMain, window, store, history, currentSource, confi
     if(job&&!sourceMatches(job.bound))cancel('failed','数据来源已改变。');
     if(job)throw new Error('已有摘要任务，请在任务页继续或取消。');
     if(tasks.has(input.operationId))throw new Error('该任务已存在，请重新生成。');
-    const j = job = { id: input.operationId, model, bound, chatId: input.chatId, refId: input.operationId, controller: new AbortController(), phase: 'reading' };
+    const preset = getSummaryPreset(input?.presetId, input?.customFocus);
+    const j = job = { id: input.operationId, model, bound, chatId: input.chatId, refId: input.operationId, preset, controller: new AbortController(), phase: 'reading' };
     const now=Date.now();
     tasks.set(j.id,{id:j.id,provider,accountKey:summaryScopeKey(bound),readyAt:bound.readyAt,chat:{id:j.chatId,name:typeof input.chatName==='string'?input.chatName.slice(0,180):'会话',isGroup:input.isGroup===true},model:model.name,range,createdAt:now,updatedAt:now,status:'reading'});
     while(tasks.size>60) tasks.delete(tasks.keys().next().value);

@@ -73,7 +73,7 @@
       <div class="chat-workspace" id="waWorkspace">
         <section class="inbox-pane" aria-label="WhatsApp 会话">
           <header class="inbox-header" data-window-drag>
-            <div class="inbox-page-heading"><div class="inbox-heading-copy"><h2>会话</h2><p class="page-lede">浏览已连接平台的本机记录</p></div><button id="btnUnifiedSearch" class="unified-search-trigger" type="button" title="跨会话全局搜索 (⌘K)" aria-label="全局搜索"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.4"/><path d="m16 16 4 4"/></svg><span>搜索</span><kbd class="kbd-hint">⌘K</kbd></button></div>
+            <div class="inbox-page-heading"><div class="inbox-heading-copy"><h2>会话</h2><p class="page-lede">浏览已连接平台的本机记录</p></div><div class="inbox-heading-actions"><button id="btnAiAssistant" class="unified-search-trigger" type="button" title="跨会话 AI 助手 (⌘J)" aria-label="AI 助手"><span>AI 助手</span><kbd class="kbd-hint">⌘J</kbd></button><button id="btnUnifiedSearch" class="unified-search-trigger" type="button" title="跨会话全局搜索 (⌘K)" aria-label="全局搜索"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.4"/><path d="m16 16 4 4"/></svg><span>搜索</span><kbd class="kbd-hint">⌘K</kbd></button></div></div>
             <div class="inbox-source-row">
               <div class="conversation-sources" role="group" aria-label="会话来源">
                 <button type="button" id="chatWa" aria-pressed="true" aria-controls="waWorkspace"><span class="dot" id="chatWaDot" aria-hidden="true"></span>WhatsApp</button>
@@ -96,7 +96,7 @@
             <ol id="chatSyncSteps" class="chat-sync-steps"><li>从 Web 读取</li><li>排序与整理</li><li>返回列表</li></ol>
             <p class="hint" id="chatSyncDetail" role="status">连接成功后自动读取一次</p>
           </details>
-          <footer class="chat-foot inbox-foot"><div class="inbox-foot-meta"><strong id="chatsCount">最近会话</strong><span id="chatSourceLabel">WhatsApp Web</span></div><button id="btnWorkspaceSearch" class="quiet workspace-search-link">跨会话搜索</button></footer>
+          <footer class="chat-foot inbox-foot"><div class="inbox-foot-meta"><strong id="chatsCount">最近会话</strong><span id="chatSourceLabel">WhatsApp Web</span></div><div class="inbox-foot-actions"><button id="btnRadarBrief" type="button" class="quiet workspace-search-link">雷达简报</button><button id="btnWorkspaceSearch" class="quiet workspace-search-link">跨会话搜索</button></div></footer>
         </section>
         <section class="thread-pane" aria-labelledby="chatDetailTitle">
           <header class="thread-header" data-window-drag>
@@ -111,6 +111,9 @@
                 <button type="button" id="btnSummarizeThread" aria-pressed="false" aria-controls="summaryThreadPane" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14v16H5zM9 9h6M9 13h6M9 17h4"/></svg><span>摘要</span></button>
               </div>
               <div class="thread-actions">
+                <button type="button" id="btnWaDateJump" title="按日期定位消息" aria-label="按日期定位" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/></svg><span>日期</span></button>
+                <button type="button" id="btnWaMediaDrawer" title="查看会话媒体与文件" aria-label="媒体与文件" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m4 16 4-4 3 3 4-5 5 5"/></svg><span>媒体</span></button>
+                <button type="button" id="btnWaMultiSelect" title="多选消息操作" aria-label="多选消息" aria-pressed="false" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg><span>多选</span></button>
                 <button type="button" id="messageSearch" class="thread-search-btn" title="搜索本会话历史 (⌘F)" aria-label="搜索本会话历史" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.4"/><path d="m16 16 4 4"/></svg><span>搜索</span><kbd class="kbd-hint">⌘F</kbd></button>
                 <button type="button" id="btnExportThread" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-4-4 4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg><span>导出</span></button>
               </div>
@@ -129,6 +132,8 @@
           <h3>生成摘要</h3><p class="hint">先检查可读范围，再确认生成。离开页面不会取消正在处理的任务。</p>
           <div class="choice-row" aria-label="摘要时间范围"><button type="button" class="choice" data-summary-days="7">近 7 天</button><button type="button" class="choice" data-summary-days="30">近 30 天</button><button type="button" class="choice" data-summary-days="custom">自定义</button><button type="button" class="choice" data-summary-days="all">全部可读记录</button></div>
           <div class="date-range" id="summaryDates" hidden><label>开始日期<input id="summaryFrom" type="date"></label><label>结束日期<input id="summaryUntil" type="date"></label></div>
+          <label class="summary-model-field">分析模板<select id="summaryPreset"><option value="general">结论与待办（默认）</option><option value="meeting">会议纪要</option><option value="incident">问题排查复盘</option><option value="requirements">需求与决策追踪</option><option value="custom">自定义关注点</option></select></label>
+          <label id="summaryCustomWrap" class="summary-model-field" hidden>重点关注主题<input id="summaryCustomFocus" type="text" maxlength="200" placeholder="例如：仅整理报价变更、交付时间与未确认风险"></label>
           <label class="summary-model-field">摘要模型<select id="summaryModel"></select></label>
           <p id="summaryScope" class="summary-scope" aria-live="polite"></p><p class="hint" id="summaryModelHint"></p>
           <div class="guide-actions"><button type="submit" class="primary" id="btnGenerateSummary" disabled>检查可读范围</button><button type="button" id="btnCancelSummary" hidden>取消任务</button><button type="button" class="quiet" id="btnOpenSummaryModels">配置模型</button></div>
@@ -148,7 +153,7 @@
       <div class="chat-workspace" id="wxWorkspace" hidden>
         <section class="inbox-pane wx-inbox" aria-label="微信会话">
           <header class="inbox-header" data-window-drag>
-            <div class="inbox-page-heading"><div class="inbox-heading-copy"><h2>会话</h2><p class="page-lede">浏览已连接平台的本机记录</p></div><button id="btnUnifiedSearchWx" class="unified-search-trigger" type="button" title="跨会话全局搜索 (⌘K)" aria-label="全局搜索"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.4"/><path d="m16 16 4 4"/></svg><span>搜索</span><kbd class="kbd-hint">⌘K</kbd></button></div>
+            <div class="inbox-page-heading"><div class="inbox-heading-copy"><h2>会话</h2><p class="page-lede">浏览已连接平台的本机记录</p></div><div class="inbox-heading-actions"><button id="btnAiAssistantWx" class="unified-search-trigger" type="button" title="跨会话 AI 助手 (⌘J)" aria-label="AI 助手"><span>AI 助手</span><kbd class="kbd-hint">⌘J</kbd></button><button id="btnUnifiedSearchWx" class="unified-search-trigger" type="button" title="跨会话全局搜索 (⌘K)" aria-label="全局搜索"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.4"/><path d="m16 16 4 4"/></svg><span>搜索</span><kbd class="kbd-hint">⌘K</kbd></button></div></div>
             <div class="inbox-source-row">
               <div class="conversation-sources" role="group" aria-label="会话来源">
                 <button type="button" id="chatWaInWx" aria-pressed="false" aria-controls="waWorkspace"><span class="dot" id="chatWaDotInWx" aria-hidden="true"></span>WhatsApp</button>
@@ -159,7 +164,7 @@
             <div class="search-row"><input type="search" id="wxChatSearch" aria-label="搜索已加载的会话" placeholder="搜索已加载的会话"><button id="wxRefreshChats" aria-label="刷新会话" title="刷新会话" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M20 12a8 8 0 1 0-2 5"/></svg></button></div>
           </header>
           <div class="request-region request-region-fill"><div class="inbox-scroll" id="wxSessionScroll"><div class="conversation-list" id="wxChats"></div></div></div>
-          <footer class="chat-foot inbox-foot"><div class="inbox-foot-meta"><strong id="wxChatNote" role="status"></strong><span id="wxInboxStatus">未连接</span></div><button id="wxSearchAccount" class="quiet workspace-search-link" disabled>跨会话搜索</button></footer>
+          <footer class="chat-foot inbox-foot"><div class="inbox-foot-meta"><strong id="wxChatNote" role="status"></strong><span id="wxInboxStatus">未连接</span></div><div class="inbox-foot-actions"><button id="wxRadarBrief" type="button" class="quiet workspace-search-link">雷达简报</button><button id="wxSearchAccount" class="quiet workspace-search-link" disabled>跨会话搜索</button></div></footer>
         </section>
         <section class="thread-pane wx-thread" aria-labelledby="wxThreadTitle">
           <header class="thread-header" data-window-drag>
@@ -170,6 +175,9 @@
                 <button type="button" id="wxSummarize" aria-pressed="false" aria-controls="summaryThreadPane"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14v16H5zM9 9h6M9 13h6M9 17h4"/></svg><span>摘要</span></button>
               </div>
               <div class="thread-actions">
+                <button type="button" id="wxDateJump" title="按日期定位消息" aria-label="按日期定位"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/></svg><span>日期</span></button>
+                <button type="button" id="wxMediaDrawer" title="查看会话媒体与文件" aria-label="媒体与文件"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m4 16 4-4 3 3 4-5 5 5"/></svg><span>媒体</span></button>
+                <button type="button" id="wxMultiSelect" title="多选消息操作" aria-label="多选消息" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg><span>多选</span></button>
                 <button type="button" id="wxMessageSearch" class="thread-search-btn" title="搜索本会话历史 (⌘F)" aria-label="搜索本会话历史"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.4"/><path d="m16 16 4 4"/></svg><span>搜索</span><kbd class="kbd-hint">⌘F</kbd></button>
                 <button type="button" id="wxExport" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-4-4 4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg><span>导出</span></button>
                 <button type="button" id="wxRetryThread" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M20 12a8 8 0 1 0-2 5"/></svg><span>重试读取</span></button>
@@ -510,6 +518,14 @@
                       <summary><span>预览安装指令</span><small>发送给选中 Agent 的提示词</small></summary>
                       <div class="reader-preview-body">
                         <pre id="agentGuideText" class="guide-code" tabindex="0" aria-label="安装指令"></pre>
+                      </div>
+                    </details>
+                    <details class="reader-preview mcp-preview">
+                      <summary><span>预览 MCP Server 配置</span><small>支持 Cursor / Claude / Codex / Gemini 原生 MCP 接入</small></summary>
+                      <div class="reader-preview-body">
+                        <p class="hint">ChatsHub 已内置只读 MCP 服务端点（<code>/api/v2/mcp</code>）与 stdio 适配脚本，可直接跨微信和 WhatsApp 全文检索并读取上下文。</p>
+                        <pre id="mcpGuideText" class="guide-code" tabindex="0" aria-label="MCP 配置示例"></pre>
+                        <button id="btnCopyMcpConfig" type="button" class="quiet" disabled>复制 MCP 配置 JSON</button>
                       </div>
                     </details>
                     <details class="reader-preview skill-preview">
@@ -1640,8 +1656,91 @@
 <script src="message-edge.js"></script>
 <script src="source-startup.js"></script>
 <script src="source-wizard.js"></script>
+<div id="threadDatePopover" class="thread-date-popover" role="dialog" aria-label="按日期跳转" hidden>
+  <form id="threadDateForm">
+    <label>选择日期<input id="threadDateInput" type="date" required></label>
+    <div class="thread-date-quick">
+      <button type="button" class="quiet" data-date-offset="0">今天</button>
+      <button type="button" class="quiet" data-date-offset="1">昨天</button>
+      <button type="button" class="quiet" data-date-offset="7">7天前</button>
+      <button type="button" class="quiet" data-date-offset="30">30天前</button>
+    </div>
+    <button type="submit" class="primary">跳转到当天</button>
+  </form>
+</div>
+<div id="threadSelectBar" class="thread-select-bar" role="region" aria-label="已选消息操作" hidden>
+  <strong id="threadSelectCount">已选 0 条</strong>
+  <div class="thread-select-actions">
+    <button type="button" id="threadSelectAll" class="quiet">全选当前</button>
+    <button type="button" id="threadSelectCopy" class="quiet" disabled>复制对话</button>
+    <button type="button" id="threadSelectAsk" class="quiet" disabled>AI 总结/提问</button>
+    <button type="button" id="threadSelectExport" class="primary" disabled>导出精选</button>
+    <button type="button" id="threadSelectCancel" class="quiet">取消</button>
+  </div>
+</div>
+<dialog id="threadMediaDialog" class="workspace-dialog thread-media-dialog" aria-labelledby="threadMediaTitle">
+  <header class="dialog-header"><div><h2 id="threadMediaTitle">媒体与文件</h2><p id="threadMediaNote" class="hint" role="status"></p></div><button type="button" class="dialog-close" id="threadMediaClose" aria-label="关闭">×</button></header>
+  <div class="thread-media-tabs" role="group" aria-label="筛选媒体类型">
+    <button type="button" data-media-cat="all" aria-pressed="true">全部</button>
+    <button type="button" data-media-cat="image" aria-pressed="false">图片</button>
+    <button type="button" data-media-cat="video" aria-pressed="false">视频</button>
+    <button type="button" data-media-cat="document" aria-pressed="false">文件</button>
+    <button type="button" data-media-cat="link" aria-pressed="false">链接</button>
+  </div>
+  <div id="threadMediaGrid" class="thread-media-grid"></div>
+  <footer class="dialog-actions"><button type="button" id="threadMediaMore" class="quiet" hidden>加载更早记录</button></footer>
+</dialog>
 <script src="wechat-recall.js"></script>
+<dialog id="aiAssistantDialog" class="workspace-dialog ai-assistant-dialog" aria-labelledby="aiAssistantTitle">
+  <header class="dialog-header"><div><h2 id="aiAssistantTitle">ChatsHub AI 助手 <kbd class="kbd-hint">⌘J</kbd></h2><p id="aiAskScopeNote" class="hint"></p></div><button type="button" class="dialog-close" id="aiAskClose" aria-label="关闭">×</button></header>
+  <form id="aiAskForm" class="ai-assistant-body">
+    <div class="ai-ask-controls">
+      <div class="ai-ask-scopes" role="group" aria-label="回答检索范围">
+        <button type="button" data-ai-scope="selected" aria-pressed="false" hidden>已选消息</button>
+        <button type="button" data-ai-scope="chat" aria-pressed="false" hidden>当前会话</button>
+        <button type="button" data-ai-scope="global" aria-pressed="true">全部跨平台会话</button>
+      </div>
+      <div class="ai-ask-quick">
+        <button type="button" class="quiet" data-ai-preset-q="总结这段记录的核心结论和明确待办事项">重点与待办</button>
+        <button type="button" class="quiet" data-ai-preset-q="梳理涉及时间节点、价格报价或方案拍板的决定">决策与排期</button>
+        <button type="button" class="quiet" data-ai-preset-q="列出所有提到的文件、链接或需要确认的问题">文档与待确认</button>
+      </div>
+    </div>
+    <textarea id="aiAskQuestion" rows="3" maxlength="800" placeholder="直接用自然语言提问，例如：上周研发群关于版本发布最后拍板在哪天？谁负责跟进测试？"></textarea>
+    <div class="ai-ask-footer">
+      <label>分析模型 <select id="aiAskModel"></select></label>
+      <div class="ai-ask-buttons">
+        <button type="button" id="aiAskOpenModels" class="quiet">配置模型</button>
+        <button type="submit" id="aiAskSubmit" class="primary" disabled>检索并回答</button>
+      </div>
+    </div>
+    <p id="aiAskStatus" class="hint" role="status"></p>
+    <section id="aiAskResult" class="ai-ask-result" hidden></section>
+  </form>
+</dialog>
 <script src="quote-ui.js"></script>
+<script src="thread-tools-ui.js"></script>
+<dialog id="radarDialog" class="workspace-dialog radar-dialog" aria-labelledby="radarTitle">
+  <header class="dialog-header"><div><h2 id="radarTitle">跨平台信息雷达简报</h2><p id="radarSummary" class="hint" role="status"></p></div><button type="button" class="dialog-close" id="radarClose" aria-label="关闭">×</button></header>
+  <div class="radar-toolbar">
+    <div class="radar-pills" role="group" aria-label="时间范围">
+      <button type="button" data-radar-days="1" aria-pressed="false">近 24 小时</button>
+      <button type="button" data-radar-days="3" aria-pressed="true">近 3 天</button>
+      <button type="button" data-radar-days="7" aria-pressed="false">近 7 天</button>
+    </div>
+    <div class="radar-pills" role="group" aria-label="动态分类">
+      <button type="button" data-radar-cat="all" aria-pressed="true">全部</button>
+      <button type="button" data-radar-cat="mentions" aria-pressed="false">@我</button>
+      <button type="button" data-radar-cat="todos" aria-pressed="false">待办跟进</button>
+      <button type="button" data-radar-cat="documents" aria-pressed="false">文件附件</button>
+      <button type="button" data-radar-cat="quotes" aria-pressed="false">回复与撤回</button>
+    </div>
+  </div>
+  <div id="radarList" class="radar-list"></div>
+  <footer class="dialog-actions"><button type="button" id="radarRefresh" class="quiet">重新扫描</button><button type="button" id="radarAskAi" class="primary" disabled>AI 梳理行动清单</button></footer>
+</dialog>
+<script src="ai-assistant-ui.js"></script>
+<script src="radar-ui.js"></script>
 <script src="wechat-media-cache.js"></script>
 <script src="wechat-credentials-ui.js"></script>
 <script src="wechat-ui.js"></script>

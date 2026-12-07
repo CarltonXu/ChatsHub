@@ -4,6 +4,7 @@ const {createConversationDirectory}=require('./conversation-directory');
 const { catalog } = require('./api-catalog');
 const {createEvidenceRoutes, sendReaderError}=require('./reader-evidence');
 const { mountQueryRoutes } = require('./api-query');
+const { mountMcpRoutes } = require('./mcp-server');
 const { auditAuthorized, auditResult } = require('./api-audit');
 const { randomUUID, randomBytes, createHmac, createHash, timingSafeEqual } = require('node:crypto');
 const sha256 = (value) => createHash('sha256').update(String(value)).digest();
@@ -12,9 +13,22 @@ const tokenMatches = (presented, expected) => typeof presented === 'string' && t
 function sourceError(code, status) { return Object.assign(new Error(code), { status }); }
 const capability=(entry,method)=>typeof entry.adapter[method]==='function'&&entry.adapter.supports?.(method)!==false;
 
-function createSourceRegistry({identityKey=randomBytes(32),indexedSearch}={}) {
+function createSourceRegistry({identityKey=randomBytes(32),indexedSearch,crossSearch}={}) {
   const entries = new Map();
   return {
+    async crossSearch(opts){
+      if(typeof crossSearch!=='function')throw sourceError('search_index_unavailable',501);
+      const active=[...entries.values()].filter(e=>e.shared&&e.adapter.ready());
+      if(!active.length)return {enabled:true,hits:[],total:0,pageSize:opts?.limit||20,nextOffset:null};
+      const result=await crossSearch(opts);
+      const allowed=new Set(active.map(e=>`${e.provider}:${e.indexConnection||''}`));
+      const byKey=new Map(active.map(e=>[`${e.provider}:${e.indexConnection||''}`,e.id]));
+      const hits=(result?.hits||[]).filter(h=>h.sourceKind==='archive'||allowed.has(`${h.provider}:${h.connection||''}`)).map(h=>({
+        ...h,
+        ...(byKey.has(`${h.provider}:${h.connection||''}`)?{sourceId:byKey.get(`${h.provider}:${h.connection||''}`)}:{}),
+      }));
+      return {...result,hits};
+    },
     async indexedSearch(lease,opts){
       if(!lease?.current()||!lease.entry.indexConnection)return null;
       const {provider,mode,indexConnection}=lease.entry;
@@ -113,7 +127,10 @@ function mountSourceRoutes(app, { token, registry, reader, version, baseUrl = re
   });
   get('/sources', () => ({ sources: registry.list() }));
   get('/capabilities', () => ({ apiVersion:2, access, endpoints:catalog, features:{ binaryAttachments:registry.list().some(s=>s.capabilities.imageRead), voiceTranscription:registry.list().some(s=>s.capabilities.voiceTranscription), sending:false, automation:false } }));
-  if (typeof app.post === 'function') mountQueryRoutes(app,{registry,publicMessage:evidence.message});
+  if (typeof app.post === 'function') {
+    mountQueryRoutes(app,{registry,publicMessage:evidence.message});
+    mountMcpRoutes(app,{registry,publicMessage:evidence.message,version});
+  }
   const directory=createConversationDirectory(registry);
   get('/conversations/recent',directory('recent'));
   get('/contacts',directory('contacts'));

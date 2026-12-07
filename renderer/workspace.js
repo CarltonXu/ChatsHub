@@ -204,11 +204,13 @@ function refreshSummaryScope() {
   if (!summarySnapshot) return;
   const pending=summaryMatches(summaryOperation?.snapshot,summarySnapshot)?summaryOperation:null;
   const chosen=activeSummaryModels.find(m=>m.id===$('summaryModel').value);
+  const presetEl=$('summaryPreset');
+  if(presetEl)$('summaryCustomWrap').hidden=presetEl.value!=='custom';
   $('summaryDates').hidden=summaryMode!=='custom';
   $('btnCancelSummary').hidden=!pending;
   $('btnCancelSummary').disabled=!!pending?.canceling;
   $('btnOpenSummaryModels').disabled=!!pending;
-  for(const el of [$('summaryFrom'),$('summaryUntil'),$('summaryModel'),...document.querySelectorAll('[data-summary-days]')])el.disabled=!!pending;
+  for(const el of [$('summaryFrom'),$('summaryUntil'),$('summaryModel'),$('summaryPreset'),$('summaryCustomFocus'),...document.querySelectorAll('[data-summary-days]')].filter(Boolean))el.disabled=!!pending;
   const destination=chosen?.remote?new URL(chosen.base).host:null;
   $('summaryModelHint').textContent=destination?`外部处理：${destination}。确认后才发送文字，不发送附件原件。`:'仅使用会话文字，不发送附件原件。';
   const button=$('btnGenerateSummary');button.disabled=true;
@@ -361,7 +363,8 @@ function bindSummary() {
       event.preventDefault();returnToMessages();
     }
   });
-  $('btnOpenSummaryModels').onclick=()=>{$('btnReturnSummary').hidden=false;switchPage('settings');document.querySelector('[data-setting="models"]').click();};
+  window.openSummaryModelSettings=()=>{switchPage('settings');document.querySelector('[data-setting="models"]')?.click();};
+  $('btnOpenSummaryModels').onclick=()=>{$('btnReturnSummary').hidden=false;window.openSummaryModelSettings();};
   $('btnReturnSummary').onclick=()=>{$('btnReturnSummary').hidden=true;if(summarySnapshot?.valid()){openSummaryPage(summarySnapshot);void refreshSummaryModels($('summaryModel').value);}};
   $('summaryHistorySelect').onchange=()=>{const row=summaryHistoryRows.find(r=>r.id===$('summaryHistorySelect').value);if(row&&summarySnapshot?.valid())showSummaryResult(row.result,summarySnapshot);};
   $('btnCancelSummary').onclick=async()=>{
@@ -374,6 +377,8 @@ function bindSummary() {
     refreshSummaryScope();
   };
   $('summaryModel').onchange=refreshSummaryScope;
+  if ($('summaryPreset')) $('summaryPreset').onchange=refreshSummaryScope;
+  if ($('summaryCustomFocus')) $('summaryCustomFocus').oninput=refreshSummaryScope;
   for(const input of [$('summaryFrom'),$('summaryUntil')])input.oninput=()=>setSummaryMode('custom');
   for(const button of document.querySelectorAll('[data-summary-days]'))button.onclick=()=>setSummaryMode(button.dataset.summaryDays);
   window.bridge.onSummaryProgress(({id,stage,count,total,status})=>{
@@ -394,7 +399,7 @@ function bindSummary() {
     const setNote=(text)=>{pending.note=text;if(onView())note.textContent=text;};
     setNote(prepared?'等待生成确认…':'正在读取所选范围…');refreshSummaryScope();
     try {
-      const r=prepared?await window.bridge.runSummary(pending.id):await window.bridge.prepareSummary({ ...summarySelection(),provider:snapshot.provider,readyAt:snapshot.readyAt,chatId:snapshot.chat.id,chatName:snapshot.chat.name,isGroup:snapshot.chat.isGroup===true,modelId:pending.inputs.modelId,operationId:pending.id });
+      const r=prepared?await window.bridge.runSummary(pending.id):await window.bridge.prepareSummary({ ...summarySelection(),provider:snapshot.provider,readyAt:snapshot.readyAt,chatId:snapshot.chat.id,chatName:snapshot.chat.name,isGroup:snapshot.chat.isGroup===true,modelId:pending.inputs.modelId,presetId:$('summaryPreset')?.value||'general',customFocus:$('summaryCustomFocus')?.value||'',operationId:pending.id });
       if(summaryOperation!==pending)return;
       if(!r.ok){summaryOperation=null;setNote(r.error||'摘要任务失败。');}
       else if(r.canceled)setNote('未发送，可再次确认或取消任务。');

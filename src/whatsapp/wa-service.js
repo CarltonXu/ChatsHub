@@ -1244,6 +1244,45 @@ async function startService(opts) {
       }
       return result;
     },
+    async dateWindow(chatId, startTs, endTs) {
+      if (stopping || clientState !== 'ready') return { ok: false, error: '数据来源还未就绪。' };
+      if (!Number.isSafeInteger(startTs) || !Number.isSafeInteger(endTs) || startTs < 1 || endTs <= startTs) {
+        return { ok: false, error: '请选择有效的日期。' };
+      }
+      const local = desktop, store = cache;
+      if (local) {
+        const res = await local.dateWindow(chatId, startTs, endTs);
+        return stopping ? { ok: false, error: '数据来源已切换。' } : { ...res, cached: false };
+      }
+      if (store) {
+        const cached = await store.dateContext(chatId, startTs, endTs).catch(() => null);
+        if (cached?.ok && cached.messages?.length) return { ...cached, cached: true };
+      }
+      if (!client) return { ok: false, error: '当前缓存暂无该日期记录。' };
+      const page = await readMessages(chatId, 400);
+      if (!page?.ok || !page.messages?.length) return { ok: false, error: '当前暂未读到历史消息。' };
+      const inDayIdx = page.messages.findIndex((m) => m.timestamp >= startTs && m.timestamp < endTs);
+      const idx = inDayIdx >= 0 ? inDayIdx : page.messages.map((m) => m.timestamp).reduce((best, ts, i) => (ts && ts < endTs ? i : best), -1);
+      if (idx < 0) return { ok: false, error: '当前可读取范围内暂无所选日期及之前的记录。' };
+      const slice = page.messages.slice(Math.max(0, idx - 12), idx + 25);
+      return { ok: true, messages: slice, targetId: page.messages[idx].id, matchedExactDay: inDayIdx >= 0, cached: false };
+    },
+    async chatMedia(chatId, { category = 'all', limit = 80, offset = 0 } = {}) {
+      if (stopping || clientState !== 'ready') return { ok: false, error: '数据来源还未就绪。' };
+      if (desktop) return desktop.chatMedia(chatId, { category, limit, offset });
+      if (cache) return cache.chatMedia(chatId, { category, limit, offset });
+      const page = await readMessages(chatId, 200);
+      if (!page?.ok) return page;
+      const accept = (m) => {
+        if (category === 'image') return m.type === 'image';
+        if (category === 'video') return m.type === 'video';
+        if (category === 'document') return m.type === 'document';
+        if (category === 'link') return /https?:\/\/\S+/i.test(m.body || '');
+        return ['image', 'video', 'document'].includes(m.type) || /https?:\/\/\S+/i.test(m.body || '');
+      };
+      const items = page.messages.filter(accept).reverse().slice(0, limit);
+      return { ok: true, items, hasMore: false, nextOffset: null };
+    },
     async messageContext(chatId, id) {
       if (stopping || clientState !== 'ready') return { ok: false, error: '数据来源还未就绪。' };
       const store = cache, local = desktop;
