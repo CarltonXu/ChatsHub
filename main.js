@@ -520,6 +520,7 @@ async function startBridgeService({ strictHost = false } = {}) {
       if (serviceState === 'ready') push('bridge:chats-invalidated', event);
       for(const id of event.chatIds||[])searchIndex?.invalidate('whatsapp',id);
       searchIndex?.wake();
+      proactiveEngine?.scheduleLiveCheck();
     },
   });
   starting = false;
@@ -868,7 +869,7 @@ function registerIpc() {
     onKeyStatus: (event) => push('bridge:wx-key-status', event),
     onSearchProgress: (event) => push('bridge:wx-search-progress', event),
     onStatus: (event) => { wechatStorage?.revoke(); push('bridge:wx-status-changed', event); backup?.wake(); },
-    onChange:event=>{push('bridge:wx-data-changed',event);searchIndex?.invalidate('wechat',event.chatId);searchIndex?.wake();},
+    onChange:event=>{push('bridge:wx-data-changed',event);searchIndex?.invalidate('wechat',event.chatId);searchIndex?.wake();proactiveEngine?.scheduleLiveCheck();},
     onVoiceTranscript: ({ chatId, id, text }) => void searchIndex?.enrichMessage({ provider: 'wechat', chatId, id, prefix: '语音转写', text }),
     credentials: openWechatCredentials(path.join(app.getPath('userData'), 'wechat-connection.json'), safeStorage),
     resources: app.isPackaged ? path.join(process.resourcesPath, 'wechat-runtime') : path.join(__dirname, 'build', process.platform === 'win32' ? 'wechat-runtime-win' : 'wechat-runtime') });
@@ -1134,9 +1135,27 @@ function registerIpc() {
   const ensureAssistant = async () => { await assistantReady; return { assistantStore, proactiveEngine }; };
 
   handleMain('bridge:connectors-status', () => connectors.status(), { ok: false });
+  handleMain('bridge:connectors-blacklist-candidates', async () => {
+    const chats = [];
+    const wx = wechat.current();
+    if (wx?.service?.ready?.()) {
+      const r = await wx.service.conversations('all', 0, { includeAvatars: false }).catch(() => null);
+      for (const c of (r?.chats || []).slice(0, 80)) {
+        chats.push({ provider: 'wechat', chatId: c.id, chatName: c.name || c.id, isGroup: !!c.isGroup });
+      }
+    }
+    if (serviceState === 'ready' && service) {
+      const r = await service.readChats('all', undefined, { preferCache: true, recentOnly: true }).catch(() => null);
+      for (const c of (r?.chats || []).slice(0, 80)) {
+        chats.push({ provider: 'whatsapp', chatId: c.id, chatName: c.name || c.id, isGroup: !!c.isGroup });
+      }
+    }
+    return { ok: true, chats };
+  }, { ok: false, chats: [] });
   handleMain('bridge:connectors-update', (_event, patch) => {
     const res = connectors.updatePreferences(patch);
     proactiveEngine?.startAutopilot();
+    if (typeof patch?.customPrompt === 'string') proactiveEngine?.scheduleLiveCheck(4000);
     return res;
   }, { ok: false });
   handleMain('bridge:connectors-authorize', async (_event, id, opts) => {
@@ -1197,24 +1216,24 @@ function registerIpc() {
       return { ok: false, error: e?.message || '撤回操作失败。' };
     }
   }, { ok: false });
-  handleMain('bridge:assistant-dismiss', async (_event, id) => {
+  handleMain('bridge:assistant-dismiss', async (_event, id, opts) => {
     const { proactiveEngine: eng } = await ensureAssistant();
-    return eng.dismissProposal(id);
+    return eng.dismissProposal(id, opts || {});
   }, { ok: false });
-  handleMain('bridge:assistant-update-proposal', async (_event, id, patch) => {
+  handleMain('bridge:assistant-resolve', async (_event, id, note) => {
+    const { proactiveEngine: eng } = await ensureAssistant();
+    return eng.resolveProposal(id, note || '');
+  }, { ok: false });
+  handleMain('bridge:assistant-delete', async (_event, id) => {
+    const { proactiveEngine: eng } = await ensureAssistant();
+    return eng.deleteProposal(id);
+  }, { ok: false });
+  handleMain('bridge:assistant-reanalyze', async (_event, id, opts) => {
     const { proactiveEngine: eng } = await ensureAssistant();
     try {
-      return await eng.updateProposalDetails(id, patch || {});
+      return await eng.reanalyzeProposal(id, opts || {});
     } catch (e) {
-      return { ok: false, error: e?.message || '更新提案内容失败。' };
-    }
-  }, { ok: false });
-  handleMain('bridge:assistant-refine-proposal', async (_event, id, opts) => {
-    const { proactiveEngine: eng } = await ensureAssistant();
-    try {
-      return await eng.refineProposalDraft(id, opts || {});
-    } catch (e) {
-      return { ok: false, error: e?.message || 'AI 改写失败。' };
+      return { ok: false, error: e?.message || '更新分析失败。' };
     }
   }, { ok: false });
   handleMain('bridge:assistant-save-briefing', async (_event, dayKey, targetConnector = 'notes') => {

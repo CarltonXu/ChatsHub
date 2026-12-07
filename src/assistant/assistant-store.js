@@ -40,6 +40,13 @@ CREATE TABLE IF NOT EXISTS watermarks (
   last_ts INTEGER NOT NULL DEFAULT 0,
   updated_at INTEGER NOT NULL DEFAULT 0
 );
+
+CREATE TABLE IF NOT EXISTS ignored_patterns (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  reason TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL
+);
 `;
 
 function safeJsonParse(raw, fallback) {
@@ -176,15 +183,33 @@ async function openAssistantStore(file, { execute: customExecute } = {}) {
       title: patch.title !== undefined ? String(patch.title).slice(0, 220) : current.title,
       summary: patch.summary !== undefined ? String(patch.summary).slice(0, 1000) : current.summary,
       payload: patch.payload !== undefined ? patch.payload : current.payload,
+      evidence: patch.evidence !== undefined ? (Array.isArray(patch.evidence) ? patch.evidence.slice(0, 24) : current.evidence) : current.evidence,
       externalRef: patch.externalRef !== undefined ? patch.externalRef : current.externalRef,
       updatedAt: Date.now(),
     };
     await write(
       `UPDATE proposals SET status=${sql(next.status)}, title=${sql(next.title)}, summary=${sql(next.summary)}, `
-      + `payload_json=${sql(JSON.stringify(next.payload))}, external_ref_json=${sql(JSON.stringify(next.externalRef))}, `
+      + `payload_json=${sql(JSON.stringify(next.payload))}, evidence_json=${sql(JSON.stringify(next.evidence))}, external_ref_json=${sql(JSON.stringify(next.externalRef))}, `
       + `updated_at=${next.updatedAt} WHERE id=${sql(current.id)};`,
     );
     return { ...current, ...next };
+  }
+
+  async function deleteProposal(id) {
+    if (!id) return false;
+    await write(`DELETE FROM proposals WHERE id=${sql(String(id))};`);
+    return true;
+  }
+
+  async function recordIgnoredPattern({ title, reason = '' }) {
+    if (!title) return;
+    const id = randomUUID();
+    await write(`INSERT INTO ignored_patterns(id,title,reason,created_at) VALUES(${sql(id)},${sql(String(title).slice(0, 160))},${sql(String(reason).slice(0, 240))},${Date.now()});`);
+  }
+
+  async function listIgnoredPatterns(limit = 12) {
+    const safeLimit = Math.max(1, Math.min(30, Number(limit) || 12));
+    return read(`SELECT title, reason, created_at FROM ignored_patterns ORDER BY created_at DESC LIMIT ${safeLimit};`);
   }
 
   async function saveBriefing({ dayKey, title, digestMarkdown, highlights = [], stats = {} }) {
@@ -259,6 +284,9 @@ async function openAssistantStore(file, { execute: customExecute } = {}) {
     listProposals,
     getProposal,
     updateProposal,
+    deleteProposal,
+    recordIgnoredPattern,
+    listIgnoredPatterns,
     saveBriefing,
     appendQaRecord,
     getBriefing,

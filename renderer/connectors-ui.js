@@ -4,6 +4,7 @@
   const byId = (id) => typeof document !== 'undefined' ? document.getElementById(id) : null;
   let initialized = false;
   let latestState = null;
+  let candidateChats = [];
 
   const CONNECTOR_LABELS = {
     calendar: 'Apple 日历',
@@ -12,18 +13,91 @@
     markdown: 'Markdown / Obsidian 目录',
   };
 
+  function renderBlacklist() {
+    const chipsEl = byId('blacklistChips');
+    const candEl = byId('blacklistCandidates');
+    const searchVal = (byId('blacklistSearchInput')?.value || '').trim().toLowerCase();
+    const list = latestState?.blacklist || [];
+    const blockedKeys = new Set(list.map((b) => b.key));
+
+    if (chipsEl) {
+      if (!list.length) {
+        const empty = document.createElement('span');
+        empty.className = 'hint';
+        empty.textContent = '暂无排除会话；你可以在下方搜索添加，或在智能工作台对某事件点击「拉黑该群」。';
+        chipsEl.replaceChildren(empty);
+      } else {
+        const frag = document.createDocumentFragment();
+        for (const item of list) {
+          const chip = document.createElement('span');
+          chip.className = 'blacklist-chip';
+          const text = document.createElement('span');
+          text.textContent = `${item.provider === 'wechat' ? '微信' : 'WA'} · ${item.chatName}`;
+          const rm = document.createElement('button');
+          rm.type = 'button';
+          rm.className = 'quiet';
+          rm.textContent = '×';
+          rm.title = '移出黑名单';
+          rm.onclick = async () => {
+            const res = await window.bridge?.connectorsUpdate?.({ blacklistRemoveKey: item.key });
+            if (res?.ok) renderState(res);
+          };
+          chip.append(text, rm);
+          frag.append(chip);
+        }
+        chipsEl.replaceChildren(frag);
+      }
+    }
+
+    if (candEl) {
+      const filtered = candidateChats
+        .filter((c) => !blockedKeys.has(`${c.provider}:${c.chatId}`))
+        .filter((c) => !searchVal || String(c.chatName || '').toLowerCase().includes(searchVal))
+        .slice(0, searchVal ? 18 : 8);
+
+      if (!filtered.length) {
+        candEl.replaceChildren();
+        return;
+      }
+      const frag = document.createDocumentFragment();
+      for (const c of filtered) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'quiet blacklist-candidate-btn';
+        btn.textContent = `+ ${c.provider === 'wechat' ? '微信' : 'WA'} · ${c.chatName}`;
+        btn.onclick = async () => {
+          const res = await window.bridge?.connectorsUpdate?.({
+            blacklistAdd: { provider: c.provider, chatId: c.chatId, chatName: c.chatName },
+          });
+          if (res?.ok) {
+            renderState(res);
+            if (typeof notifyApp === 'function') notifyApp(`已将「${c.chatName}」加入黑名单。`);
+          }
+        };
+        frag.append(btn);
+      }
+      candEl.replaceChildren(frag);
+    }
+  }
+
   function renderState(state) {
     if (!state?.ok) return;
     latestState = state;
     const chkAutopilot = byId('chkAssistantAutopilot');
     if (chkAutopilot) chkAutopilot.checked = state.autopilot !== false;
+    const promptInput = byId('customPromptInput');
+    if (promptInput && document.activeElement !== promptInput && state.customPrompt) {
+      promptInput.value = state.customPrompt;
+    }
+
     const summaryEl = byId('integrationsSummary');
     const authCount = Object.values(state.connectors || {}).filter((c) => c.enabled && c.authorized).length;
+    const blCount = (state.blacklist || []).length;
     if (summaryEl) {
-      summaryEl.textContent = authCount
-        ? `已授权 ${authCount} 项外部应用联动 · ${state.autopilot ? '后台自主思考已开启' : '仅手动思考'}`
-        : '尚未连接外部应用；完成一次授权后，智能工作台可一键批准或按策略自动写入。';
+      summaryEl.textContent = `${state.autopilot ? '后台实时监听分析已开启' : '后台分析已暂停'} · 已排除 ${blCount} 个黑名单会话 · 已授权 ${authCount} 项外部应用联动。`;
     }
+
+    renderBlacklist();
 
     for (const [id, conn] of Object.entries(state.connectors || {})) {
       const card = document.querySelector(`[data-connector-card="${id}"]`);
@@ -37,19 +111,10 @@
       const enabledChk = card.querySelector('[data-connector-enabled]');
 
       if (badge) {
-        if (!conn.supported) {
-          badge.textContent = '仅 macOS';
-          badge.dataset.state = 'unsupported';
-        } else if (conn.authorized && conn.enabled) {
-          badge.textContent = '已授权并启用';
-          badge.dataset.state = 'ready';
-        } else if (conn.authorized) {
-          badge.textContent = '已授权（未启用）';
-          badge.dataset.state = 'paused';
-        } else {
-          badge.textContent = '未授权';
-          badge.dataset.state = 'idle';
-        }
+        if (!conn.supported) { badge.textContent = '仅 macOS'; badge.dataset.state = 'unsupported'; }
+        else if (conn.authorized && conn.enabled) { badge.textContent = '已授权并启用'; badge.dataset.state = 'ready'; }
+        else if (conn.authorized) { badge.textContent = '已授权（未启用）'; badge.dataset.state = 'paused'; }
+        else { badge.textContent = '未授权'; badge.dataset.state = 'idle'; }
       }
       if (enabledChk) {
         enabledChk.checked = !!conn.enabled;
@@ -87,9 +152,21 @@
     window.syncAssistantConnectorSummary?.(state);
   }
 
+  async function loadCandidates() {
+    if (!window.bridge?.connectorsBlacklistCandidates) return;
+    const res = await window.bridge.connectorsBlacklistCandidates().catch(() => null);
+    if (res?.ok && Array.isArray(res.chats)) {
+      candidateChats = res.chats;
+      renderBlacklist();
+    }
+  }
+
   async function loadConnectors() {
     if (!window.bridge?.connectorsStatus) return null;
-    const state = await window.bridge.connectorsStatus().catch(() => null);
+    const [state] = await Promise.all([
+      window.bridge.connectorsStatus().catch(() => null),
+      loadCandidates(),
+    ]);
     if (state?.ok) renderState(state);
     return state;
   }
@@ -107,6 +184,27 @@
         if (res?.ok) renderState(res);
       };
     }
+
+    for (const btn of panel.querySelectorAll('[data-prompt-preset]')) {
+      btn.onclick = () => {
+        if (byId('customPromptInput')) {
+          byId('customPromptInput').value = btn.dataset.promptPreset || '';
+        }
+      };
+    }
+    if (byId('btnSaveCustomPrompt')) {
+      byId('btnSaveCustomPrompt').onclick = async () => {
+        const val = byId('customPromptInput')?.value || '';
+        const res = await window.bridge?.connectorsUpdate?.({ customPrompt: val });
+        if (res?.ok) {
+          renderState(res);
+          if (byId('customPromptNote')) byId('customPromptNote').textContent = '已保存，新规则将在后台下次增量分析生效。';
+        }
+      };
+    }
+
+    if (byId('blacklistSearchInput')) byId('blacklistSearchInput').oninput = renderBlacklist;
+    if (byId('btnRefreshBlacklistChats')) byId('btnRefreshBlacklistChats').onclick = () => void loadCandidates();
 
     for (const card of panel.querySelectorAll('[data-connector-card]')) {
       const id = card.dataset.connectorCard;
@@ -142,31 +240,10 @@
           }
         };
       }
-
-      if (enabledChk) {
-        enabledChk.onchange = async () => {
-          const res = await window.bridge?.connectorsUpdate?.({ connector: id, enabled: enabledChk.checked });
-          if (res?.ok) renderState(res);
-        };
-      }
-
-      if (modeSel) {
-        modeSel.onchange = async () => {
-          const res = await window.bridge?.connectorsUpdate?.({ connector: id, mode: modeSel.value });
-          if (res?.ok) renderState(res);
-        };
-      }
-
-      if (targetEl?.tagName === 'SELECT') {
-        targetEl.onchange = async () => {
-          const res = await window.bridge?.connectorsUpdate?.({ connector: id, targetName: targetEl.value });
-          if (res?.ok) renderState(res);
-        };
-      }
-
-      if (privacyBtn) {
-        privacyBtn.onclick = () => void window.bridge?.openPrivacyAutomation?.();
-      }
+      if (enabledChk) enabledChk.onchange = async () => { const res = await window.bridge?.connectorsUpdate?.({ connector: id, enabled: enabledChk.checked }); if (res?.ok) renderState(res); };
+      if (modeSel) modeSel.onchange = async () => { const res = await window.bridge?.connectorsUpdate?.({ connector: id, mode: modeSel.value }); if (res?.ok) renderState(res); };
+      if (targetEl?.tagName === 'SELECT') targetEl.onchange = async () => { const res = await window.bridge?.connectorsUpdate?.({ connector: id, targetName: targetEl.value }); if (res?.ok) renderState(res); };
+      if (privacyBtn) privacyBtn.onclick = () => void window.bridge?.openPrivacyAutomation?.();
     }
   }
 

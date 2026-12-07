@@ -9,10 +9,14 @@ const { execFile } = require('node:child_process');
 const CONNECTOR_IDS = ['calendar', 'reminders', 'notes', 'markdown'];
 const CONNECTOR_MODES = ['approval', 'auto_high_confidence', 'manual'];
 
+const DEFAULT_CUSTOM_PROMPT = '重点关注真实的工作任务、项目排期、合同报价变更、客户跟进、以及需要我本人回复或承诺交付的事项。群内日常闲聊、玩笑、抢红包、拼单、纯表情互动以及寒暄请全部忽略，不要作为待办。';
+
 const DEFAULT_CONFIG = () => ({
   autopilot: true,
   autoIntervalMinutes: 30,
   desktopNotify: false,
+  customPrompt: DEFAULT_CUSTOM_PROMPT,
+  blacklist: [],
   connectors: {
     calendar: { enabled: false, authorized: false, targetName: '', mode: 'approval', lastError: '', verifiedAt: 0 },
     reminders: { enabled: false, authorized: false, targetName: '', mode: 'approval', lastError: '', verifiedAt: 0 },
@@ -235,6 +239,34 @@ const JXA_EXEC = {
     }
     return JSON.stringify({ removed: false });
   }`,
+  reminderAppendNote: `function run(argv) {
+    var p = JSON.parse(argv[0]);
+    var app = Application('Reminders');
+    var lists = app.lists();
+    for (var i = 0; i < lists.length; i++) {
+      var items = lists[i].reminders.whose({ id: p.externalId })();
+      if (items && items.length) {
+        var cur = String(items[0].body() || '');
+        items[0].body = cur ? (cur + '\\n\\n' + p.noteLine) : p.noteLine;
+        return JSON.stringify({ updated: true });
+      }
+    }
+    return JSON.stringify({ updated: false });
+  }`,
+  calendarAppendNote: `function run(argv) {
+    var p = JSON.parse(argv[0]);
+    var app = Application('Calendar');
+    var cals = app.calendars();
+    for (var i = 0; i < cals.length; i++) {
+      var evs = cals[i].events.whose({ uid: p.externalId })();
+      if (evs && evs.length) {
+        var cur = String(evs[0].description() || '');
+        evs[0].description = cur ? (cur + '\\n\\n' + p.noteLine) : p.noteLine;
+        return JSON.stringify({ updated: true });
+      }
+    }
+    return JSON.stringify({ updated: false });
+  }`,
 };
 
 function createConnectorManager(configFile, { platform = process.platform, runScript = runOsascriptJxa } = {}) {
@@ -246,6 +278,25 @@ function createConnectorManager(configFile, { platform = process.platform, runSc
     base.autopilot = raw.autopilot !== false;
     base.autoIntervalMinutes = Number.isInteger(raw.autoIntervalMinutes) ? Math.max(10, Math.min(240, raw.autoIntervalMinutes)) : 30;
     base.desktopNotify = raw.desktopNotify === true;
+    base.customPrompt = typeof raw.customPrompt === 'string' && raw.customPrompt.trim()
+      ? raw.customPrompt.trim().slice(0, 1200)
+      : DEFAULT_CUSTOM_PROMPT;
+    if (Array.isArray(raw.blacklist)) {
+      const seen = new Set();
+      for (const b of raw.blacklist.slice(0, 200)) {
+        if (!b || !b.provider || !b.chatId) continue;
+        const key = `${b.provider}:${b.chatId}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        base.blacklist.push({
+          key,
+          provider: String(b.provider).slice(0, 24),
+          chatId: String(b.chatId).slice(0, 256),
+          chatName: String(b.chatName || b.chatId).slice(0, 120),
+          addedAt: Number(b.addedAt || Date.now()),
+        });
+      }
+    }
     for (const id of CONNECTOR_IDS) {
       const src = raw.connectors?.[id];
       if (!src || typeof src !== 'object') continue;
@@ -291,6 +342,8 @@ function createConnectorManager(configFile, { platform = process.platform, runSc
       autopilot: state.autopilot,
       autoIntervalMinutes: state.autoIntervalMinutes,
       desktopNotify: state.desktopNotify,
+      customPrompt: state.customPrompt,
+      blacklist: state.blacklist,
       connectors: Object.fromEntries(CONNECTOR_IDS.map((id) => {
         const c = state.connectors[id];
         const macOnly = id !== 'markdown';
@@ -300,12 +353,36 @@ function createConnectorManager(configFile, { platform = process.platform, runSc
     };
   }
 
+  function isBlacklisted(provider, chatId) {
+    const key = `${provider}:${chatId}`;
+    return state.blacklist.some((b) => b.key === key);
+  }
+
   function updatePreferences(patch = {}) {
     if (typeof patch.autopilot === 'boolean') state.autopilot = patch.autopilot;
     if (Number.isInteger(patch.autoIntervalMinutes)) {
       state.autoIntervalMinutes = Math.max(10, Math.min(240, patch.autoIntervalMinutes));
     }
     if (typeof patch.desktopNotify === 'boolean') state.desktopNotify = patch.desktopNotify;
+    if (typeof patch.customPrompt === 'string') {
+      state.customPrompt = patch.customPrompt.trim().slice(0, 1200) || DEFAULT_CUSTOM_PROMPT;
+    }
+    if (patch.blacklistAdd && patch.blacklistAdd.provider && patch.blacklistAdd.chatId) {
+      const key = `${patch.blacklistAdd.provider}:${patch.blacklistAdd.chatId}`;
+      if (!state.blacklist.some((b) => b.key === key)) {
+        state.blacklist.unshift({
+          key,
+          provider: String(patch.blacklistAdd.provider).slice(0, 24),
+          chatId: String(patch.blacklistAdd.chatId).slice(0, 256),
+          chatName: String(patch.blacklistAdd.chatName || patch.blacklistAdd.chatId).slice(0, 120),
+          addedAt: Date.now(),
+        });
+        state.blacklist = state.blacklist.slice(0, 200);
+      }
+    }
+    if (typeof patch.blacklistRemoveKey === 'string') {
+      state.blacklist = state.blacklist.filter((b) => b.key !== patch.blacklistRemoveKey);
+    }
     if (patch.connector && CONNECTOR_IDS.includes(patch.connector)) {
       const c = state.connectors[patch.connector];
       if (typeof patch.enabled === 'boolean') c.enabled = patch.enabled;
@@ -467,12 +544,39 @@ function createConnectorManager(configFile, { platform = process.platform, runSc
     }
   }
 
+  async function appendOutcomeNote(externalRef, noteLine) {
+    if (!externalRef || !noteLine) return { updated: false };
+    if (externalRef.connector === 'markdown' && externalRef.filePath) {
+      try {
+        await fsp.appendFile(externalRef.filePath, `\n\n> ${noteLine}\n`, 'utf8');
+        return { updated: true };
+      } catch {
+        return { updated: false };
+      }
+    }
+    if (!isMac || !externalRef.externalId) return { updated: false };
+    const script = externalRef.connector === 'calendar'
+      ? JXA_EXEC.calendarAppendNote
+      : externalRef.connector === 'reminders'
+        ? JXA_EXEC.reminderAppendNote
+        : null;
+    if (!script) return { updated: false };
+    try {
+      const res = await runScript(script, { externalId: externalRef.externalId, noteLine: String(noteLine).slice(0, 400) });
+      return { updated: !!res?.updated };
+    } catch {
+      return { updated: false };
+    }
+  }
+
   return {
     status,
+    isBlacklisted,
     updatePreferences,
     authorize,
     execute,
     undo,
+    appendOutcomeNote,
     readUpcomingCalendarEvents,
   };
 }

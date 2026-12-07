@@ -1096,24 +1096,50 @@
             </section>
           </section>
           <section data-settings-panel="integrations" hidden>
-            <header class="settings-heading" data-window-drag><div><h2>外部联动与自主思考</h2><p>一次授权苹果日历、提醒事项、备忘录或本地 Markdown 目录；开启后 ChatsHub 会在后台主动梳理提案，并按你的信任策略自动落地。</p></div></header>
+            <header class="settings-heading" data-window-drag><div><h2>外部联动与智能范围</h2><p>定义幕僚的关注范围、排除噪声会话，并一次性授权日历、提醒事项或备忘录实现自动追踪闭环。</p></div></header>
+
             <section class="settings-card">
               <label class="switch-row launch-option">
-                <span><strong>开启自主后台思考与行动提案</strong><small>静默追踪跨平台重要日程、未闭环承诺（Open Loop）、冲突提醒与会前简报，切页不丢失</small></span>
+                <span><strong>开启后台实时监控与自动分析</strong><small>静默监听微信与 WhatsApp 新消息，按以下范围过滤闲聊、更新事件进展并同步结果备注</small></span>
                 <input type="checkbox" id="chkAssistantAutopilot" class="toggle-switch" role="switch" checked>
               </label>
-              <p id="integrationsSummary" class="hint" role="status">正在读取外部联动状态…</p>
+              <p id="integrationsSummary" class="hint" role="status">正在读取智能配置与联动状态…</p>
             </section>
+
+            <section class="settings-card integration-card">
+              <div class="section-heading">
+                <div><h3>幕僚分析范围与提示词规则</h3><p class="hint">告诉 AI 你的关注重点、工作角色以及哪些日常对话不算待办。</p></div>
+                <div class="assistant-pane-actions">
+                  <button type="button" class="quiet" data-prompt-preset="我是项目/研发负责人，重点追踪发版排期、阻塞风险、需求变更和我承诺的交付；任何群内寒暄、表情、开玩笑、测试消息一律忽略。">研发/交付视角</button>
+                  <button type="button" class="quiet" data-prompt-preset="我负责商务与客户对接，重点捕捉客户报价、合同审批、发票跟进和约会日程；闲聊和广告推销全部跳过。">商务/客户视角</button>
+                </div>
+              </div>
+              <textarea id="customPromptInput" class="custom-prompt-textarea" rows="3" maxlength="1200" placeholder="例如：重点关注合同、报价、排期和我答应过别人的事；日常吹水、抢红包、群内玩笑一律忽略…"></textarea>
+              <div class="actions"><button type="button" id="btnSaveCustomPrompt" class="primary">保存提示词规则</button><span id="customPromptNote" class="hint" role="status"></span></div>
+            </section>
+
+            <section class="settings-card integration-card">
+              <div class="section-heading">
+                <div><h3>会话黑名单（不参与分析与待办提取）</h3><p class="hint">加入黑名单的微信或 WhatsApp 群聊与联系人将被完全跳过，不耗费算力也不会出现在工作台。</p></div>
+                <button type="button" id="btnRefreshBlacklistChats" class="quiet">刷新可选会话</button>
+              </div>
+              <div id="blacklistChips" class="blacklist-chips"></div>
+              <div class="blacklist-picker-bar">
+                <input type="search" id="blacklistSearchInput" placeholder="搜索当前连接的群聊或联系人名称，点击添加黑名单…">
+              </div>
+              <div id="blacklistCandidates" class="blacklist-candidates"></div>
+            </section>
+
             <div class="integrations-grid">
               <article class="settings-card integration-card" data-connector-card="calendar">
                 <div class="integration-head">
                   <div><h3>Apple 日历</h3><span class="access-tag" data-connector-badge data-state="idle">未授权</span></div>
                   <label class="log-detail-choice"><input type="checkbox" data-connector-enabled><span>启用</span></label>
                 </div>
-                <p class="hint" data-connector-meta>用于写入会议/日程提案，并读取未来 24 小时日程自动生成会前聊天简报。</p>
+                <p class="hint" data-connector-meta>用于写入会议/日程事件，并读取未来 24 小时日程自动关联聊天背景。</p>
                 <div class="integration-fields">
                   <label>默认目标日历<select data-connector-target><option value="">系统默认日历</option></select></label>
-                  <label>自动化策略<select data-connector-mode><option value="approval">准备提案，待我一键批准写入</option><option value="auto_high_confidence">高置信度自动直写（可随时撤回）</option><option value="manual">仅手动点击写入</option></select></label>
+                  <label>自动化策略<select data-connector-mode><option value="approval">生成事件后待我批准写入</option><option value="auto_high_confidence">高置信度自动直写（后续变更自动补备注）</option><option value="manual">仅手动点击写入</option></select></label>
                 </div>
                 <div class="actions"><button type="button" class="primary" data-connector-auth>一键授权并连接</button><button type="button" class="quiet" data-connector-privacy hidden>打开系统隐私设置</button></div>
               </article>
@@ -1123,10 +1149,10 @@
                   <div><h3>Apple 提醒事项</h3><span class="access-tag" data-connector-badge data-state="idle">未授权</span></div>
                   <label class="log-detail-choice"><input type="checkbox" data-connector-enabled><span>启用</span></label>
                 </div>
-                <p class="hint" data-connector-meta>用于将 @我、待确认事项和未闭环承诺自动写入提醒事项清单。</p>
+                <p class="hint" data-connector-meta>用于将经过 AI 研判确认的真实待办与未闭环承诺写入提醒事项清单。</p>
                 <div class="integration-fields">
                   <label>默认提醒列表<select data-connector-target><option value="">默认列表</option></select></label>
-                  <label>自动化策略<select data-connector-mode><option value="approval">准备提案，待我一键批准写入</option><option value="auto_high_confidence">高置信度自动直写（可随时撤回）</option><option value="manual">仅手动点击写入</option></select></label>
+                  <label>自动化策略<select data-connector-mode><option value="approval">生成事件后待我批准写入</option><option value="auto_high_confidence">高置信度自动直写（后续变更自动补备注）</option><option value="manual">仅手动点击写入</option></select></label>
                 </div>
                 <div class="actions"><button type="button" class="primary" data-connector-auth>一键授权并连接</button><button type="button" class="quiet" data-connector-privacy hidden>打开系统隐私设置</button></div>
               </article>
@@ -1136,10 +1162,10 @@
                   <div><h3>Apple 备忘录</h3><span class="access-tag" data-connector-badge data-state="idle">未授权</span></div>
                   <label class="log-detail-choice"><input type="checkbox" data-connector-enabled><span>启用</span></label>
                 </div>
-                <p class="hint" data-connector-meta>用于归档每日跨平台简报、发票/合同文件清单、会前上下文与群聊结论。</p>
+                <p class="hint" data-connector-meta>用于沉淀完整项目结论、发票文件汇总与会前聊天简报。</p>
                 <div class="integration-fields">
                   <label>默认归档文件夹<select data-connector-target><option value="">默认文件夹</option></select></label>
-                  <label>自动化策略<select data-connector-mode><option value="approval">准备提案，待我一键批准写入</option><option value="auto_high_confidence">高置信度自动直写（可随时撤回）</option><option value="manual">仅手动点击写入</option></select></label>
+                  <label>自动化策略<select data-connector-mode><option value="approval">生成事件后待我批准写入</option><option value="auto_high_confidence">高置信度自动直写（可随时撤回）</option><option value="manual">仅手动点击写入</option></select></label>
                 </div>
                 <div class="actions"><button type="button" class="primary" data-connector-auth>一键授权并连接</button><button type="button" class="quiet" data-connector-privacy hidden>打开系统隐私设置</button></div>
               </article>
@@ -1149,10 +1175,10 @@
                   <div><h3>本地 Markdown / Obsidian</h3><span class="access-tag" data-connector-badge data-state="idle">未授权</span></div>
                   <label class="log-detail-choice"><input type="checkbox" data-connector-enabled><span>启用</span></label>
                 </div>
-                <p class="hint" data-connector-meta>跨平台支持（macOS / Windows）：直接生成带引用来源的 Markdown 文件。</p>
+                <p class="hint" data-connector-meta>跨平台支持（macOS / Windows）：生成结构化 Markdown 事件档案并在进展变化时自动追加。</p>
                 <div class="integration-fields">
                   <label>当前归档目录<div class="settings-path" data-connector-target>尚未选择本地目录</div></label>
-                  <label>自动化策略<select data-connector-mode><option value="approval">准备提案，待我一键批准写入</option><option value="auto_high_confidence">高置信度自动直写（可随时撤回）</option><option value="manual">仅手动点击写入</option></select></label>
+                  <label>自动化策略<select data-connector-mode><option value="approval">生成事件后待我批准写入</option><option value="auto_high_confidence">高置信度自动直写（后续变更自动补备注）</option><option value="manual">仅手动点击写入</option></select></label>
                 </div>
                 <div class="actions"><button type="button" class="primary" data-connector-auth>选择目录并授权</button></div>
               </article>
@@ -1164,134 +1190,76 @@
 
     <section class="page workspace-page assistant-page" id="page-assistant" aria-labelledby="assistantPageTitle">
       <header class="workspace-header" data-window-drag>
-        <div>
-          <h2 id="assistantPageTitle">智能工作台</h2>
-          <p class="page-lede" id="assistantConnectorBar">主动幕僚：将跨平台消息聚类为可拍板事件，自动跟踪闭环并沉淀每日摘要。</p>
+        <div class="assistant-title-block">
+          <div class="assistant-title-row">
+            <h2 id="assistantPageTitle">智能工作台</h2>
+            <span id="assistantLiveBadge" class="assistant-live-badge"><span class="live-pulse" aria-hidden="true"></span>后台实时分析中</span>
+          </div>
+          <p class="page-lede" id="assistantConnectorBar">自动从微信与 WhatsApp 过滤噪点、聚合跨数据源真实事件并持续追踪闭环状态。</p>
         </div>
         <div class="assistant-header-actions">
-          <button type="button" id="btnOpenIntegrations" class="quiet">⚙ 外部联动</button>
+          <button type="button" id="btnOpenIntegrations" class="quiet">⚙ 范围、黑名单与外部联动</button>
           <button type="button" id="btnOpenAgentSync" class="quiet">Agent / MCP →</button>
-          <button type="button" id="assistantRunNow" class="primary">立即梳理待办</button>
         </div>
       </header>
-      <div class="workspace-body assistant-shell" data-workspace-scroll>
-        <section class="card assistant-narrative-strip" aria-labelledby="briefingTitle">
-          <div class="narrative-main">
-            <div class="narrative-meta">
-              <strong id="briefingTitle">今日局势概览</strong>
-              <select id="assistantBriefingSelect" aria-label="选择简报日期"></select>
-              <span id="assistantProgressBadge" class="narrative-progress">准备就绪</span>
-            </div>
-            <p id="assistantNarrativeText" class="narrative-text">点击「立即梳理待办」或等待后台增量思考后，此处将浓缩展示跨微信与 WhatsApp 的核心待办局势。</p>
-          </div>
-          <div class="narrative-actions">
-            <button type="button" id="assistantBriefingSave" class="quiet" disabled>归档到备忘录</button>
-            <button type="button" id="assistantToggleGlobalQa" class="quiet">全局追问 <kbd class="kbd-hint">⌘J</kbd></button>
-          </div>
-        </section>
 
+      <div class="workspace-body assistant-shell" data-workspace-scroll>
         <div class="assistant-master-detail">
           <section class="card assistant-proposals-pane" aria-labelledby="proposalsTitle">
             <div class="assistant-pane-head">
-              <div><h3 id="proposalsTitle">待办与事件流</h3><p id="proposalsSummary" class="hint" role="status">正在加载本地待办事件库…</p></div>
-              <div class="radar-pills" role="group" aria-label="事件筛选">
-                <button type="button" data-proposal-tab="pending" aria-pressed="true">需处理</button>
-                <button type="button" data-proposal-tab="executed" aria-pressed="false">已闭环 / 已写入</button>
-                <button type="button" data-proposal-tab="all" aria-pressed="false">全部</button>
-                <button type="button" data-proposal-tab="radar" aria-pressed="false">雷达原讯</button>
+              <div><h3 id="proposalsTitle">待办与事件流</h3><p id="proposalsSummary" class="hint" role="status">正在同步事件库…</p></div>
+              <div class="radar-pills" role="group" aria-label="事件状态筛选">
+                <button type="button" data-proposal-tab="pending" aria-pressed="true">待确认</button>
+                <button type="button" data-proposal-tab="progressing" aria-pressed="false">跟进中</button>
+                <button type="button" data-proposal-tab="done" aria-pressed="false">已完结 / 已忽略</button>
               </div>
             </div>
             <div id="assistantProposalsList" class="triage-list"></div>
-            <div id="assistantRadarSubpane" class="assistant-radar-subpane" hidden>
-              <div class="radar-toolbar assistant-radar-toolbar">
-                <div class="radar-pills" role="group" aria-label="时间范围">
-                  <button type="button" data-radar-days="1" aria-pressed="false">近 24 小时</button>
-                  <button type="button" data-radar-days="3" aria-pressed="true">近 3 天</button>
-                  <button type="button" data-radar-days="7" aria-pressed="false">近 7 天</button>
-                </div>
-                <div class="radar-pills" role="group" aria-label="动态分类">
-                  <button type="button" data-radar-cat="all" aria-pressed="true">全部</button>
-                  <button type="button" data-radar-cat="mentions" aria-pressed="false">@我</button>
-                  <button type="button" data-radar-cat="todos" aria-pressed="false">待办跟进</button>
-                  <button type="button" data-radar-cat="documents" aria-pressed="false">文件附件</button>
-                  <button type="button" data-radar-cat="quotes" aria-pressed="false">回复与撤回</button>
-                </div>
-                <div class="assistant-pane-actions">
-                  <button type="button" id="radarRefresh" class="quiet">扫描动态</button>
-                  <button type="button" id="radarAskAi" class="primary" disabled>AI 梳理清单</button>
-                </div>
-              </div>
-              <p id="radarSummary" class="hint" role="status">点击「扫描动态」查看近期原始规则命中条目。</p>
-              <div id="radarList" class="radar-list assistant-radar-list"></div>
-            </div>
           </section>
 
-          <section class="card assistant-inspector-pane" aria-labelledby="inspectorPaneTitle">
-            <div id="assistantMatterInspector" class="matter-inspector" hidden>
-              <div class="assistant-pane-head">
-                <div class="inspector-badges"><span id="inspectorKindBadge" class="proposal-kind">事件</span><span id="inspectorStatusTag" class="proposal-status-tag">待确认</span></div>
-                <button type="button" id="inspectorSwitchQa" class="quiet">全局追问 →</button>
-              </div>
+          <section class="card assistant-inspector-pane" aria-labelledby="inspectorTitlePlaceholder">
+            <div id="assistantEmptyInspector" class="inspector-empty-state">
+              <strong id="inspectorTitlePlaceholder">选择左侧事件查看跨源研判与时间线</strong>
+              <p class="hint">后台会自动监听微信与 WhatsApp 新消息，按你的规则过滤群内闲聊与黑名单会话，把关联消息聚合成清晰事件并持续更新结果。</p>
+            </div>
 
-              <div class="inspector-edit-grid">
-                <label>待办 / 日程标题<input type="text" id="inspectorTitleInput" maxlength="200"></label>
-                <div class="inspector-edit-row">
-                  <label id="inspectorTimeWrap">约定 / 截止时间<input type="datetime-local" id="inspectorTimeInput"></label>
-                  <label>写入目标应用<select id="inspectorTargetSelect"></select></label>
+            <div id="assistantMatterInspector" class="matter-inspector" hidden>
+              <header class="inspector-hero">
+                <div class="inspector-badges">
+                  <span id="inspectorKindBadge" class="proposal-kind">事件</span>
+                  <span id="inspectorSourcesTags" class="inspector-sources-tags"></span>
+                  <span id="inspectorConfidenceTag" class="proposal-confidence">可信度 90%</span>
+                  <span id="inspectorStatusTag" class="proposal-status-tag">待确认</span>
                 </div>
-              </div>
+                <div class="inspector-edit-grid">
+                  <label>事件 / 待办名称<input type="text" id="inspectorTitleInput" maxlength="200"></label>
+                  <div class="inspector-edit-row">
+                    <label id="inspectorTimeWrap">计划 / 截止时间<input type="datetime-local" id="inspectorTimeInput"></label>
+                    <label>本地同步应用<select id="inspectorTargetSelect"></select></label>
+                  </div>
+                </div>
+              </header>
 
               <div id="inspectorResolutionNotice" class="inspector-resolution-banner" hidden></div>
               <div id="inspectorConflictBox" class="proposal-conflict-box" hidden></div>
 
-              <section class="inspector-section">
-                <h4>来龙去脉</h4>
+              <section class="inspector-analysis-card">
+                <div class="inspector-card-label">AI 研判结论与依据</div>
+                <p id="inspectorReasonText" class="inspector-reason-text"></p>
                 <p id="inspectorSummaryText" class="inspector-summary-text"></p>
-                <div id="inspectorEvidenceList" class="inspector-timeline"></div>
               </section>
 
-              <section class="inspector-section inspector-draft-section">
-                <div class="inspector-draft-head">
-                  <h4>回复草稿与 AI 微调</h4>
-                  <div class="inspector-quick-refine">
-                    <button type="button" class="quiet" data-refine-inst="语气改得更委婉客气一些">更委婉</button>
-                    <button type="button" class="quiet" data-refine-inst="精简到一两句话，直奔重点">更简短</button>
-                    <button type="button" class="quiet" data-refine-inst="帮我结合历史聊天记录查证细节后再重写回复草稿">查历史补全</button>
-                  </div>
-                </div>
-                <textarea id="inspectorDraftInput" rows="3" maxlength="2000" placeholder="此处为拟好的微信 / WhatsApp 回复草稿，可直接修改或让 AI 改写…"></textarea>
-                <div class="inspector-refine-bar">
-                  <input type="text" id="inspectorRefineInput" maxlength="260" placeholder="告诉 AI 如何调整这条事件或草稿（例如：改到周五下午四点并客气确认）">
-                  <button type="button" id="inspectorRefineBtn" class="quiet">AI 改写</button>
-                  <button type="button" id="inspectorCopyDraft" class="quiet">复制回复</button>
-                </div>
+              <section class="inspector-section inspector-timeline-section">
+                <div class="inspector-card-label">跨数据源关联时间线 <span id="inspectorTimelineCount" class="hint"></span></div>
+                <div id="inspectorEvidenceList" class="timeline-rail"></div>
+              </section>
+
+              <section class="inspector-update-bar">
+                <input type="text" id="inspectorDirectiveInput" maxlength="320" placeholder="补充约束或情况说明，点击更新可跨平台重查并刷新结论…">
+                <button type="button" id="inspectorUpdateBtn" class="quiet">更新事件</button>
               </section>
 
               <footer class="inspector-footer" id="inspectorFooterActions"></footer>
-            </div>
-
-            <div id="assistantGlobalQaPane" class="global-qa-pane">
-              <div class="assistant-pane-head">
-                <div><h3 id="inspectorPaneTitle">跨会话幕僚追问 <kbd class="kbd-hint">⌘J</kbd></h3><p id="aiAskScopeNote" class="hint">可随时追问全平台历史细节，问答永久保存在当前日期档案中。</p></div>
-                <button type="button" id="inspectorBackToMatter" class="quiet" hidden>← 返回事件详情</button>
-              </div>
-              <form id="aiAskForm" class="ai-assistant-body">
-                <div class="ai-ask-quick">
-                  <button type="button" class="quiet" data-ai-preset-q="整理今天所有我欠别人或别人待我确认的未闭环事项">查漏补缺</button>
-                  <button type="button" class="quiet" data-ai-preset-q="梳理本周跨群提到价格、报价或合同条款的变化和差异">跨群报价核对</button>
-                  <button type="button" class="quiet" data-ai-preset-q="列出本周新收到的发票、合同和重要文档附件">文件发票汇总</button>
-                </div>
-                <textarea id="aiAskQuestion" rows="3" maxlength="800" placeholder="直接提问，例如：上周研发群最后定的是周几上线？或总结今天需要我拍板的 3 件事…"></textarea>
-                <div class="ai-ask-footer">
-                  <label>模型 <select id="aiAskModel"></select></label>
-                  <div class="ai-ask-buttons">
-                    <button type="button" id="aiAskOpenModels" class="quiet">配置模型</button>
-                    <button type="submit" id="aiAskSubmit" class="primary" disabled>追问并保存</button>
-                  </div>
-                </div>
-                <p id="aiAskStatus" class="hint" role="status"></p>
-              </form>
-              <section id="assistantQaList" class="qa-history-list" aria-label="持久追问历史"></section>
             </div>
           </section>
         </div>
