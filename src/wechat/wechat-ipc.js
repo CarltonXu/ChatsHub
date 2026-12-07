@@ -514,6 +514,13 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
       typeof input.id!=='string'||!/^[a-f0-9]{32}$/.test(input.id))return {ok:false,error:'消息引用无效。'};
     return read(s=>s.messageWindow(input.chatId,input.timestamp,input.id));
   });
+  handle('bridge:wx-resolve-quote', (_event, input) => {
+    if (!input?.connectionId || input.connectionId !== connectionId) return stale();
+    if (typeof input.chatId !== 'string' || !input.chatId || input.chatId.length > 512
+      || typeof input.serverId !== 'string' || !/^[1-9]\d{0,24}$/.test(input.serverId)) return { ok: false, error: '引用标识无效。' };
+    const maxTimestamp = Number.isSafeInteger(input.maxTimestamp) && input.maxTimestamp > 0 && input.maxTimestamp < 2147483647 ? input.maxTimestamp : undefined;
+    return read((s) => s.resolveQuote ? s.resolveQuote(input.chatId, input.serverId, maxTimestamp) : { ok: true, found: false });
+  });
   const accountStatus = () => {
     const saved = credentials?.saved() || false;
     const directory = activeDirectory || null;
@@ -643,8 +650,12 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
   });
   handle('bridge:wx-sticker', async (_event, input) => {
     if (!stickers || !input?.connectionId || input.connectionId !== connectionId || typeof input.chatId !== 'string' || !/^[a-f0-9]{32}$/.test(input.id || '')) return { ok:false, error:'表情引用已失效，请重新打开会话。' };
+    const timestamp = Number.isSafeInteger(input.timestamp) && input.timestamp > 0 && input.timestamp < 2147483647 ? input.timestamp : undefined;
     try {
-      const record = await read((s) => ({ root:s.mediaAccount?.(), sticker:s.sticker(input.id,input.chatId) }));
+      const record = await read(async (s) => ({
+        root: s.mediaAccount?.(),
+        sticker: s.ensureSticker ? await s.ensureSticker(input.id, input.chatId, timestamp) : s.sticker(input.id, input.chatId),
+      }));
       if (!record.sticker) return record;
       if (input.connectionId !== connectionId) return stale();
       const url = await stickers.resolve(record.root, record.sticker);

@@ -187,10 +187,44 @@ function createDesktopSource(filename = defaultDesktopPath()) {
       const name = humanName(mentioned?.name);
       if (name) mentions.push({ id: match[1], name });
     }
+    let quote = null;
+    if (row.parentMid != null) {
+      const pGroup = row.id.endsWith('@g.us');
+      const pSenderId = row.parentMemberId || (row.parentFromId !== row.id ? row.parentFromId : null) || (!pGroup ? row.id : null);
+      const pPerson = lookupPerson(pSenderId);
+      const pSender = row.parentOwn ? '我' : (humanName(pPerson?.name) || humanName(row.parentMemberName) || humanName(row.parentSender)
+        || (!pGroup ? humanName(row.name) : null) || '联系人');
+      const pPath = row.parentMediaPath || '';
+      const pExt = path.extname(pPath).slice(1).toLowerCase();
+      const mappedType = ({ 1:'image', 2:'video', 3:'audio', 4:'contact', 5:'location', 7:'link', 8:'document', 15:'sticker' })[row.parentMessageType];
+      const qType = mappedType
+        || (pExt === 'webp' ? 'sticker' : Object.hasOwn(archiveMediaKinds, pExt) ? archiveMediaKinds[pExt] : null)
+        || (documentTypes.has(pExt) ? 'document' : null)
+        || (row.parentBody && /^https?:\/\//i.test(String(row.parentBody).trim()) ? 'link' : 'text');
+      const qFilename = qType === 'document' ? (row.parentMediaTitle || (pPath ? path.basename(pPath).slice(0, 300) : '')) : '';
+      const thumbCandidate = qType === 'video' ? row.parentThumbPath : (row.parentThumbPath || row.parentMediaPath);
+      const resolvedThumb = localMedia && thumbCandidate ? resolveMediaFile(thumbCandidate) : null;
+      const fallbackImage = !resolvedThumb && localMedia && qType === 'image' && row.parentMediaPath ? resolveMediaFile(row.parentMediaPath) : null;
+      const qMediaUrl = (resolvedThumb || fallbackImage) ? pathToFileURL(resolvedThumb || fallbackImage).href : null;
+      const qFallbackText = ({ image:'[图片]', video:'[视频]', audio:'[语音]', sticker:'[表情]', document:'[文件]', location:'[位置]', contact:'[名片]', link:'[链接]' })[qType] || '';
+      quote = {
+        sender: pSender,
+        text: String(row.parentBody || qFilename || qFallbackText).slice(0, 600),
+        type: qType,
+        targetId: String(row.parentMid),
+        ...(timestamp(row.parentDate) != null ? { targetTimestamp: timestamp(row.parentDate) } : {}),
+        ...(qFilename ? { filename: qFilename } : {}),
+        ...(qMediaUrl ? { mediaUrl: qMediaUrl } : {}),
+        hasMedia: ['image', 'video', 'sticker'].includes(qType),
+      };
+    } else if (Number(row.parentRef) > 0) {
+      quote = { sender: '引用', type: 'other', text: '原消息已不在本地记录中' };
+    }
     return { id: String(row.mid), from: row.fromId || (row.own ? null : row.id), to: null,
       fromMe: !!row.own, author: senderId, senderName: row.own ? '我' : sender,
       avatarPath: row.own ? null : person?.avatarPath || row.memberAvatar || null,
       body: row.body || '', hasMedia: type !== 'chat', type, mediaPath: localMedia?row.mediaPath||null:null, mediaUrl, timestamp: ts,
+      ...(quote ? { quote } : {}),
       mentions, time: time && Number.isFinite(time.valueOf()) ? time.toISOString() : null };
   }
   function summary(row) {
@@ -199,6 +233,13 @@ function createDesktopSource(filename = defaultDesktopPath()) {
   }
   const memberJoin = () => members.has('Z_PK') && columns.has('ZGROUPMEMBER')
     ? 'LEFT JOIN ZWAGROUPMEMBER g ON g.Z_PK=m.ZGROUPMEMBER' : '';
+  const parentCol = () => pick(columns, ['ZPARENTMESSAGE']);
+  const parentJoin = () => {
+    const col = parentCol();
+    if (!col) return '';
+    const pg = members.has('Z_PK') && columns.has('ZGROUPMEMBER') ? ' LEFT JOIN ZWAGROUPMEMBER pg ON pg.Z_PK=pm.ZGROUPMEMBER' : '';
+    return `LEFT JOIN ZWAMESSAGE pm ON pm.Z_PK=m.${col} AND m.${col}>0${pg}`;
+  };
   const mediaJoin = () => mediaColumns.has('ZMESSAGE')
     ? 'LEFT JOIN ZWAMEDIAITEM mi ON mi.ZMESSAGE=m.Z_PK' : '';
   const groupInfoJoin = () => groupInfoColumns.has('ZCHATSESSION')
@@ -209,7 +250,15 @@ function createDesktopSource(filename = defaultDesktopPath()) {
     ${memberJoin() ? ref('g', pick(members, ['ZCONTACTNAME', 'ZDISPLAYNAME', 'ZNAME', 'ZPUSHNAME'])) : 'NULL'} memberName,
     ${memberJoin() ? ref('g', avatarField(members)) : 'NULL'} memberAvatar,
     ${ref('m', pick(columns, ['ZMESSAGETYPE']))} messageType,
-    ${mediaJoin() ? `COALESCE(${ref('mi',pick(mediaColumns,['ZMEDIALOCALPATH']))}, ${ref('mi',pick(mediaColumns,['ZTHUMBNAILLOCALPATH']))})` : 'NULL'} mediaPath`;
+    ${mediaJoin() ? `COALESCE(${ref('mi',pick(mediaColumns,['ZMEDIALOCALPATH']))}, ${ref('mi',pick(mediaColumns,['ZTHUMBNAILLOCALPATH']))})` : 'NULL'} mediaPath${parentCol() ? `,
+    m.${parentCol()} parentRef, pm.Z_PK parentMid, pm.ZTEXT parentBody, pm.ZMESSAGEDATE parentDate,
+    ${ref('pm', pick(columns, ['ZPUSHNAME']))} parentSender, ${ref('pm', pick(columns, ['ZISFROMME']))} parentOwn,
+    ${ref('pm', pick(columns, ['ZFROMJID']))} parentFromId, ${ref('pm', pick(columns, ['ZMESSAGETYPE']))} parentMessageType,
+    ${memberJoin() ? ref('pg', pick(members, ['ZMEMBERJID', 'ZJID'])) : 'NULL'} parentMemberId,
+    ${memberJoin() ? ref('pg', pick(members, ['ZCONTACTNAME', 'ZDISPLAYNAME', 'ZNAME', 'ZPUSHNAME'])) : 'NULL'} parentMemberName,
+    ${mediaColumns.has('ZMESSAGE') ? `(SELECT COALESCE(${ref('px',pick(mediaColumns,['ZMEDIALOCALPATH']))},${ref('px',pick(mediaColumns,['ZTHUMBNAILLOCALPATH']))}) FROM ZWAMEDIAITEM px WHERE px.ZMESSAGE=pm.Z_PK ORDER BY px.Z_PK LIMIT 1)` : 'NULL'} parentMediaPath,
+    ${mediaColumns.has('ZMESSAGE') && mediaColumns.has('ZTHUMBNAILLOCALPATH') ? '(SELECT px.ZTHUMBNAILLOCALPATH FROM ZWAMEDIAITEM px WHERE px.ZMESSAGE=pm.Z_PK ORDER BY px.Z_PK LIMIT 1)' : 'NULL'} parentThumbPath,
+    ${mediaColumns.has('ZMESSAGE') && mediaColumns.has('ZTITLE') ? '(SELECT px.ZTITLE FROM ZWAMEDIAITEM px WHERE px.ZMESSAGE=pm.Z_PK ORDER BY px.Z_PK LIMIT 1)' : 'NULL'} parentMediaTitle` : ''}`;
   const chatAvatar = () => `${groupInfoJoin()&&groupInfoColumns.has('ZPICTUREPATH')?'gi.ZPICTUREPATH':'NULL'} chatAvatar`;
   const rosterSupported=()=>members.has('ZCHATSESSION')&&!!pick(members,['ZMEMBERJID','ZJID']);
   async function chatPayload(rows) {
@@ -351,7 +400,7 @@ function createDesktopSource(filename = defaultDesktopPath()) {
       const rows = await query(`SELECT s.ZCONTACTJID id, s.ZPARTNERNAME name, ${chatAvatar()}, ${messageFields()}, COUNT(*) OVER() total
         FROM ZWACHATSESSION s ${groupInfoJoin()} LEFT JOIN ZWAMESSAGE m ON m.Z_PK = (SELECT x.Z_PK FROM ZWAMESSAGE x
           WHERE x.ZCHATSESSION=s.Z_PK ORDER BY x.ZMESSAGEDATE DESC, x.Z_PK DESC LIMIT 1)
-        ${mediaJoin()} ${memberJoin()} WHERE ${visible} ORDER BY m.ZMESSAGEDATE DESC, s.Z_PK DESC ${limitClause};`);
+        ${mediaJoin()} ${memberJoin()} ${parentJoin()} WHERE ${visible} ORDER BY m.ZMESSAGEDATE DESC, s.Z_PK DESC ${limitClause};`);
       if(recentOnly) {
         const chats=rows.map(row=>{
           const {avatarPath,lastMessage,...chat}=summary(row);
@@ -368,7 +417,7 @@ function createDesktopSource(filename = defaultDesktopPath()) {
       if (!chat) return { ok: false, source: 'desktop', error: 'chat_not_found' };
       const max = limit === 'all' ? 5000 : countLimit(limit, 500);
       const rows = await query(`SELECT s.ZCONTACTJID id, s.ZPARTNERNAME name, ${messageFields()} FROM ZWAMESSAGE m JOIN ZWACHATSESSION s ON s.Z_PK=m.ZCHATSESSION
-        ${mediaJoin()} ${memberJoin()} WHERE s.ZCONTACTJID=${quote(chatId)}${Number.isSafeInteger(range.from)&&range.from>0?` AND m.ZMESSAGEDATE>=${range.from-epoch}`:''}${Number.isSafeInteger(range.until)&&range.until>0?` AND m.ZMESSAGEDATE<${range.until-epoch}`:''}${apiPage?' GROUP BY m.Z_PK':''} ORDER BY m.ZMESSAGEDATE DESC, m.Z_PK DESC LIMIT ${max + 1} OFFSET ${offset};`);
+        ${mediaJoin()} ${memberJoin()} ${parentJoin()} WHERE s.ZCONTACTJID=${quote(chatId)}${Number.isSafeInteger(range.from)&&range.from>0?` AND m.ZMESSAGEDATE>=${range.from-epoch}`:''}${Number.isSafeInteger(range.until)&&range.until>0?` AND m.ZMESSAGEDATE<${range.until-epoch}`:''}${apiPage?' GROUP BY m.Z_PK':''} ORDER BY m.ZMESSAGEDATE DESC, m.Z_PK DESC LIMIT ${max + 1} OFFSET ${offset};`);
       if (apiPage) return result({ chat: {id:chat.id,name:chat.name,isGroup:chat.id.endsWith('@g.us')}, coverage:'desktop_database',
         nextOffset:rows.length > max ? offset+max : null, complete:rows.length <= max,
         messages:rows.slice(0,max).reverse().map(row=>message(row,{localMedia:false})) });
@@ -394,7 +443,7 @@ function createDesktopSource(filename = defaultDesktopPath()) {
       const stanza=ref('m',pick(columns,['ZSTANZAID','ZMESSAGEID']));
       const rows=await query(`WITH page AS (SELECT m.Z_PK mid,${stamp} cursorDate FROM ZWAMESSAGE m JOIN ZWACHATSESSION s ON m.ZCHATSESSION=s.Z_PK WHERE ${where.join(' AND ')} ORDER BY cursorDate DESC,m.Z_PK DESC LIMIT 64)
         SELECT s.ZCONTACTJID id,s.ZPARTNERNAME name,p.cursorDate,${messageFields()},${original} originalPath,${stanza} stableId
-        FROM page p JOIN ZWAMESSAGE m ON m.Z_PK=p.mid JOIN ZWACHATSESSION s ON s.Z_PK=m.ZCHATSESSION ${mediaJoin()} ${memberJoin()} GROUP BY p.mid ORDER BY p.cursorDate DESC,p.mid DESC;`);
+        FROM page p JOIN ZWAMESSAGE m ON m.Z_PK=p.mid JOIN ZWACHATSESSION s ON s.Z_PK=m.ZCHATSESSION ${mediaJoin()} ${memberJoin()} ${parentJoin()} GROUP BY p.mid ORDER BY p.cursorDate DESC,p.mid DESC;`);
       const last=rows.at(-1);
       return {cursor:last&&rows.length===64?{date:last.cursorDate,mid:last.mid}:null,messages:rows.map(row=>{
         const m=message({...row,mediaPath:null});
@@ -429,7 +478,7 @@ function createDesktopSource(filename = defaultDesktopPath()) {
         ORDER BY cursorDate DESC,m.Z_PK DESC LIMIT ${countLimit(limit, 200)})
         SELECT s.ZCONTACTJID id,s.ZPARTNERNAME name,p.cursorDate,${messageFields()}
         FROM page p JOIN ZWAMESSAGE m ON m.Z_PK=p.mid JOIN ZWACHATSESSION s ON s.Z_PK=m.ZCHATSESSION
-        ${mediaJoin()} ${memberJoin()} GROUP BY p.mid ORDER BY p.cursorDate DESC,p.mid DESC;`);
+        ${mediaJoin()} ${memberJoin()} ${parentJoin()} GROUP BY p.mid ORDER BY p.cursorDate DESC,p.mid DESC;`);
       const last = rows.at(-1);
       return { cursor: last ? { date: last.cursorDate, mid: last.mid } : null, messages: rows.map((row) => {
         const m = message({ ...row, mediaPath: null });
@@ -467,7 +516,7 @@ function createDesktopSource(filename = defaultDesktopPath()) {
         before AS (SELECT m.Z_PK mid FROM ZWAMESSAGE m,anchor a WHERE m.ZCHATSESSION=a.session AND (COALESCE(m.ZMESSAGEDATE,0),m.Z_PK)<=(a.date,a.mid) ORDER BY COALESCE(m.ZMESSAGEDATE,0) DESC,m.Z_PK DESC LIMIT ${older}),
         after AS (SELECT m.Z_PK mid FROM ZWAMESSAGE m,anchor a WHERE m.ZCHATSESSION=a.session AND (COALESCE(m.ZMESSAGEDATE,0),m.Z_PK)>(a.date,a.mid) ORDER BY COALESCE(m.ZMESSAGEDATE,0),m.Z_PK LIMIT ${newer})
         SELECT s.ZCONTACTJID id,s.ZPARTNERNAME name,${messageFields()}
-        FROM ZWAMESSAGE m JOIN ZWACHATSESSION s ON s.Z_PK=m.ZCHATSESSION ${mediaJoin()} ${memberJoin()}
+        FROM ZWAMESSAGE m JOIN ZWACHATSESSION s ON s.Z_PK=m.ZCHATSESSION ${mediaJoin()} ${memberJoin()} ${parentJoin()}
         WHERE m.Z_PK IN (SELECT mid FROM before UNION ALL SELECT mid FROM after) ORDER BY m.ZMESSAGEDATE,m.Z_PK;`);
       return avatars([...new Map(rows.map((row) => [row.mid, message(row)])).values()]);
     },
@@ -500,7 +549,7 @@ function createDesktopSource(filename = defaultDesktopPath()) {
       const limit=page?countLimit(page.limit,100):100;
       const offset=page&&Number.isInteger(page.offset)&&page.offset>=0?page.offset:0;
       const rows = await query(`SELECT s.ZCONTACTJID id,s.ZPARTNERNAME name,${messageFields()}
-        FROM ZWAMESSAGE m JOIN ZWACHATSESSION s ON s.Z_PK=m.ZCHATSESSION ${mediaJoin()} ${memberJoin()}
+        FROM ZWAMESSAGE m JOIN ZWACHATSESSION s ON s.Z_PK=m.ZCHATSESSION ${mediaJoin()} ${memberJoin()} ${parentJoin()}
         WHERE ${where.join(' AND ')} GROUP BY m.Z_PK ORDER BY m.ZMESSAGEDATE DESC,m.Z_PK DESC LIMIT ${f.sender ? 5001 : limit+1} OFFSET ${offset};`);
       const hits = rows.flatMap((row) => {
         const { avatarPath, mediaPath, mediaUrl, ...item } = message(row);
@@ -513,7 +562,7 @@ function createDesktopSource(filename = defaultDesktopPath()) {
       const rows = await query(`WITH recent AS (SELECT s.Z_PK FROM ZWACHATSESSION s WHERE ${visible}
         ORDER BY (SELECT MAX(x.ZMESSAGEDATE) FROM ZWAMESSAGE x WHERE x.ZCHATSESSION=s.Z_PK AND x.ZTEXT IS NOT NULL) DESC, s.Z_PK DESC LIMIT ${countLimit(chatsLimit, 50)}),
         ranked AS (SELECT s.ZCONTACTJID id, s.ZPARTNERNAME name, ${chatAvatar()}, ${messageFields()}, ROW_NUMBER() OVER (PARTITION BY s.Z_PK ORDER BY m.ZMESSAGEDATE DESC, m.Z_PK DESC) rn
-        FROM recent r JOIN ZWACHATSESSION s ON s.Z_PK=r.Z_PK JOIN ZWAMESSAGE m ON m.ZCHATSESSION=s.Z_PK ${groupInfoJoin()} ${mediaJoin()} ${memberJoin()} WHERE m.ZTEXT IS NOT NULL)
+        FROM recent r JOIN ZWACHATSESSION s ON s.Z_PK=r.Z_PK JOIN ZWAMESSAGE m ON m.ZCHATSESSION=s.Z_PK ${groupInfoJoin()} ${mediaJoin()} ${memberJoin()} ${parentJoin()} WHERE m.ZTEXT IS NOT NULL)
         SELECT * FROM ranked WHERE rn<=50 AND instr(lower(body),lower(${quote(q)}))>0 ORDER BY date DESC, mid DESC LIMIT ${countLimit(limit, 100)};`);
       const chats = await chatPayload(rows);
       return result({ query: q, count: rows.length, hits: chats.map((chat) => ({ chat, message: chat.lastMessage })) });

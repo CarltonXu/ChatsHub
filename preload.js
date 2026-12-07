@@ -71,6 +71,7 @@ contextBridge.exposeInMainWorld('bridge', {
   wxSearch: (input) => invoke('bridge:wx-search', input),
   wxGroupMembers: (input) => invoke('bridge:wx-group-members', input),
   wxMessageWindow: (input) => invoke('bridge:wx-message-window',input),
+  wxResolveQuote: (input) => request('bridge:wx-resolve-quote', true, [input]),
   onWxSearchProgress: subscribe('bridge:wx-search-progress', (cb, progress) => cb(progress)),
   wxCancelSearch: (id) => invoke('bridge:wx-search-cancel', id),
   wxSummaryContext: (input) => invoke('bridge:wx-summary-context', input),

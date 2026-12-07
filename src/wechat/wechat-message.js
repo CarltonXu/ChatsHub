@@ -184,9 +184,41 @@ function parseWechatMessage(row, isGroup, account = '') {
   const subtype=tag(appHeader(app),'type').trim();
   const refer = type===49&&!['6','19','33','36','47','74','2000','2001'].includes(subtype)?tag(xml,'refermsg'):'';
   const referType = refer && Number(tag(refer,'type'));
+  const referRawContent = refer ? xmlText(tag(refer,'content')) : '';
+  const referXml = referRawContent && /^&lt;(?:\?xml|msg\b|appmsg\b|mmreader\b)/i.test(referRawContent.trim())
+    ? xmlText(referRawContent) : referRawContent;
+  const referSvrid = refer ? recallId(xmlText(tag(refer,'svrid'))) : null;
+  const referApp = refer && referType === 49 ? (tag(referXml,'appmsg') || referXml) : '';
+  const referSubtype = referApp ? tag(appHeader(referApp),'type').trim() : '';
+  const referTitle = referApp ? xmlText(tag(appHeader(referApp),'title') || tag(referApp,'title')).slice(0,240) : '';
+  const referDocSizeRaw = referApp && ['6','74'].includes(referSubtype) ? Number(tag(referApp,'totallen')) : 0;
+  const referDocSize = Number.isSafeInteger(referDocSizeRaw) && referDocSizeRaw > 0 ? referDocSizeRaw : null;
+  const referKind = !refer ? null
+    : referType === 1 ? 'text'
+    : referType === 3 ? 'image'
+    : referType === 34 ? 'audio'
+    : referType === 42 ? 'contact'
+    : referType === 43 ? 'video'
+    : referType === 47 ? 'sticker'
+    : referType === 48 ? 'location'
+    : referType === 49 ? (['6','74'].includes(referSubtype) ? 'document' : referSubtype === '57' ? 'quote' : ['3','5','33','36','51','76'].includes(referSubtype) ? 'link' : referSubtype === '19' ? 'quote' : 'other')
+    : 'other';
+  const referDisplayText = !refer ? ''
+    : referType === 49 && referTitle ? referTitle
+    : types[referType] ? `[${types[referType]}]`
+    : referRawContent.trim().startsWith('<') ? '[引用消息]'
+    : referRawContent;
   const quote = refer ? {
     sender: xmlText(tag(refer,'displayname')).slice(0,160), senderId: [tag(refer,'chatusr'),tag(refer,'fromusr')].map(xmlText).find(validId) || '',
-    text: (types[referType] ? `[${types[referType]}]` : xmlText(tag(refer,'content'))).slice(0,600),
+    text: referDisplayText.slice(0,600),
+  } : null;
+  const quoteMeta = refer ? {
+    type: referKind || 'other',
+    referType: Number.isFinite(referType) ? referType : null,
+    ...(referSvrid && { serverId: referSvrid }),
+    ...(referTitle && { title: referTitle }),
+    ...(referDocSize && { size: referDocSize }),
+    hasMedia: ['image','video','sticker'].includes(referKind),
   } : null;
   const source = fields(row,['msg_source','msgSource','message_source','messageSource','WCDB_CT_msg_source','WCDB_CT_message_source'])[0];
   const mentions = [...new Set(xmlText(tag(decoded(source,true) || content,'atuserlist')).split(/[,;\s]+/u).filter(validId))].slice(0,64);
@@ -201,7 +233,7 @@ function parseWechatMessage(row, isGroup, account = '') {
   if(inferType&&type!==47&&!quote&&!document&&!rich)type=legacyType;
   const label = rich?.label || (type === 49 ? (refer ? '引用消息' : document ? '文件' : '分享消息') : types[type] || '');
   const body = type===1?content:rich?.title||(type===49?xmlText(tag(xml.split(/<refermsg\b/i,1)[0],'title')).slice(0,2000):'');
-  return { type, content, sender, fromMe, quote, mentions, label, body, document, rich, legacyType, legacyBody,
+  return { type, content, sender, fromMe, quote, quoteMeta, mentions, label, body, document, rich, legacyType, legacyBody,
     sticker:type===47?parseSticker(xml,row):null };
 }
 module.exports = { parseWechatMessage, messageContent, messageType, binary };

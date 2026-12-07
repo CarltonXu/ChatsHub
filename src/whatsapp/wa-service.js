@@ -583,7 +583,85 @@ async function startService(opts) {
     };
   }
 
-  async function messageSummary(m, contactCache, source = client, enrichAvatar = true, enrich = true) {
+  function quoteThumbDataUrl(rawBody) {
+    if (typeof rawBody !== 'string') return null;
+    const compact = rawBody.replace(/\s+/g, '');
+    if (compact.length < 32 || compact.length > 32768 || !/^[A-Za-z0-9+/]+=*$/.test(compact)) return null;
+    const mime = compact.startsWith('/9j/') ? 'image/jpeg'
+      : compact.startsWith('iVBORw0KGgo') ? 'image/png'
+      : compact.startsWith('UklGR') ? 'image/webp'
+      : compact.startsWith('R0lGOD') ? 'image/gif'
+      : null;
+    return mime ? `data:${mime};base64,${compact}` : null;
+  }
+
+  async function extractWaQuote(m, contactCache, source, enrich, localMedia = true) {
+    const raw = m?._data;
+    if (!m?.hasQuotedMsg && !raw?.quotedMsg && !raw?.quotedStanzaID) return null;
+    const q = raw?.quotedMsg || {};
+    const stanzaId = typeof raw?.quotedStanzaID === 'string' && raw.quotedStanzaID ? raw.quotedStanzaID.slice(0, 128) : null;
+    const rawPart = raw?.quotedParticipant?._serialized || raw?.quotedParticipant?.$1 || (typeof raw?.quotedParticipant === 'string' ? raw.quotedParticipant : null);
+    const myWid = myInfo?.wid || null;
+    let qSender = q.fromMe || (myWid && rawPart && rawPart === myWid) ? '我' : (q.notifyName || q.pushname || '');
+    if (!qSender && enrich && rawPart && typeof source?.getContactById === 'function') {
+      const cacheKey = `qcontact:${rawPart}`;
+      if (!contactCache.has(cacheKey)) contactCache.set(cacheKey, (async () => {
+        let timer;
+        try {
+          const contact = await Promise.race([source.getContactById(rawPart), new Promise((resolve) => { timer = setTimeout(() => resolve(null), 500); })]);
+          return contact?.name || contact?.pushname || contact?.shortName || contact?.number || '';
+        } catch { return ''; } finally { clearTimeout(timer); }
+      })());
+      qSender = await contactCache.get(cacheKey);
+    }
+    if (!qSender && rawPart) qSender = rawPart.replace(/@.+$/, '');
+    const rawType = String(q.type || 'chat').toLowerCase();
+    const qType = rawType === 'chat' ? 'text'
+      : ['image','video','sticker','document','location'].includes(rawType) ? rawType
+      : rawType === 'gif' ? 'video'
+      : rawType === 'audio' || rawType === 'ptt' ? 'audio'
+      : rawType === 'vcard' || rawType === 'multi_vcard' ? 'contact'
+      : 'other';
+    const mediaKind = ['image','video','sticker'].includes(qType);
+    const filename = qType === 'document' ? path.basename(String(q.filename || q.caption || q.body || '文件')).slice(0, 300) : '';
+    const rawText = mediaKind ? (q.caption || '') : (q.caption || (typeof q.body === 'string' && !quoteThumbDataUrl(q.body) ? q.body : '') || '');
+    const fallback = ({ image:'[图片]', video:'[视频]', audio:'[语音]', sticker:'[表情]', document:filename || '[文件]', location:'[位置]', contact:'[名片]' })[qType] || '[引用消息]';
+    const mediaUrl = localMedia && mediaKind ? quoteThumbDataUrl(q.body) : null;
+    const duration = Number(q.duration);
+    return {
+      sender: qSender || '引用',
+      text: String(rawText || filename || fallback).slice(0, 600),
+      type: qType,
+      ...(stanzaId ? { stanzaId } : {}),
+      ...(filename ? { filename } : {}),
+      ...(mediaUrl ? { mediaUrl } : {}),
+      ...(Number.isFinite(duration) && duration > 0 && duration < 86400 ? { durationMs: Math.round(duration * 1000) } : {}),
+      hasMedia: mediaKind,
+    };
+  }
+
+  function resolveBatchQuotes(items) {
+    const byId = new Map(), byStanza = new Map();
+    for (const item of items) {
+      if (!item?.id) continue;
+      byId.set(item.id, item);
+      const parts = String(item.id).split('_');
+      if (parts.length >= 3 && parts[2]) byStanza.set(parts[2], item);
+    }
+    for (const item of items) {
+      if (!item?.quote) continue;
+      const match = (item.quote.targetId && byId.get(item.quote.targetId)) || (item.quote.stanzaId && byStanza.get(item.quote.stanzaId));
+      if (!match) continue;
+      item.quote.targetId = match.id;
+      if (match.timestamp != null) item.quote.targetTimestamp = match.timestamp;
+      if (match.type && match.type !== 'chat' && item.quote.type === 'other') item.quote.type = match.type;
+      if (match.filename && !item.quote.filename) item.quote.filename = match.filename;
+      if (match.body && (!item.quote.text || /^\[.+\]$/.test(item.quote.text))) item.quote.text = match.body.slice(0, 600);
+      if (match.hasMedia) item.quote.hasMedia = true;
+    }
+  }
+
+  async function messageSummary(m, contactCache, source = client, enrichAvatar = true, enrich = true, localMedia = true) {
     const sender = await resolveWhatsAppSender(source,m,contactCache,enrich);
     let avatarUrl=null;
     if(enrichAvatar && sender.id && typeof sender.contact?.getProfilePicUrl==='function') {
@@ -604,6 +682,7 @@ async function startService(opts) {
         name: contact.name || contact.pushname || contact.shortName || contact.number || null,
       })).filter((item) => item.id && item.name);
     } catch { /* mention metadata is optional */ }
+    const quote = await extractWaQuote(m, contactCache, source, enrich, localMedia);
     return {
       id: m.id ? m.id._serialized : null,
       from: m.from || null,
@@ -619,6 +698,7 @@ async function startService(opts) {
       ...(m.type==='document'&&typeof m.rawData?.filename==='string'?{filename:path.basename(m.rawData.filename).slice(0,300)}:{}),
       timestamp: m.timestamp || null,
       time: m.timestamp ? new Date(m.timestamp * 1000).toISOString() : null,
+      ...(quote ? { quote } : {}),
       mentions,
       mediaDataUrl: null,
     };
@@ -763,10 +843,11 @@ async function startService(opts) {
     for (let end = messages.length; end > 0;) {
       const start = Math.max(0, end - 24);
       const enrich = !recentOnly && Date.now() < metadataDeadline;
-      items.push(...await Promise.all(messages.slice(start, end).reverse().map((m) => messageSummary(m, contactCache, source, !apiPage, enrich))));
+      items.push(...await Promise.all(messages.slice(start, end).reverse().map((m) => messageSummary(m, contactCache, source, !apiPage, enrich, !apiPage))));
       end = start;
     }
     items.reverse();
+    resolveBatchQuotes(items);
     if (!apiPage && !recentOnly && store && store === cache && source === client && !stopping && revision === deltaRevision) {
       try { await store.writeMessages(chatId, items); await updateCacheStats(store); }
       catch (e) { if (store === cache) cacheFailed(e); }
@@ -1166,10 +1247,34 @@ async function startService(opts) {
     async messageContext(chatId, id) {
       if (stopping || clientState !== 'ready') return { ok: false, error: '数据来源还未就绪。' };
       const store = cache, local = desktop;
-      const messages = local ? await local.messageContext(chatId, id) : await store?.messageContext(chatId, id);
+      const stanza = typeof id === 'string' && id.startsWith('stanza:') ? id.slice(7) : '';
+      const matchMsg = (list) => stanza
+        ? list?.find((m) => m.id === stanza || String(m.id || '').split('_')[2] === stanza || String(m.id || '').endsWith(`_${stanza}`))
+        : list?.find((m) => m.id === id);
+      let messages = local ? await local.messageContext(chatId, id) : await store?.messageContext(chatId, id);
       if (stopping || (!local && store !== cache)) return { ok: false, error: '数据来源已切换。' };
-      if (!messages?.some((m) => m.id === id)) return { ok: false, error: '当前数据库或缓存中已找不到这条消息。' };
-      return { ok: true, messages, cached: !local };
+      let target = matchMsg(messages);
+      if (!target && !local && client) {
+        try {
+          const chat = await boundedWeb(() => client.getChatById(chatId));
+          if (chat && chat.id?._serialized === chatId) {
+            const raw = await boundedWeb(() => chat.fetchMessages({ limit: 500 }));
+            const idx = stanza
+              ? raw.findIndex((m) => m.id?.id === stanza || m.id?._serialized === stanza)
+              : raw.findIndex((m) => m.id?._serialized === id);
+            if (idx >= 0) {
+              const slice = raw.slice(Math.max(0, idx - 12), idx + 13);
+              const contactCache = new Map();
+              messages = await Promise.all(slice.map((m) => messageSummary(m, contactCache, client, true, true, true)));
+              resolveBatchQuotes(messages);
+              target = matchMsg(messages);
+              return target ? { ok: true, messages, targetId: target.id, cached: false } : { ok: false, error: '当前数据库或缓存中已找不到这条消息。' };
+            }
+          }
+        } catch { /* fall through to not-found message below */ }
+      }
+      if (!target) return { ok: false, error: '当前数据库或缓存中已找不到这条消息。' };
+      return { ok: true, messages, targetId: target.id, cached: !local };
     },
     backupDesktop: () => !stopping && clientState === 'ready' && desktop ? desktop : null,
     exportDesktopImage: (chatId,id) => !stopping && clientState === 'ready' && desktop ? desktop.exportImage(chatId,id) : null,

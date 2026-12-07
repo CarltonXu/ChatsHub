@@ -1,0 +1,310 @@
+(function (root, factory) {
+  const api = factory();
+  if (typeof module === 'object' && module.exports) module.exports = api;
+  if (root) root.ChatsHubQuote = api;
+})(typeof window !== 'undefined' ? window : globalThis, function () {
+  'use strict';
+
+  const TYPE_LABELS = {
+    image: '图片',
+    video: '视频',
+    sticker: '表情',
+    document: '文件',
+    audio: '语音',
+    location: '位置',
+    contact: '名片',
+    link: '链接',
+  };
+
+  function isSafeMediaUrl(url) {
+    return typeof url === 'string' && /^(?:data:image\/(?:jpeg|png|gif|webp|avif);base64,[A-Za-z0-9+/=\r\n]+|file:\/\/\/.+|chatshub-media:\/\/local\/[a-f0-9]{48})$/i.test(url);
+  }
+
+  function formatDuration(ms) {
+    const sec = Math.max(1, Math.round(Number(ms) / 1000));
+    if (!Number.isFinite(sec) || sec <= 0) return '';
+    if (sec < 60) return `${sec}"`;
+    return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
+  }
+
+  function mediaPlaceholderSvg(type) {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('aria-hidden', 'true');
+    if (type === 'video') {
+      const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+      rect.setAttribute('x', '3'); rect.setAttribute('y', '5'); rect.setAttribute('width', '18'); rect.setAttribute('height', '14'); rect.setAttribute('rx', '3');
+      const poly = document.createElementNS('http://www.w3.org/2000/svg', 'polygon');
+      poly.setAttribute('points', '10 9 16 12 10 15');
+      poly.setAttribute('fill', 'currentColor');
+      poly.setAttribute('stroke', 'none');
+      svg.append(rect, poly);
+    } else {
+      const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+      rect.setAttribute('x', '3'); rect.setAttribute('y', '4'); rect.setAttribute('width', '18'); rect.setAttribute('height', '16'); rect.setAttribute('rx', '3');
+      const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      path.setAttribute('d', 'm6 16 4-4 3 3 3-3 3 4');
+      svg.append(rect, path);
+    }
+    return svg;
+  }
+
+  function fileExtensionLabel(filename) {
+    const match = /\.([a-z0-9]{1,8})$/i.exec(String(filename || ''));
+    if (!match) return '文件';
+    return match[1].slice(0, 4).toUpperCase();
+  }
+
+  let activeMenu = null;
+  let menuCleanup = null;
+
+  function closeQuoteContextMenu() {
+    if (menuCleanup) { menuCleanup(); menuCleanup = null; }
+    if (activeMenu) {
+      activeMenu.hidden = true;
+      activeMenu.replaceChildren();
+    }
+  }
+
+  function openQuoteContextMenu(event, { quote, block, onJump, onPreview, onCopy }) {
+    if (typeof document === 'undefined' || !document.body) return;
+    closeQuoteContextMenu();
+
+    let menu = document.getElementById('quoteContextMenu');
+    if (!menu) {
+      menu = document.createElement('div');
+      menu.id = 'quoteContextMenu';
+      menu.className = 'quote-context-menu';
+      menu.setAttribute('role', 'menu');
+      menu.hidden = true;
+      document.body.appendChild(menu);
+    }
+    activeMenu = menu;
+
+    const addItem = (label, glyph, handler) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'quote-context-item';
+      btn.setAttribute('role', 'menuitem');
+      const icon = document.createElement('span');
+      icon.className = 'quote-context-icon';
+      icon.setAttribute('aria-hidden', 'true');
+      icon.textContent = glyph;
+      const text = document.createElement('span');
+      text.textContent = label;
+      btn.append(icon, text);
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        closeQuoteContextMenu();
+        handler?.();
+      };
+      menu.appendChild(btn);
+    };
+
+    addItem('定位到原始消息', 'Locate', () => onJump?.(quote, block));
+
+    const qType = quote?.type || 'text';
+    if (['image', 'video', 'sticker'].includes(qType) && typeof onPreview === 'function') {
+      const previewLabel = qType === 'video' ? '预览引用视频' : qType === 'sticker' ? '查看引用表情' : '查看引用图片';
+      addItem(previewLabel, 'View', () => onPreview(quote, block));
+    }
+
+    const copyText = quote?.filename || quote?.text || '';
+    if (copyText && typeof onCopy === 'function') {
+      addItem('复制引用内容', 'Copy', () => onCopy(copyText, quote));
+    }
+
+    menu.hidden = false;
+    const x = Number(event?.clientX) || 0;
+    const y = Number(event?.clientY) || 0;
+    const rect = menu.getBoundingClientRect?.() || { width: 176, height: 110 };
+    const maxX = Math.max(8, (window.innerWidth || 800) - (rect.width || 176) - 8);
+    const maxY = Math.max(8, (window.innerHeight || 600) - (rect.height || 110) - 8);
+    menu.style.left = `${Math.max(8, Math.min(x, maxX))}px`;
+    menu.style.top = `${Math.max(8, Math.min(y, maxY))}px`;
+
+    // Use short-label glyphs cleanly
+    for (const icon of menu.querySelectorAll('.quote-context-icon')) {
+      const mode = icon.textContent;
+      icon.textContent = mode === 'Locate' ? '⌖' : mode === 'View' ? '⤢' : '⎘';
+    }
+
+    const onPointerDown = (e) => { if (!menu.contains(e.target)) closeQuoteContextMenu(); };
+    const onKeyDown = (e) => { if (e.key === 'Escape') { e.preventDefault(); closeQuoteContextMenu(); block?.focus?.(); } };
+    const onDismiss = () => closeQuoteContextMenu();
+
+    document.addEventListener('pointerdown', onPointerDown, true);
+    document.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('scroll', onDismiss, true);
+    window.addEventListener('resize', onDismiss);
+    window.addEventListener('blur', onDismiss);
+    menuCleanup = () => {
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      document.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('scroll', onDismiss, true);
+      window.removeEventListener('resize', onDismiss);
+      window.removeEventListener('blur', onDismiss);
+    };
+  }
+
+  function renderQuoteBlock(quote, options = {}) {
+    const baseClass = options.baseClass || 'wx-quote';
+    const formatText = typeof options.formatText === 'function' ? options.formatText : (v) => String(v || '');
+    const qType = quote?.type || 'text';
+    const block = document.createElement('blockquote');
+    block.className = `${baseClass} msg-quote is-${qType}`;
+    block.tabIndex = 0;
+    block.setAttribute('role', 'button');
+    block.title = '点击或右键：定位到原始消息';
+    if (quote?.targetId) block.dataset.quoteTargetId = quote.targetId;
+    if (quote?.targetServerId) block.dataset.quoteServerId = quote.targetServerId;
+    if (quote?.targetTimestamp) block.dataset.quoteTimestamp = String(quote.targetTimestamp);
+    if (quote?.stanzaId) block.dataset.quoteStanzaId = quote.stanzaId;
+    block.dataset.quoteType = qType;
+
+    const main = document.createElement('div');
+    main.className = 'msg-quote-main';
+    const head = document.createElement('div');
+    head.className = 'msg-quote-head';
+
+    const author = document.createElement('strong');
+    author.textContent = quote?.sender || '引用';
+    head.appendChild(author);
+
+    const tagLabel = TYPE_LABELS[qType];
+    if (tagLabel) {
+      const badge = document.createElement('span');
+      badge.className = 'msg-quote-tag';
+      const dur = (qType === 'audio' || qType === 'video') && quote?.durationMs ? ` ${formatDuration(quote.durationMs)}` : '';
+      badge.textContent = `${tagLabel}${dur}`;
+      head.appendChild(badge);
+    }
+
+    const hint = document.createElement('span');
+    hint.className = 'msg-quote-hint';
+    hint.setAttribute('aria-hidden', 'true');
+    hint.textContent = '定位原文 ↗';
+    head.appendChild(hint);
+
+    const content = document.createElement('span');
+    content.className = 'msg-quote-text';
+    const paintText = (q) => {
+      const raw = q?.filename || q?.text || '';
+      const defaultPlaceholder = qType === 'image' ? '图片消息'
+        : qType === 'video' ? '视频消息'
+        : qType === 'sticker' ? '表情消息'
+        : qType === 'audio' ? '语音消息'
+        : qType === 'document' ? '文件附件'
+        : '引用原文不可用';
+      const suppressBracket = ['image','video','sticker','audio'].includes(qType) && /^\[(?:图片|视频|表情|语音)\]$/.test(raw);
+      content.textContent = formatText(suppressBracket || !raw ? defaultPlaceholder : raw);
+    };
+    paintText(quote);
+    main.append(head, content);
+    block.appendChild(main);
+
+    let thumbSlot = null;
+    const paintThumb = (url) => {
+      if (!thumbSlot) return;
+      thumbSlot.replaceChildren();
+      if (isSafeMediaUrl(url)) {
+        quote.mediaUrl = url;
+        const img = document.createElement('img');
+        img.className = 'msg-quote-thumb-img';
+        img.alt = qType === 'video' ? '引用视频预览' : qType === 'sticker' ? '引用表情' : '引用图片';
+        img.loading = 'lazy';
+        img.src = url;
+        img.onerror = () => {
+          thumbSlot.replaceChildren(mediaPlaceholderSvg(qType));
+          if (qType === 'video') appendPlayOverlay(thumbSlot);
+        };
+        thumbSlot.classList.add('has-image');
+        thumbSlot.appendChild(img);
+        if (qType === 'video') appendPlayOverlay(thumbSlot);
+      } else {
+        thumbSlot.classList.remove('has-image');
+        thumbSlot.appendChild(mediaPlaceholderSvg(qType));
+        if (qType === 'video') appendPlayOverlay(thumbSlot);
+      }
+    };
+
+    function appendPlayOverlay(slot) {
+      const play = document.createElement('span');
+      play.className = 'msg-quote-play';
+      play.setAttribute('aria-hidden', 'true');
+      play.textContent = '▶';
+      slot.appendChild(play);
+    }
+
+    if (['image', 'video', 'sticker'].includes(qType)) {
+      thumbSlot = document.createElement('span');
+      thumbSlot.className = `msg-quote-thumb is-${qType}`;
+      paintThumb(quote?.mediaUrl);
+      block.appendChild(thumbSlot);
+    } else if (qType === 'document') {
+      const fileBadge = document.createElement('span');
+      fileBadge.className = 'msg-quote-file-badge';
+      fileBadge.textContent = fileExtensionLabel(quote?.filename || quote?.text);
+      block.appendChild(fileBadge);
+    }
+
+    const updateQuote = (next = {}) => {
+      Object.assign(quote, next);
+      if (quote.targetId) block.dataset.quoteTargetId = quote.targetId;
+      if (quote.targetTimestamp) block.dataset.quoteTimestamp = String(quote.targetTimestamp);
+      paintText(quote);
+      if (next.mediaUrl) paintThumb(next.mediaUrl);
+    };
+
+    block.addEventListener('click', (e) => {
+      e.stopPropagation();
+      options.onJump?.(quote, block);
+    });
+    block.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        e.stopPropagation();
+        options.onJump?.(quote, block);
+      }
+    });
+    block.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      openQuoteContextMenu(e, {
+        quote,
+        block,
+        onJump: options.onJump,
+        onPreview: options.onPreview,
+        onCopy: options.onCopy,
+      });
+    });
+
+    if (typeof options.onHydrate === 'function') {
+      options.onHydrate({ quote, block, setThumb: paintThumb, updateQuote });
+    }
+
+    return block;
+  }
+
+  function copyQuoteText(text, notify) {
+    if (!text) return Promise.resolve(false);
+    const done = () => { notify?.('已复制引用内容。'); return true; };
+    const fail = () => { notify?.('无法复制引用内容。', 'error'); return false; };
+    if (typeof window !== 'undefined' && window.bridge?.copyText) {
+      return Promise.resolve(window.bridge.copyText(text)).then(done, fail);
+    }
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      return Promise.resolve(navigator.clipboard.writeText(text)).then(done, fail);
+    }
+    return Promise.resolve(false);
+  }
+
+  return {
+    TYPE_LABELS,
+    isSafeMediaUrl,
+    copyQuoteText,
+    renderQuoteBlock,
+    openQuoteContextMenu,
+    closeQuoteContextMenu,
+  };
+});

@@ -1109,7 +1109,7 @@ function searchLoadedWaMessages({ q = '', sender = '', type = '', from = 0, unti
   return hits;
 }
 
-function jumpToLoadedWaMessage(id) {
+function jumpToLoadedWaMessage(id, { smooth = false } = {}) {
   if (!id) return false;
   focusedMessageId = id;
   focusScrollPending = false;
@@ -1122,11 +1122,76 @@ function jumpToLoadedWaMessage(id) {
   if (!targetRow) return false;
   targetRow.classList?.add('message-search-hit');
   waMessageEdge?.pause?.();
-  targetRow.scrollIntoView?.({ block: 'center', behavior: 'instant' });
+  targetRow.scrollIntoView?.({ block: 'center', behavior: smooth ? 'smooth' : 'instant' });
   targetRow.tabIndex = -1;
   targetRow.focus?.({ preventScroll: true });
   updateThreadJumps();
   return true;
+}
+
+function findLoadedWaQuoteTargetId(quote) {
+  if (!quote) return null;
+  if (quote.targetId && currentMessages.some((m) => m.id === quote.targetId)) return quote.targetId;
+  if (quote.stanzaId) {
+    const match = currentMessages.find((m) => m.id === quote.stanzaId
+      || String(m.id || '').endsWith(`_${quote.stanzaId}`)
+      || String(m.id || '').includes(`_${quote.stanzaId}_`));
+    if (match?.id) {
+      quote.targetId = match.id;
+      return match.id;
+    }
+  }
+  return quote.targetId || null;
+}
+
+function jumpToWaQuotedMessage(quote) {
+  const matchedId = findLoadedWaQuoteTargetId(quote);
+  if (matchedId && jumpToLoadedWaMessage(matchedId, { smooth: true })) return;
+  const lookupId = quote?.targetId || (quote?.stanzaId ? `stanza:${quote.stanzaId}` : null);
+  if (lookupId && currentChat) {
+    openChat(currentChat, lookupId);
+    return;
+  }
+  notifyApp('未在当前本地记录或缓存中找到被引用的原消息，可能已被删除或尚未同步。');
+}
+
+async function previewWaQuotedMessage(quote) {
+  if (!quote) return;
+  if (quote.type === 'video') {
+    jumpToWaQuotedMessage(quote);
+    return;
+  }
+  const chatId = currentChatId, readyAt = latestStatus?.readyAt;
+  let url = isPreviewImage(quote.mediaUrl) ? quote.mediaUrl : null;
+  const targetId = findLoadedWaQuoteTargetId(quote);
+  if (!url && targetId && latestStatus?.source !== 'desktop' && window.bridge?.readImage) {
+    const r = await window.bridge.readImage({ chatId, readyAt, id: targetId }).catch(() => null);
+    if (currentChatId !== chatId || readyAt !== latestStatus?.readyAt) return;
+    if (r?.ok && isPreviewImage(r.url)) { url = r.url; quote.mediaUrl = url; }
+  }
+  if (!url) {
+    notifyApp('该引用图片暂未缓存，正在定位原始消息。');
+    jumpToWaQuotedMessage(quote);
+    return;
+  }
+  const previewItem = {
+    id: targetId || `quote:${Date.now()}`,
+    type: 'image',
+    senderName: quote.sender || '引用',
+    time: quote.targetTimestamp ? new Date(quote.targetTimestamp * 1000).toISOString() : '',
+    mediaDataUrl: url,
+  };
+  showImage(previewItem, {
+    items: [previewItem],
+    provider: 'whatsapp',
+    name: currentChatName,
+    ...(targetId && latestStatus?.source !== 'desktop' && window.bridge?.readImage ? {
+      loadOriginal: async () => {
+        const res = await window.bridge.readImage({ chatId, readyAt, id: targetId }).catch(() => null);
+        return res?.ok && isPreviewImage(res.url) ? { ok: true, quality: 'high', url: res.url } : null;
+      },
+    } : {}),
+  });
 }
 
 function renderMessages({ preserve = false, anchor = null } = {}) {
@@ -1169,6 +1234,16 @@ function renderMessages({ preserve = false, anchor = null } = {}) {
       ? `<button type="button" class="message-media-button" aria-label="放大图片"><img class="message-media-image" src="${escapeHtml(imageUrl)}" alt="图片消息" loading="lazy"></button>`
       : (m.hasMedia ? (m.type === 'image' && m.id && latestStatus?.source !== 'desktop' ? '<button type="button" class="load-thread-image quiet">读取图片</button>' : `<span class="msg-media">${mediaPlaceholder(m)}</span>`) : '');
     div.innerHTML = `<div class="message-content"><div class="message-header"><span>${escapeHtml(sender)}</span>${number}${when ? `<time class="message-meta-time" datetime="${escapeHtml(date.toISOString())}">${escapeHtml(when)}</time>` : ''}</div><div class="message-bubble">${media}${m.body || !m.hasMedia ? `<div class="body">${formatMessageText(m.body || (m.hasMedia ? '' : '[无文本内容]'), m.mentions)}</div>` : ''}</div></div>`;
+    if (m.quote && window.ChatsHubQuote?.renderQuoteBlock) {
+      const bubbleEl = div.querySelector('.message-bubble');
+      const quoteEl = window.ChatsHubQuote.renderQuoteBlock(m.quote, {
+        baseClass: 'wa-quote',
+        onJump: (q) => jumpToWaQuotedMessage(q),
+        onPreview: (q) => void previewWaQuotedMessage(q),
+        onCopy: (txt) => void window.ChatsHubQuote?.copyQuoteText(txt, notifyApp),
+      });
+      bubbleEl?.prepend?.(quoteEl);
+    }
     const fetchImage = div.querySelector('.load-thread-image');
     if (fetchImage) fetchImage.onclick = () => void loadThreadImage(m, fetchImage);
     const image = div.querySelector('.message-media-button');
@@ -1273,6 +1348,7 @@ async function loadMessages(chat, live = false, refId = null) {
       }
       currentThreadCached = r.cached;
       currentMessages = r.messages;
+      if (r.targetId) focusedMessageId = r.targetId;
       if (r.evidence) $('threadSubtitle').textContent = '摘要原文 · 本次读取的文本';
       threadStage = '';
       $('messageSearch').disabled = false;

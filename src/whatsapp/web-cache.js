@@ -41,8 +41,21 @@ const chatRecord = (chat) => ({ id: chat.id, name: chat.name || null, isGroup: !
     senderName: chat.lastMessage.senderName || null, author: chat.lastMessage.author || null } : null });
 
 function messageRecord(m) {
-  const { id, body, type, timestamp, time, senderName, from, author, fromMe, hasMedia, mentions, filename } = m;
-  return { id, body, type, timestamp, time, senderName, from, author, fromMe, hasMedia, mentions, ...(typeof filename==='string'?{filename:filename.slice(0,300)}:{}) };
+  const { id, body, type, timestamp, time, senderName, from, author, fromMe, hasMedia, mentions, filename, quote } = m;
+  const compactQuote = quote && typeof quote === 'object' ? {
+    sender: quote.sender,
+    text: quote.text,
+    ...(quote.type ? { type: quote.type } : {}),
+    ...(quote.targetId ? { targetId: quote.targetId } : {}),
+    ...(quote.stanzaId ? { stanzaId: quote.stanzaId } : {}),
+    ...(quote.filename ? { filename: quote.filename } : {}),
+    ...(quote.durationMs ? { durationMs: quote.durationMs } : {}),
+    ...(quote.hasMedia ? { hasMedia: true } : {}),
+    ...(typeof quote.mediaUrl === 'string' && quote.mediaUrl.length <= 16384 ? { mediaUrl: quote.mediaUrl } : {}),
+  } : undefined;
+  return { id, body, type, timestamp, time, senderName, from, author, fromMe, hasMedia, mentions,
+    ...(typeof filename==='string'?{filename:filename.slice(0,300)}:{}),
+    ...(compactQuote ? { quote: compactQuote } : {}) };
 }
 
 async function openWebCache(root, account) {
@@ -91,7 +104,11 @@ async function openWebCache(root, account) {
     },
     async messageContext(chatId,id,{before=12,after=12}={}) {
       const older=Number.isInteger(before)&&before>=0&&before<=25?before+1:13, newer=Number.isInteger(after)&&after>=0&&after<=25?after:12;
-      const rows = await run(`WITH anchor AS (SELECT ts,id FROM messages WHERE chat=${literal(chatId)} AND id=${literal(id)}),
+      const stanza = typeof id === 'string' && id.startsWith('stanza:') ? id.slice(7) : '';
+      const anchorWhere = stanza
+        ? `chat=${literal(chatId)} AND (id=${literal(stanza)} OR id LIKE ${literal('%_' + stanza)} OR instr(id,${literal('_' + stanza + '_')})>0) ORDER BY ts DESC, id DESC LIMIT 1`
+        : `chat=${literal(chatId)} AND id=${literal(id)}`;
+      const rows = await run(`WITH anchor AS (SELECT ts,id FROM messages WHERE ${anchorWhere}),
         before AS (SELECT m.ts,m.id,m.data FROM messages m,anchor a WHERE m.chat=${literal(chatId)} AND (m.ts,m.id)<=(a.ts,a.id) ORDER BY m.ts DESC,m.id DESC LIMIT ${older}),
         after AS (SELECT m.ts,m.id,m.data FROM messages m,anchor a WHERE m.chat=${literal(chatId)} AND (m.ts,m.id)>(a.ts,a.id) ORDER BY m.ts,m.id LIMIT ${newer})
         SELECT * FROM before UNION ALL SELECT * FROM after ORDER BY ts,id;`);

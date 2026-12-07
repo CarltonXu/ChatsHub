@@ -1323,7 +1323,150 @@ function bindWechat() {
     }
     else void chats();
   };
-  function fillWechatBody(element, message) {
+  async function resolveWechatQuote(quote, chat, message, connectionId) {
+    if (!quote || quote.targetId || !quote.targetServerId || !window.bridge?.wxResolveQuote) return quote;
+    const cacheKey = `${connectionId}:${chat.id}:${quote.targetServerId}`;
+    if (resolvedQuoteCache.has(cacheKey)) {
+      const hit = resolvedQuoteCache.get(cacheKey);
+      if (hit) Object.assign(quote, hit);
+      return quote;
+    }
+    const res = await window.bridge.wxResolveQuote({
+      chatId: chat.id,
+      serverId: quote.targetServerId,
+      maxTimestamp: quote.maxTimestamp || message?.timestamp,
+      connectionId,
+    }).catch(() => null);
+    if (res?.found && res.targetId) {
+      const patch = {
+        targetId: res.targetId,
+        targetTimestamp: res.targetTimestamp,
+        ...(res.type && res.type !== 'other' ? { type: res.type } : {}),
+        ...(res.text && (!quote.text || /^\[.+\]$/.test(quote.text)) ? { text: res.text } : {}),
+        ...(res.filename ? { filename: res.filename } : {}),
+        ...(res.durationMs ? { durationMs: res.durationMs } : {}),
+        ...(res.hasMedia ? { hasMedia: true } : {}),
+      };
+      resolvedQuoteCache.set(cacheKey, patch);
+      Object.assign(quote, patch);
+    } else {
+      resolvedQuoteCache.set(cacheKey, null);
+    }
+    return quote;
+  }
+  async function loadWechatQuoteMediaUrl(quote, chat, connectionId, quality = 'preview') {
+    if (!quote?.targetId || !chat?.id || !connectionId) return null;
+    const qType = quote.type || 'image';
+    const mediaKey = JSON.stringify([connectionId, chat.id, quote.targetId]);
+    if (quality === 'preview' && qType !== 'video') {
+      const cached = mediaCache.get(mediaKey);
+      if (cached?.url) return { url: cached.url, quality: cached.quality };
+    }
+    if (qType === 'image' && window.bridge?.wxImage) {
+      const r = await window.bridge.wxImage({
+        id: quote.targetId,
+        chatId: chat.id,
+        connectionId,
+        timestamp: quote.targetTimestamp,
+        ...(quality === 'original' ? { quality: 'original' } : {}),
+      }, true).catch(() => null);
+      if (r?.ok && /^data:image\/(jpeg|png|gif|webp);base64,/i.test(r.url)) {
+        mediaCache.set(mediaKey, { url: r.url, quality: r.quality });
+        return { url: r.url, quality: r.quality };
+      }
+      return null;
+    }
+    if (qType === 'sticker' && window.bridge?.wxSticker) {
+      const r = await window.bridge.wxSticker({ id: quote.targetId, chatId: chat.id, connectionId, timestamp: quote.targetTimestamp }, true).catch(() => null);
+      if (r?.ok && /^data:image\/(jpeg|png|gif|webp);base64,/i.test(r.url)) {
+        mediaCache.set(mediaKey, { url: r.url, quality: 'standard' });
+        return { url: r.url, quality: 'standard' };
+      }
+      return null;
+    }
+    if (qType === 'video' && window.bridge?.wxVideo) {
+      const r = await window.bridge.wxVideo({ id: quote.targetId, chatId: chat.id, connectionId, timestamp: quote.targetTimestamp }, true).catch(() => null);
+      const local = /^chatshub-media:\/\/local\/[a-f0-9]{48}$/;
+      if (r?.ok && local.test(r.poster || '')) return { url: r.poster, quality: 'preview', videoResult: r };
+      return r?.ok ? { url: null, videoResult: r } : null;
+    }
+    return null;
+  }
+  async function jumpToWechatQuote(quote, chat, message) {
+    const connectionId = status?.connectionId;
+    if (!chat || !connectionId || !status?.connected) return;
+    if (!quote.targetId && quote.targetServerId) {
+      $('wxMessageNote').textContent = '正在查找被引用的原始消息…';
+      await resolveWechatQuote(quote, chat, message, connectionId);
+    }
+    if (status?.connectionId !== connectionId || selected?.id !== chat.id) return;
+    if (!quote.targetId) {
+      notifyApp('未在当前本地记录中找到被引用的原消息，可能已被删除或尚未同步。');
+      $('wxMessageNote').textContent = historyWindow
+        ? '当前浏览上下文记录 · 可回到最新消息'
+        : `微信本机 · 已加载 ${seen.size} 条消息，不代表完整历史`;
+      return;
+    }
+    const existing = [...stack.children].find((node) => node.dataset?.messageId === quote.targetId);
+    if (existing) {
+      for (const node of stack.querySelectorAll('.wx-search-jump-target')) node.classList.remove('wx-search-jump-target');
+      edge.pause();
+      existing.classList.add('wx-search-jump-target');
+      existing.tabIndex = -1;
+      existing.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+      existing.focus?.({ preventScroll: true });
+      updateLatestJump();
+      $('wxMessageNote').textContent = '已定位到被引用的原始消息。';
+      return;
+    }
+    if (!window.bridge?.wxMessageWindow) {
+      notifyApp('当前来源不支持跨页定位原文。');
+      return;
+    }
+    $('wxMessageNote').textContent = '正在加载原始消息上下文…';
+    const result = await window.bridge.wxMessageWindow({
+      chatId: chat.id,
+      id: quote.targetId,
+      timestamp: quote.targetTimestamp,
+      connectionId,
+    }).catch(() => null);
+    if (status?.connectionId !== connectionId || selected?.id !== chat.id) return;
+    if (result?.ok) showMessageWindow(chat, result);
+    else notifyApp(result?.error || '未能定位到被引用的原消息，可能已被撤回或超出本地记录范围。');
+  }
+  async function previewWechatQuote(quote, chat, message) {
+    const connectionId = status?.connectionId;
+    if (!chat || !connectionId || !status?.connected) return;
+    if (!quote.targetId && quote.targetServerId) await resolveWechatQuote(quote, chat, message, connectionId);
+    if (status?.connectionId !== connectionId || selected?.id !== chat.id) return;
+    if (quote.type === 'video') {
+      await jumpToWechatQuote(quote, chat, message);
+      return;
+    }
+    let url = quote.mediaUrl, quality = 'preview';
+    if (!url && quote.targetId) {
+      const loaded = await loadWechatQuoteMediaUrl(quote, chat, connectionId, 'preview');
+      if (loaded?.url) { url = loaded.url; quality = loaded.quality || quality; }
+    }
+    if (!url) {
+      notifyApp('引用媒体暂未在本地缓存中可用，正在尝试定位原消息。');
+      await jumpToWechatQuote(quote, chat, message);
+      return;
+    }
+    const item = {
+      id: quote.targetId || `${message.id}:quote`,
+      type: 'image',
+      senderName: quote.sender || '引用',
+      time: quote.targetTimestamp ? new Date(quote.targetTimestamp * 1000).toISOString() : '',
+      mediaDataUrl: url,
+      imageQuality: quality,
+    };
+    const loadOriginal = quote.type === 'image' && quote.targetId && window.bridge?.wxImage
+      ? () => window.bridge.wxImage({ id: quote.targetId, chatId: chat.id, connectionId, timestamp: quote.targetTimestamp, quality: 'original' })
+      : null;
+    showImage(item, { items: [item], provider: 'wechat', name: chat.name || chat.id, loadOriginal });
+  }
+  function fillWechatBody(element, message, chat = selected) {
     let text = message.body || (message.type === 'chat' ? '文本暂不可读' : message.label || ({ audio: '语音 · 暂不支持播放', video: '视频 · 暂不支持播放', sticker: '表情 · 暂不支持预览' })[message.type] || '未支持的消息类型');
     if (['audio','video','sticker'].includes(message.type) && !message.body) text = `${message.label || text.split(' · ')[0]} · 暂不可${message.type === 'sticker' ? '预览' : '播放'}`;
     const map = new Map((message.mentions || []).map(({ id, name }) => [id, name]));
@@ -1338,10 +1481,50 @@ function bindWechat() {
       element.append(line);
     }
     if (message.quote) {
-      const block = document.createElement('blockquote'); block.className = 'wx-quote';
-      const author = document.createElement('strong'); author.textContent = message.quote.sender || '引用';
-      const content = document.createElement('span'); content.textContent = wechatEmojiText(message.quote.text || '引用原文不可用');
-      block.append(author, content); element.append(block);
+      const connectionId = status?.connectionId;
+      if (window.ChatsHubQuote?.renderQuoteBlock) {
+        const block = window.ChatsHubQuote.renderQuoteBlock(message.quote, {
+          baseClass: 'wx-quote',
+          formatText: wechatEmojiText,
+          onJump: (q) => void jumpToWechatQuote(q, chat, message),
+          onPreview: (q) => void previewWechatQuote(q, chat, message),
+          onCopy: (txt) => void window.ChatsHubQuote?.copyQuoteText(txt, notifyApp),
+          onHydrate: ({ quote, block: quoteEl, setThumb, updateQuote }) => {
+            if (!chat || !connectionId) return;
+            if (!quote.targetId && quote.targetServerId && resolvedQuoteCache.has(`${connectionId}:${chat.id}:${quote.targetServerId}`)) {
+              const hit = resolvedQuoteCache.get(`${connectionId}:${chat.id}:${quote.targetServerId}`);
+              if (hit) updateQuote(hit);
+            }
+            if (quote.targetId && ['image', 'sticker'].includes(quote.type)) {
+              const cached = mediaCache.get(JSON.stringify([connectionId, chat.id, quote.targetId]));
+              if (cached?.url) { setThumb(cached.url); return; }
+            }
+            const needsResolve = !quote.targetId && !!quote.targetServerId;
+            const needsThumb = !quote.mediaUrl && ['image', 'video', 'sticker'].includes(quote.type) && (!!quote.targetId || needsResolve);
+            if (!needsResolve && !needsThumb) return;
+            quoteHydrations.set(quoteEl, async () => {
+              if (!quoteEl.isConnected || status?.connectionId !== connectionId || selected?.id !== chat.id) return;
+              if (needsResolve) {
+                const beforeId = quote.targetId;
+                await resolveWechatQuote(quote, chat, message, connectionId);
+                if (!quoteEl.isConnected || status?.connectionId !== connectionId || selected?.id !== chat.id) return;
+                if (quote.targetId && quote.targetId !== beforeId) updateQuote(quote);
+              }
+              if (quote.targetId && !quote.mediaUrl && ['image', 'video', 'sticker'].includes(quote.type)) {
+                const loaded = await loadWechatQuoteMediaUrl(quote, chat, connectionId, 'preview');
+                if (loaded?.url && quoteEl.isConnected && status?.connectionId === connectionId && selected?.id === chat.id) setThumb(loaded.url);
+              }
+            });
+            quoteObserver?.observe?.(quoteEl);
+          },
+        });
+        element.append(block);
+      } else {
+        const block = document.createElement('blockquote'); block.className = 'wx-quote';
+        const author = document.createElement('strong'); author.textContent = message.quote.sender || '引用';
+        const content = document.createElement('span'); content.textContent = wechatEmojiText(message.quote.text || '引用原文不可用');
+        block.append(author, content); element.append(block);
+      }
     }
   }
   function renderWechatRich(body,chat,message) {
@@ -1638,7 +1821,7 @@ function bindWechat() {
     sender.textContent = m.senderName || (m.fromMe ? '我' : c.isGroup ? '未知成员' : c.name);
     if (m.type==='audio' && window.bridge.wxVoice) renderWechatVoice(body,c,m);
     else if (m.type==='document' && window.bridge.wxDocument) renderWechatDocument(body,c,m);
-    else if (!m.rich || !renderWechatRich(body,c,m)) fillWechatBody(body, m);
+    else if (!m.rich || !renderWechatRich(body,c,m)) fillWechatBody(body, m, c);
     header.append(sender);
     if (timeIso) {
       const time = document.createElement('time');
@@ -1879,8 +2062,18 @@ function bindWechat() {
       armLive();
     }
   }
-  const media = new Map(), mediaQueue = [];
+  const media = new Map(), mediaQueue = [], quoteHydrations = new Map(), resolvedQuoteCache = new Map();
   let pumping = false, toRetry = null, mediaBusy = false, creds = null;
+  const quoteObserver = typeof IntersectionObserver === 'function' ? new IntersectionObserver((entries) => {
+    if (currentPage !== 'chats' || wx.hidden) return;
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue;
+      const run = quoteHydrations.get(entry.target);
+      quoteObserver.unobserve(entry.target);
+      quoteHydrations.delete(entry.target);
+      if (run) void run();
+    }
+  }, { root: stream, rootMargin: '160px 0px' }) : null;
   const observer = new IntersectionObserver((entries) => {
     if (currentPage !== 'chats' || wx.hidden) return;
     for (const entry of entries) {
@@ -1893,6 +2086,8 @@ function bindWechat() {
     stopWechatVoice?.();
     for (const video of stream.querySelectorAll?.('video') || []) { video.pause(); video.removeAttribute('src'); video.load(); }
     if (viewerScope?.provider === 'wechat' && $('imageViewer').open) $('imageViewer').close();
+    window.ChatsHubQuote?.closeQuoteContextMenu?.();
+    quoteObserver?.disconnect?.(); quoteHydrations.clear();
     observer.disconnect(); media.clear(); mediaQueue.length = 0; toRetry = null;
     $('wxMediaReturn').hidden = true;
   }

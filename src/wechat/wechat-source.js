@@ -54,7 +54,17 @@ function message(row, groupId, names, avatars, parsed, groupNames) {
   const { type, sender, body, fromMe, label } = parsed;
   const display = (id) => groupNames?.get(id) || names.get(id);
   const senderName = display(sender) || value(row, ['sender_name','senderName','senderNickname','displayName']) || sender || null;
-  const quote = parsed.quote ? { sender: parsed.quote.sender || display(parsed.quote.senderId) || parsed.quote.senderId, text: parsed.quote.text } : null;
+  const quoteMeta = parsed.quoteMeta;
+  const quote = parsed.quote ? {
+    sender: parsed.quote.sender || display(parsed.quote.senderId) || parsed.quote.senderId,
+    text: parsed.quote.text,
+    ...(quoteMeta?.type ? { type: quoteMeta.type } : {}),
+    ...(quoteMeta?.serverId ? { targetServerId: quoteMeta.serverId } : {}),
+    ...(quoteMeta?.title ? { title: quoteMeta.title } : {}),
+    ...(quoteMeta?.type === 'document' && quoteMeta?.title ? { filename: quoteMeta.title } : {}),
+    ...(quoteMeta?.size ? { fileSize: quoteMeta.size } : {}),
+    ...(quoteMeta?.hasMedia ? { hasMedia: true } : {}),
+  } : null;
   const mentions = parsed.mentions.map((id) => ({ id, name: id === 'notify@all' ? '所有人' : display(id) || '' })).filter(({ name }) => name);
   const server = value(row, ['server_id','serverId','svr_id','msg_svr_id','WCDB_CT_server_id']);
   const local=value(row,['local_id','localId','id','WCDB_CT_local_id']);
@@ -247,6 +257,47 @@ async function createWechatSource({ directory, resources, staging, key, reader, 
       }
       return record;
     }
+    const serverMessages = new Map(), missingQuotes = new Set();
+    const quoteTypeOf = (item) => item.type === 'chat' ? 'text'
+      : ['image','video','audio','sticker','document','quote'].includes(item.type) ? item.type
+      : item.rich?.kind === 'contact' ? 'contact'
+      : item.rich?.kind === 'location' ? 'location'
+      : item.rich ? 'link'
+      : 'other';
+    const recordServerMessage = (chatId, row, item) => {
+      const raw = value(row, ['chatsHubExactServerId']) || value(row, ['server_id','serverId','svr_id','msg_svr_id','WCDB_CT_server_id']);
+      if (!/^[1-9]\d{0,24}$/.test(raw)) return;
+      const key = `${chatId}:${raw}`;
+      const text = item.body || item.attachment?.name || item.rich?.title || '';
+      serverMessages.set(key, {
+        id: item.id,
+        timestamp: item.timestamp,
+        type: quoteTypeOf(item),
+        ...(text ? { text: text.slice(0, 600) } : {}),
+        ...(item.attachment?.name ? { filename: item.attachment.name } : {}),
+        ...(item.attachment?.size ? { fileSize: item.attachment.size } : {}),
+        ...(item.durationMs ? { durationMs: item.durationMs } : {}),
+        ...(item.type === 'image' || item.type === 'video' || item.type === 'sticker' ? { hasMedia: true } : {}),
+      });
+      missingQuotes.delete(key);
+      if (serverMessages.size > 4000) serverMessages.delete(serverMessages.keys().next().value);
+    };
+    const enrichQuoteTarget = (chatId, item) => {
+      if (!item.quote?.targetServerId) return;
+      const hit = serverMessages.get(`${chatId}:${item.quote.targetServerId}`);
+      if (hit) {
+        item.quote.targetId = hit.id;
+        item.quote.targetTimestamp = hit.timestamp;
+        if (hit.type && hit.type !== 'other') item.quote.type = hit.type;
+        if (hit.text && (!item.quote.text || /^\[(?:分享消息|引用消息|链接)\]$/.test(item.quote.text))) item.quote.text = hit.text;
+        if (hit.filename) item.quote.filename = hit.filename;
+        if (hit.fileSize) item.quote.fileSize = hit.fileSize;
+        if (hit.durationMs) item.quote.durationMs = hit.durationMs;
+        if (hit.hasMedia) item.quote.hasMedia = true;
+      } else if (item.timestamp && !item.quote.maxTimestamp) {
+        item.quote.maxTimestamp = item.timestamp;
+      }
+    };
     let chats, ids;
     const names = new Map();
     const hydrate = async (usernames, lookup = query, store=names, strict=false) => {
@@ -343,8 +394,10 @@ async function createWechatSource({ directory, resources, staging, key, reader, 
             stickers.set(item.id, { ...parsed[index].sticker, chatId: id });
             if (!retainMedia) while (stickers.size > 800) stickers.delete(stickers.keys().next().value);
           }
+          recordServerMessage(id, row, item);
           return item;
         }).sort((a,b) => (a.timestamp || 0) - (b.timestamp || 0));
+        for (const item of messages) enrichQuoteTarget(id, item);
         const hasMore = rows.length > limit;
         const oldest = page.length ? messageTime(page.at(-1)) : null;
         // WCDB's descending range is inclusive; only skip messages tied on the
@@ -959,6 +1012,12 @@ async function createWechatSource({ directory, resources, staging, key, reader, 
           },
         };
       },
+      async ensureSticker(id, chatId, timestamp) {
+        if (!stickers.has(id) && direct && ids.has(chatId) && Number.isInteger(timestamp) && timestamp > 0 && timestamp < 2147483647) {
+          await readMessages(chatId, 100, 0, { range: { from: timestamp, until: timestamp + 1 } });
+        }
+        return this.sticker(id, chatId);
+      },
       document(id, chatId) {
         const record = documents.get(id);
         if (!record || record.chatId !== chatId) throw new Error('document_reference_missing');
@@ -997,6 +1056,32 @@ async function createWechatSource({ directory, resources, staging, key, reader, 
         if (!active || !direct || !record || record.chatId !== chatId) throw new Error('video_reference_missing');
         if(refresh)for(const digest of record.ids)videoHardlinks.delete(digest);
         return locateWechatVideo(root,record,resolveVideoMapping,undefined,{index:videoIndex,refresh,maxCandidates:3});
+      },
+      async resolveQuote(chatId, serverId, maxTimestamp) {
+        if (!ids.has(chatId)) await readConversations('all', 0, { refresh: true }).catch(() => {});
+        if (!ids.has(chatId) || !/^[1-9]\d{0,24}$/.test(serverId || '')) return { ok: true, found: false };
+        const cacheKey = `${chatId}:${serverId}`;
+        if (serverMessages.has(cacheKey)) return { ok: true, found: true, ...serverMessages.get(cacheKey) };
+        if (missingQuotes.has(cacheKey)) return { ok: true, found: false };
+        const upper = Number.isSafeInteger(maxTimestamp) && maxTimestamp > 0 && maxTimestamp < 2147483647 ? maxTimestamp : 0;
+        let offset = 0, anchor = null;
+        const maxSteps = direct ? 30 : 2;
+        for (let step = 0; step < maxSteps; step++) {
+          const opts = direct
+            ? { includeAvatars: false, anchor, ...(upper ? { range: { until: upper + 1 } } : {}) }
+            : { includeAvatars: false };
+          const page = await readMessages(chatId, 100, offset, opts);
+          if (!page?.ok) break;
+          if (serverMessages.has(cacheKey)) return { ok: true, found: true, ...serverMessages.get(cacheKey) };
+          if (page.nextOffset == null || page.nextOffset <= offset) break;
+          if (direct && anchor && page.nextAnchor && page.nextAnchor.before === anchor.before && page.nextAnchor.skip <= anchor.skip) break;
+          offset = page.nextOffset;
+          anchor = page.nextAnchor || null;
+          if (direct && !anchor) break;
+        }
+        missingQuotes.add(cacheKey);
+        if (missingQuotes.size > 1000) missingQuotes.delete(missingQuotes.values().next().value);
+        return { ok: true, found: false };
       },
       readSummaryHistory: (id, range, cap, progress, signal) => readWechatSummaryHistory(readMessages, id, range, cap, progress, signal),
       stop,

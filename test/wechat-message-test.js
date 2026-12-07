@@ -97,3 +97,19 @@ const channelMsg = parseWechatMessage({ local_type: 49, content: '<appmsg><type>
 assert.equal(channelMsg.rich.kind, 'channel');
 assert.equal(channelMsg.rich.label, '视频号');
 assert.equal(channelMsg.rich.publisher, '官方频道');
+
+const imgQuote = parseWechatMessage({ local_type: 49, content: '<appmsg><type>57</type><title>这张好看</title><refermsg><type>3</type><svrid>9000123456789</svrid><displayname>Alice</displayname><content/></refermsg></appmsg>' }, false);
+assert.equal(imgQuote.quoteMeta.type, 'image');
+assert.equal(imgQuote.quoteMeta.serverId, '9000123456789');
+assert.equal(imgQuote.quoteMeta.hasMedia, true);
+assert.equal(imgQuote.quote.text, '[图片]');
+
+const videoQuote = parseWechatMessage({ local_type: 49, content: '<appmsg><type>57</type><title>看这段</title><refermsg><type>43</type><svrid>9000123456790</svrid><displayname>Bob</displayname></refermsg></appmsg>' }, true);
+assert.equal(videoQuote.quoteMeta.type, 'video');
+assert.equal(videoQuote.quoteMeta.hasMedia, true);
+
+const fileQuote = parseWechatMessage({ local_type: 49, content: '<appmsg><type>57</type><title>已查收</title><refermsg><type>49</type><svrid>9000123456791</svrid><displayname>Carol</displayname><content>&lt;appmsg&gt;&lt;type&gt;6&lt;/type&gt;&lt;title&gt;Q4预算.xlsx&lt;/title&gt;&lt;appattach&gt;&lt;totallen&gt;4096&lt;/totallen&gt;&lt;/appattach&gt;&lt;/appmsg&gt;</content></refermsg></appmsg>' }, true);
+assert.equal(fileQuote.quoteMeta.type, 'document');
+assert.equal(fileQuote.quoteMeta.title, 'Q4预算.xlsx');
+assert.equal(fileQuote.quoteMeta.size, 4096);
+assert.equal(fileQuote.quote.text, 'Q4预算.xlsx');
