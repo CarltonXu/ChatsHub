@@ -446,7 +446,7 @@ function bindWechat() {
     isActiveView: () => currentPage === 'chats' && !wx.hidden && !!selected,
     onCopy: (rows) => {
       const txt = window.ChatsHubThreadTools.formatSelectedTranscript(rows);
-      void window.ChatsHubQuote?.copyQuoteText(txt, (msg, kind) => notifyApp(msg === '已复制引用内容。' ? `已复制 ${rows.length} 条对话文本。` : msg, kind));
+      void window.ChatsHubQuote?.copyQuoteText(txt, (msg, kind) => notifyApp(msg === '已复制引用内容。' ? (rows.length > 1 ? `已复制 ${rows.length} 条对话文本。` : '已复制消息内容。') : msg, kind));
     },
     onAskAi: (rows) => {
       if (!selected || !rows.length) return;
@@ -458,14 +458,8 @@ function bindWechat() {
       if (!selected || !rows.length || !status?.connectionId) return;
       openArchiveExport({ provider: 'wechat', chatId: selected.id, readyAt: status.connectionId, title: `${selected.name}（精选 ${rows.length} 条）`, source: '微信本机', messages: rows });
     },
+    onJumpQuote: (q, msg) => void jumpToWechatQuote(q, selected, msg),
   });
-  if ($('wxMultiSelect')) {
-    $('wxMultiSelect').onclick = () => {
-      if (!selected || !wxSelection) return;
-      wxSelection.toggle();
-      $('wxMultiSelect').setAttribute('aria-pressed', String(wxSelection.isEnabled()));
-    };
-  }
   if ($('wxDateJump')) {
     $('wxDateJump').onclick = () => {
       const connectionId = status?.connectionId, chat = selected;
@@ -477,55 +471,8 @@ function bindWechat() {
           const r = await window.bridge.wxDateWindow({ chatId: chat.id, startTs, endTs, connectionId }).catch(() => null);
           if (status?.connectionId !== connectionId || selected?.id !== chat.id) return;
           if (!r?.ok) { notifyApp(r?.error || '所选日期暂无本机记录。'); return; }
-          showMessageWindow(chat, r);
+          showMessageWindow(chat, r, { dateJump: true });
           $('wxMessageNote').textContent = r.matchedExactDay ? `已定位到 ${dateLabel} 的首条消息` : `所选日期无消息，已定位到 ${dateLabel} 之前最近的记录`;
-        },
-      });
-    };
-  }
-  if ($('wxMediaDrawer')) {
-    $('wxMediaDrawer').onclick = () => {
-      const connectionId = status?.connectionId, chat = selected;
-      if (!chat || !connectionId || !window.bridge?.wxChatMedia) return;
-      window.ChatsHubThreadTools?.openMediaDrawer?.({
-        title: chat.name || chat.id,
-        fetchMedia: ({ category, cursor }) => window.bridge.wxChatMedia({ chatId: chat.id, category, limit: 80, cursor, connectionId }),
-        loadThumb: async (item) => {
-          if (status?.connectionId !== connectionId || selected?.id !== chat.id) return null;
-          if (item.type === 'image' && window.bridge?.wxImage) {
-            const key = JSON.stringify([connectionId, chat.id, item.id]);
-            if (mediaCache.get(key)?.url) return mediaCache.get(key).url;
-            const res = await window.bridge.wxImage({ id: item.id, chatId: chat.id, connectionId, timestamp: item.timestamp }, true).catch(() => null);
-            if (res?.ok && /^data:image\//i.test(res.url)) { mediaCache.set(key, { url: res.url, quality: res.quality }); return res.url; }
-          } else if (item.type === 'video' && window.bridge?.wxVideo) {
-            const res = await window.bridge.wxVideo({ id: item.id, chatId: chat.id, connectionId, timestamp: item.timestamp }, true).catch(() => null);
-            if (res?.ok && /^chatshub-media:\/\/local\/[a-f0-9]{48}$/.test(res.poster || '')) return res.poster;
-          }
-          return null;
-        },
-        onLocate: async (item) => {
-          if (status?.connectionId !== connectionId || selected?.id !== chat.id) return;
-          const existing = [...stack.children].find((n) => n.dataset?.messageId === item.id);
-          if (existing) {
-            for (const n of stack.querySelectorAll('.wx-search-jump-target')) n.classList.remove('wx-search-jump-target');
-            edge.pause(); existing.classList.add('wx-search-jump-target'); existing.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
-            return;
-          }
-          const r = await window.bridge.wxMessageWindow({ chatId: chat.id, id: item.id, timestamp: item.timestamp, connectionId }).catch(() => null);
-          if (status?.connectionId === connectionId && selected?.id === chat.id && r?.ok) showMessageWindow(chat, r);
-          else notifyApp(r?.error || '未能定位到该消息位置。');
-        },
-        onPreview: async (item) => {
-          const key = JSON.stringify([connectionId, chat.id, item.id]);
-          let url = mediaCache.get(key)?.url;
-          if (!url && window.bridge?.wxImage) {
-            const res = await window.bridge.wxImage({ id: item.id, chatId: chat.id, connectionId, timestamp: item.timestamp }, true).catch(() => null);
-            if (res?.ok) url = res.url;
-          }
-          if (!url) return;
-          const imgItem = { ...item, mediaDataUrl: url, time: item.timestamp ? new Date(item.timestamp * 1000).toISOString() : '' };
-          showImage(imgItem, { items: [imgItem], provider: 'wechat', name: chat.name || chat.id,
-            loadOriginal: () => window.bridge.wxImage({ id: item.id, chatId: chat.id, connectionId, timestamp: item.timestamp, quality: 'original' }) });
         },
       });
     };
@@ -1752,7 +1699,7 @@ function bindWechat() {
     if(!result?.ok||status?.connectionId!==connection)return false;
     openWechat();showMessageWindow(chat,result);return true;
   };
-  function showMessageWindow(chat,result){
+  function showMessageWindow(chat,result,{dateJump=false}={}){
     if(typeof closeSummaryPane==='function')closeSummaryPane();
     const connection=status?.connectionId, previous=selected?.id;
     if(previous&&previous!==chat.id)rememberThread(connection,previous);
@@ -1773,6 +1720,7 @@ function bindWechat() {
     const target=[...stack.children].find(node=>node.dataset.messageId===result.targetId);
     if(target){
       target.classList.add('wx-search-jump-target');target.tabIndex=-1;
+      window.ChatsHubThreadTools?.highlightLocatedRow?.(stack,target,{dateJump});
       target.scrollIntoView?.({block:'center',behavior:'instant'});target.focus({preventScroll:true});
     }else $('wxMessageNote').textContent='已打开原会话位置；该消息可能已撤回。';
     updateLatestJump();
@@ -2179,9 +2127,9 @@ function bindWechat() {
     for (const video of stream.querySelectorAll?.('video') || []) { video.pause(); video.removeAttribute('src'); video.load(); }
     if (viewerScope?.provider === 'wechat' && $('imageViewer').open) $('imageViewer').close();
     window.ChatsHubQuote?.closeQuoteContextMenu?.();
+    window.ChatsHubThreadTools?.closeMessageContextMenu?.();
     window.ChatsHubThreadTools?.closeDatePopover?.();
     wxSelection?.setEnabled?.(false);
-    if ($('wxMultiSelect')) $('wxMultiSelect').setAttribute('aria-pressed', 'false');
     quoteObserver?.disconnect?.(); quoteHydrations.clear();
     observer.disconnect(); media.clear(); mediaQueue.length = 0; toRetry = null;
     $('wxMediaReturn').hidden = true;

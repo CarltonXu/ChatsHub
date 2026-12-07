@@ -34,12 +34,12 @@ assert.match(css,/\.chat-workspace \{ grid-template-columns: minmax\(0,1fr\); \}
 
 const rail = html.match(/<nav aria-label="工作台导航">([\s\S]*?)<\/nav>/)[1];
 const railNames = [...rail.matchAll(/<button class="nav-item(?: active)?"[^>]*title="([^"]+)" aria-label="\1">/g)].map(([, name]) => name);
-assert.deepEqual(railNames,['会话','空间','任务','API','日志','设置']);
-assert.doesNotMatch(rail,/<span>(?:会话|空间|任务|API|日志|设置)<\/span>/);
+assert.deepEqual(railNames,['会话','智能','空间','任务','API','日志','设置']);
+assert.doesNotMatch(rail,/<span>(?:会话|智能|空间|任务|API|日志|设置)<\/span>/);
 assert.match(rail,/class="nav-badge" id="exportTaskBadge"/);
 assert.match(css,/\.nav-badge \{ position:absolute;/);
-assert.equal([...rail.matchAll(/class="nav-outline"/g)].length,6);
-assert.equal([...rail.matchAll(/class="nav-solid"/g)].length,6);
+assert.equal([...rail.matchAll(/class="nav-outline"/g)].length,7);
+assert.equal([...rail.matchAll(/class="nav-solid"/g)].length,7);
 assert.match(css,/\.nav-item svg \{ width: 24px; height: 24px;/);
 assert.match(css,/#sidebar \.nav-item\.active \.nav-solid \{[^}]*fill: var\(--ui-accent\); stroke: none/);
 assert.match(css,/#sidebar \.nav-solid \{ display: none; \}/);
@@ -147,7 +147,7 @@ assert.match(html,/<input type="checkbox" id="chkAutoLaunch" class="toggle-switc
 assert.match(css,/input\.toggle-switch:checked/);
 assert.match(css,/\.launch-settings \{ margin-block-start: var\(--workspace-section-gap\)/);
 assert.match(css,/\.settings-access-footer \{ padding-block: 16px var\(--workspace-section-gap\)/);
-assert.equal([...html.matchAll(/class="(?:app-titlebar )?workspace-header" data-window-drag/g)].length,5);
+assert.equal([...html.matchAll(/class="(?:app-titlebar )?workspace-header" data-window-drag/g)].length,6);
 assert.doesNotMatch(html,/id="taskCenterList"|id="recordDetailDialog"|id="apiAuditMoreFilters"|capsule-switch/);
 assert.doesNotMatch(html,/id="btn(?:Wa|Wx)ApiAccess"/);
 assert.match(fs.readFileSync(path.join(root,'storage-ui.js'),'utf8'),/openSourceSettings\('wechat',\{advanced:true,focusId:'wxMediaSettingsTitle'\}\)/);

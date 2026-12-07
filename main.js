@@ -83,7 +83,18 @@ let chatsJob = null;
 let lifecycleBusy = false;
 let exportController;
 let backup, searchIndex;
-const sourceRegistry = createSourceRegistry({identityKey:()=>config.readerIdentityKey,indexedSearch:(scope,opts)=>searchIndex?.readerSearch(scope,opts),crossSearch:(opts)=>searchIndex?.searchAcross(opts)});
+const sourceRegistry = createSourceRegistry({
+  identityKey:()=>config.readerIdentityKey,
+  indexedSearch:(scope,opts)=>searchIndex?.readerSearch(scope,opts),
+  crossSearch:(opts)=>searchIndex?.searchAcross(opts),
+  radarScan:({days,since,category,sharedProviders})=>scanRadar({
+    days,
+    since,
+    category,
+    getWechat:()=>sharedProviders?.has('wechat')?wechat.current():null,
+    getWhatsapp:()=>sharedProviders?.has('whatsapp')&&serviceState==='ready'?{service,readyAt:liveInfo?.readyAt,pushname:liveInfo?.me?.pushname,account:liveInfo?.me?.wid}:null,
+  }),
+});
 const videoTokens = createVideoTokens();
 protocol?.registerSchemesAsPrivileged([{ scheme: MEDIA_SCHEME, privileges: { standard: true, stream: true, secure: true, supportFetchAPI: true } }]);
 let wechat;

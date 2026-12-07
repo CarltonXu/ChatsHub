@@ -75,12 +75,32 @@ const TOOLS = [
       additionalProperties: false,
     },
   },
+  {
+    name: 'get_radar_briefing',
+    description: '一键获取跨微信与 WhatsApp 的最近信息雷达简报（聚合 @我、待办/确认事项、新收到文件附件与回复/撤回动态），单次调用即可掌握近期重要动态。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        days: { type: 'integer', minimum: 1, maximum: 30, description: '扫描最近几天内的消息，默认 3 天' },
+        since: { type: 'integer', minimum: 0, description: '可选：增量截止 Unix 秒时间戳（只返回此时间后的新动态）' },
+        category: { type: 'string', enum: ['all', 'mentions', 'todos', 'documents', 'quotes'], description: '可选：过滤分类，默认 all' },
+      },
+      additionalProperties: false,
+    },
+  },
 ];
 
 async function executeMcpTool(name, args = {}, { registry, publicMessage }) {
   const sharedSources = registry.list();
   if (name === 'list_sources') {
     return { sources: sharedSources };
+  }
+  if (name === 'get_radar_briefing') {
+    if (typeof registry.radar !== 'function') throw Object.assign(new Error('radar_unavailable'), { status: 501 });
+    const days = Number.isInteger(args.days) ? Math.max(1, Math.min(30, args.days)) : 3;
+    const since = Number.isInteger(args.since) && args.since > 0 ? args.since : 0;
+    const category = ['all', 'mentions', 'todos', 'documents', 'quotes'].includes(args.category) ? args.category : 'all';
+    return registry.radar({ days, since, category });
   }
   if (name === 'search_messages') {
     const q = typeof args.q === 'string' ? args.q.trim() : '';
@@ -96,7 +116,20 @@ async function executeMcpTool(name, args = {}, { registry, publicMessage }) {
     const targets = idOk(args.sourceId) ? sharedSources.filter((s) => s.id === args.sourceId) : sharedSources;
     if (idOk(args.sourceId) && !targets.length) throw Object.assign(new Error('source_not_found'), { status: 404 });
     const limit = Number.isInteger(args.limit) ? Math.max(1, Math.min(100, args.limit)) : 30;
-    const merged = [];
+    const merged = [  {
+    name: 'get_radar_briefing',
+    description: '一键获取跨微信与 WhatsApp 的最近信息雷达简报（聚合 @我、待办/确认事项、新收到文件附件与回复/撤回动态），单次调用即可掌握近期重要动态。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        days: { type: 'integer', minimum: 1, maximum: 30, description: '扫描最近几天内的消息，默认 3 天' },
+        since: { type: 'integer', minimum: 0, description: '可选：增量截止 Unix 秒时间戳（只返回此时间后的新动态）' },
+        category: { type: 'string', enum: ['all', 'mentions', 'todos', 'documents', 'quotes'], description: '可选：过滤分类，默认 all' },
+      },
+      additionalProperties: false,
+    },
+  },
+];
     for (const src of targets.filter((s) => s.ready && s.capabilities.conversations)) {
       try {
         const res = await registry.read(src.id, 'readerConversations', { names: true, through: limit });
@@ -139,7 +172,20 @@ async function executeMcpTool(name, args = {}, { registry, publicMessage }) {
       return { sourceId: args.sourceId, conversationId: args.conversationId, messageId: args.messageId, messages: rows.slice(Math.max(0, idx - before), idx + after + 1).map((m) => publicMessage(m, args.sourceId, args.conversationId)) };
     }
     const page = await lease.run(args.conversationId, 100, 0);
-    const rows = page?.messages || [];
+    const rows = page?.messages || [  {
+    name: 'get_radar_briefing',
+    description: '一键获取跨微信与 WhatsApp 的最近信息雷达简报（聚合 @我、待办/确认事项、新收到文件附件与回复/撤回动态），单次调用即可掌握近期重要动态。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        days: { type: 'integer', minimum: 1, maximum: 30, description: '扫描最近几天内的消息，默认 3 天' },
+        since: { type: 'integer', minimum: 0, description: '可选：增量截止 Unix 秒时间戳（只返回此时间后的新动态）' },
+        category: { type: 'string', enum: ['all', 'mentions', 'todos', 'documents', 'quotes'], description: '可选：过滤分类，默认 all' },
+      },
+      additionalProperties: false,
+    },
+  },
+];
     const idx = rows.findIndex((r) => r.id === args.messageId);
     if (idx < 0) throw Object.assign(new Error('message_not_in_page'), { status: 404 });
     return { sourceId: args.sourceId, conversationId: args.conversationId, messageId: args.messageId, messages: rows.slice(Math.max(0, idx - before), idx + after + 1).map((m) => publicMessage(m, args.sourceId, args.conversationId)) };

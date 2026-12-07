@@ -5,20 +5,18 @@
   let contextData = null;
   let currentScope = 'global';
   let asking = false;
-  let modelsLoaded = [];
+  let initialized = false;
 
   function detectActiveChatContext() {
-    if (typeof currentPage !== 'undefined' && currentPage === 'chats') {
-      const wxVisible = byId('wxWorkspace') && !byId('wxWorkspace').hidden;
-      if (wxVisible && typeof window.__wxActiveChat === 'function') {
-        const wxInfo = window.__wxActiveChat();
-        if (wxInfo?.chat?.id && wxInfo?.connectionId) {
-          return { provider: 'wechat', readyAt: wxInfo.connectionId, chat: wxInfo.chat };
-        }
+    const wxVisible = byId('wxWorkspace') && !byId('wxWorkspace').hidden;
+    if (wxVisible && typeof window.__wxActiveChat === 'function') {
+      const wxInfo = window.__wxActiveChat();
+      if (wxInfo?.chat?.id && wxInfo?.connectionId) {
+        return { provider: 'wechat', readyAt: wxInfo.connectionId, chat: wxInfo.chat };
       }
-      if (!wxVisible && typeof currentChat !== 'undefined' && currentChat?.id && typeof latestStatus !== 'undefined' && latestStatus?.state === 'ready') {
-        return { provider: 'whatsapp', readyAt: latestStatus.readyAt, chat: currentChat };
-      }
+    }
+    if (!wxVisible && typeof currentChat !== 'undefined' && currentChat?.id && typeof latestStatus !== 'undefined' && latestStatus?.state === 'ready') {
+      return { provider: 'whatsapp', readyAt: latestStatus.readyAt, chat: currentChat };
     }
     return null;
   }
@@ -26,15 +24,16 @@
   async function refreshModels(preferred) {
     const sel = byId('aiAskModel');
     if (!sel || !window.bridge?.summaryModels) return;
+    const prevVal = preferred || sel.value;
     sel.replaceChildren(new Option('正在读取可用模型…', ''));
     try {
       const r = await window.bridge.summaryModels();
-      modelsLoaded = (r?.models || []).filter((m) => m.tested);
+      const modelsLoaded = (r?.models || []).filter((m) => m.tested);
       sel.replaceChildren(new Option(modelsLoaded.length ? '请选择模型' : '尚未配置可用模型（请先到设置配置）', ''));
       for (const m of modelsLoaded) {
         sel.append(new Option(m.id === r.defaultId ? `默认：${m.name}` : m.name, m.id));
       }
-      if (modelsLoaded.some((m) => m.id === preferred)) sel.value = preferred;
+      if (modelsLoaded.some((m) => m.id === prevVal)) sel.value = prevVal;
       else if (r?.defaultId && modelsLoaded.some((m) => m.id === r.defaultId)) sel.value = r.defaultId;
       else if (modelsLoaded[0]) sel.value = modelsLoaded[0].id;
     } catch {
@@ -44,24 +43,29 @@
   }
 
   function syncScopeUi() {
-    const dialog = byId('aiAssistantDialog');
-    if (!dialog) return;
+    const page = byId('page-assistant');
+    if (!page) return;
     const hasSelected = !!(contextData?.messages?.length);
     const hasChat = !!(contextData?.chat?.id);
+    if (currentScope === 'selected' && !hasSelected) currentScope = hasChat ? 'chat' : 'global';
+    if (currentScope === 'chat' && !hasChat) currentScope = 'global';
 
-    for (const btn of dialog.querySelectorAll('[data-ai-scope]')) {
+    for (const btn of page.querySelectorAll('[data-ai-scope]')) {
       const s = btn.dataset.aiScope;
       btn.hidden = (s === 'selected' && !hasSelected) || (s === 'chat' && !hasChat);
       btn.setAttribute('aria-pressed', String(s === currentScope));
     }
+    const resetBtn = byId('aiAskResetContext');
+    if (resetBtn) resetBtn.hidden = currentScope === 'global';
+
     const label = byId('aiAskScopeNote');
     if (label) {
       if (currentScope === 'selected' && hasSelected) {
-        label.textContent = `分析范围：${contextData.scopeLabel || `已选 ${contextData.messages.length} 条消息`}`;
+        label.textContent = `当前分析范围：${contextData.scopeLabel || `已选 ${contextData.messages.length} 条消息`}`;
       } else if (currentScope === 'chat' && hasChat) {
-        label.textContent = `分析范围：当前会话「${contextData.chat.name || contextData.chat.id}」`;
+        label.textContent = `当前分析范围：会话「${contextData.chat.name || contextData.chat.id}」`;
       } else {
-        label.textContent = '分析范围：跨微信与 WhatsApp 全部已索引历史消息';
+        label.textContent = '当前分析范围：跨微信与 WhatsApp 全部已索引历史消息';
       }
     }
     syncSubmitState();
@@ -76,11 +80,10 @@
   }
 
   async function navigateToCitation(ref) {
-    const dialog = byId('aiAssistantDialog');
     try {
       if (ref.planId && window.bridge?.backupOpen) {
         const res = await window.bridge.backupOpen({ id: ref.planId, chat: ref.chatId, messageId: ref.id });
-        if (res?.ok) { dialog?.close(); return; }
+        if (res?.ok) return;
       }
       if (ref.provider === 'wechat') {
         const ok = await window.openIndexedWechat?.({
@@ -91,17 +94,16 @@
           name: ref.chatName,
           connection: ref.connection,
         });
-        if (ok) { dialog?.close(); return; }
+        if (ok) return;
       } else if (ref.provider === 'whatsapp') {
         if (typeof latestStatus !== 'undefined' && latestStatus?.readyAt === ref.connection) {
-          dialog?.close();
           if (typeof selectConversationSource === 'function') selectConversationSource('whatsapp');
           if (typeof switchPage === 'function') switchPage('chats');
           if (typeof openChat === 'function') openChat({ id: ref.chatId, name: ref.chatName, isGroup: String(ref.chatId).endsWith('@g.us') }, ref.id);
           return;
         }
       }
-    } catch { /* fall through to toast */ }
+    } catch { /* toast below */ }
     if (typeof notifyApp === 'function') notifyApp('该条引用对应会话已不在当前活跃连接中，请刷新来源后重试。');
   }
 
@@ -191,9 +193,51 @@
     }
   }
 
+  function bindHandlers() {
+    if (initialized) return;
+    initialized = true;
+    const page = byId('page-assistant');
+    if (!page) return;
+    for (const btn of page.querySelectorAll('[data-ai-scope]')) {
+      btn.onclick = () => { currentScope = btn.dataset.aiScope || 'global'; syncScopeUi(); };
+    }
+    for (const btn of page.querySelectorAll('[data-ai-preset-q]')) {
+      btn.onclick = () => {
+        if (byId('aiAskQuestion')) {
+          byId('aiAskQuestion').value = btn.dataset.aiPresetQ || '';
+          syncSubmitState();
+          byId('aiAskQuestion').focus();
+        }
+      };
+    }
+    for (const btn of page.querySelectorAll('[data-copy-agent-prompt]')) {
+      btn.onclick = () => {
+        const prompt = btn.dataset.copyAgentPrompt || '';
+        void window.ChatsHubQuote?.copyQuoteText(prompt, (msg, kind) => {
+          if (typeof notifyApp === 'function') notifyApp(msg === '已复制引用内容。' ? '已复制 Agent 指令，可直接发给 Claude / Gemini / OpenClaw。' : msg, kind);
+        });
+      };
+    }
+    if (byId('aiAskResetContext')) {
+      byId('aiAskResetContext').onclick = () => {
+        contextData = null;
+        currentScope = 'global';
+        syncScopeUi();
+      };
+    }
+    if (byId('btnOpenAgentSync')) {
+      byId('btnOpenAgentSync').onclick = () => { if (typeof switchPage === 'function') switchPage('api'); };
+    }
+    if (byId('aiAskQuestion')) byId('aiAskQuestion').oninput = syncSubmitState;
+    if (byId('aiAskModel')) byId('aiAskModel').onchange = syncSubmitState;
+    if (byId('aiAskForm')) byId('aiAskForm').onsubmit = (e) => { e.preventDefault(); void askSubmit(); };
+    if (byId('aiAskOpenModels')) {
+      byId('aiAskOpenModels').onclick = () => window.openSummaryModelSettings?.();
+    }
+  }
+
   window.openAiAssistantDialog = function openAiAssistantDialog(options = {}) {
-    const dialog = byId('aiAssistantDialog');
-    if (!dialog) return;
+    bindHandlers();
     const detected = !options.chat ? detectActiveChatContext() : null;
     contextData = {
       provider: options.provider || detected?.provider || null,
@@ -213,42 +257,33 @@
     if (box) { box.hidden = true; box.replaceChildren(); }
     if (options.question && byId('aiAskQuestion')) byId('aiAskQuestion').value = options.question;
 
-    for (const btn of dialog.querySelectorAll('[data-ai-scope]')) {
-      btn.onclick = () => { currentScope = btn.dataset.aiScope || 'global'; syncScopeUi(); };
-    }
-    for (const btn of dialog.querySelectorAll('[data-ai-preset-q]')) {
-      btn.onclick = () => {
-        if (byId('aiAskQuestion')) {
-          byId('aiAskQuestion').value = btn.dataset.aiPresetQ || '';
-          syncSubmitState();
-          byId('aiAskQuestion').focus();
-        }
-      };
-    }
-    if (byId('aiAskQuestion')) byId('aiAskQuestion').oninput = syncSubmitState;
-    if (byId('aiAskModel')) byId('aiAskModel').onchange = syncSubmitState;
-    if (byId('aiAskForm')) byId('aiAskForm').onsubmit = (e) => { e.preventDefault(); void askSubmit(); };
-    if (byId('aiAskClose')) byId('aiAskClose').onclick = () => dialog.close();
-    if (byId('aiAskOpenModels')) {
-      byId('aiAskOpenModels').onclick = () => { dialog.close(); window.openSummaryModelSettings?.(); };
-    }
-
     syncScopeUi();
     void refreshModels(byId('aiAskModel')?.value);
-    if (!dialog.open) dialog.showModal();
+    if (typeof switchPage === 'function') switchPage('assistant');
+    if (options.refreshRadar) void window.refreshRadarPane?.();
     byId('aiAskQuestion')?.focus();
   };
 
-  for (const id of ['btnAiAssistant', 'btnAiAssistantWx']) {
-    const el = byId(id);
-    if (el) el.onclick = () => window.openAiAssistantDialog();
-  }
+  window.refreshAssistantPage = function refreshAssistantPage() {
+    bindHandlers();
+    if (!contextData?.messages?.length) {
+      const detected = detectActiveChatContext();
+      if (detected) {
+        contextData = { ...detected, messages: null, scopeLabel: null };
+      }
+      if (!contextData?.chat?.id) currentScope = 'global';
+    }
+    syncScopeUi();
+    void refreshModels(byId('aiAskModel')?.value);
+    void window.refreshRadarPane?.();
+  };
+
   document.addEventListener('keydown', (e) => {
     if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'j') {
       const active = document.activeElement?.tagName;
       if (['INPUT', 'TEXTAREA', 'SELECT'].includes(active)) return;
       e.preventDefault();
-      window.openAiAssistantDialog();
+      window.openAiAssistantDialog({ refreshRadar: true });
     }
   });
 })();

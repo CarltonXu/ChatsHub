@@ -35,9 +35,10 @@ function classifyRadarMessage(m, { selfName = '', selfId = '' } = {}) {
   return null;
 }
 
-async function scanRadar({ getWechat, getWhatsapp, days = 3, maxChats = 18 } = {}) {
+async function scanRadar({ getWechat, getWhatsapp, days = 3, since = 0, category = 'all', maxChats = 18 } = {}) {
   const safeDays = Number.isInteger(days) ? Math.max(1, Math.min(30, days)) : 3;
-  const sinceTs = Math.floor(Date.now() / 1000) - safeDays * 86400;
+  const fallbackSince = Math.floor(Date.now() / 1000) - safeDays * 86400;
+  const sinceTs = Number.isSafeInteger(since) && since > 0 ? Math.max(since, fallbackSince) : fallbackSince;
   const items = [];
   const counts = { mentions: 0, todos: 0, documents: 0, quotes: 0 };
 
@@ -47,6 +48,7 @@ async function scanRadar({ getWechat, getWhatsapp, days = 3, maxChats = 18 } = {
       const hit = classifyRadarMessage(m, selfMeta);
       if (!hit) continue;
       counts[hit.category] = (counts[hit.category] || 0) + 1;
+      if (category !== 'all' && hit.category !== category) continue;
       items.push({
         id: m.id,
         provider,
@@ -100,6 +102,7 @@ async function scanRadar({ getWechat, getWhatsapp, days = 3, maxChats = 18 } = {
   return {
     ok: true,
     days: safeDays,
+    since: sinceTs,
     generatedAt: Date.now(),
     counts,
     items: items.slice(0, 150),

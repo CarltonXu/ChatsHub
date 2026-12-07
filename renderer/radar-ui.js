@@ -6,9 +6,9 @@
   let activeCategory = 'all';
   let latestItems = [];
   let scanning = false;
+  let bound = false;
 
   async function jumpToRadarItem(item) {
-    const dialog = byId('radarDialog');
     try {
       if (item.provider === 'wechat') {
         const ok = await window.openIndexedWechat?.({
@@ -19,10 +19,9 @@
           name: item.chatName,
           connection: item.connection,
         });
-        if (ok) { dialog?.close(); return; }
+        if (ok) return;
       } else if (item.provider === 'whatsapp') {
         if (typeof latestStatus !== 'undefined' && latestStatus?.readyAt === item.connection) {
-          dialog?.close();
           if (typeof selectConversationSource === 'function') selectConversationSource('whatsapp');
           if (typeof switchPage === 'function') switchPage('chats');
           if (typeof openChat === 'function') openChat({ id: item.chatId, name: item.chatName, isGroup: !!item.isGroup }, item.id);
@@ -92,13 +91,11 @@
   async function scan() {
     if (scanning || !window.bridge?.radarScan) return;
     scanning = true;
-    const dialog = byId('radarDialog');
     const summary = byId('radarSummary');
     if (summary) summary.textContent = '正在扫描微信与 WhatsApp 最近消息动态…';
     if (byId('radarRefresh')) byId('radarRefresh').disabled = true;
     try {
       const res = await window.bridge.radarScan({ days: activeDays });
-      if (!dialog?.open) return;
       if (!res?.ok) {
         if (summary) summary.textContent = res?.error || '未能完成雷达扫描。';
         return;
@@ -111,26 +108,26 @@
     }
   }
 
-  window.openRadarDialog = function openRadarDialog() {
-    const dialog = byId('radarDialog');
-    if (!dialog) return;
+  function bindRadarControls() {
+    if (bound) return;
+    bound = true;
+    const page = byId('page-assistant');
+    if (!page) return;
     const syncButtons = () => {
-      for (const b of dialog.querySelectorAll('[data-radar-days]')) b.setAttribute('aria-pressed', String(Number(b.dataset.radarDays) === activeDays));
-      for (const b of dialog.querySelectorAll('[data-radar-cat]')) b.setAttribute('aria-pressed', String(b.dataset.radarCat === activeCategory));
+      for (const b of page.querySelectorAll('[data-radar-days]')) b.setAttribute('aria-pressed', String(Number(b.dataset.radarDays) === activeDays));
+      for (const b of page.querySelectorAll('[data-radar-cat]')) b.setAttribute('aria-pressed', String(b.dataset.radarCat === activeCategory));
     };
-    for (const b of dialog.querySelectorAll('[data-radar-days]')) {
+    for (const b of page.querySelectorAll('[data-radar-days]')) {
       b.onclick = () => { activeDays = Number(b.dataset.radarDays || 3); syncButtons(); void scan(); };
     }
-    for (const b of dialog.querySelectorAll('[data-radar-cat]')) {
+    for (const b of page.querySelectorAll('[data-radar-cat]')) {
       b.onclick = () => { activeCategory = b.dataset.radarCat || 'all'; syncButtons(); renderItems(); };
     }
     if (byId('radarRefresh')) byId('radarRefresh').onclick = () => void scan();
-    if (byId('radarClose')) byId('radarClose').onclick = () => dialog.close();
     if (byId('radarAskAi')) {
       byId('radarAskAi').onclick = () => {
         const filtered = activeCategory === 'all' ? latestItems : latestItems.filter((it) => it.category === activeCategory);
         if (!filtered.length) return;
-        dialog.close();
         window.openAiAssistantDialog?.({
           provider: filtered[0].provider,
           chat: { id: 'radar', name: `近 ${activeDays} 天雷达简报` },
@@ -146,12 +143,10 @@
       };
     }
     syncButtons();
-    if (!dialog.open) dialog.showModal();
-    void scan();
-  };
-
-  for (const id of ['btnRadarBrief', 'wxRadarBrief']) {
-    const btn = byId(id);
-    if (btn) btn.onclick = () => window.openRadarDialog();
   }
+
+  window.refreshRadarPane = function refreshRadarPane() {
+    bindRadarControls();
+    return scan();
+  };
 })();

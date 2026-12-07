@@ -103,7 +103,84 @@
     input.focus?.();
   }
 
-  function createSelectionController({ getStream, getRowMessage, isActiveView, onCopy, onAskAi, onExport }) {
+  let msgMenuCleanup = null;
+
+  function closeMessageContextMenu() {
+    if (msgMenuCleanup) { msgMenuCleanup(); msgMenuCleanup = null; }
+    const menu = typeof document !== 'undefined' ? document.getElementById('msgContextMenu') : null;
+    if (menu) { menu.hidden = true; menu.replaceChildren(); }
+  }
+
+  function openMessageContextMenu(event, { message, onCopy, onMultiSelect, onAskAi, onExport, onJumpQuote }) {
+    if (typeof document === 'undefined' || !document.body || !message) return;
+    closeMessageContextMenu();
+    window.ChatsHubQuote?.closeQuoteContextMenu?.();
+
+    let menu = document.getElementById('msgContextMenu');
+    if (!menu) {
+      menu = document.createElement('div');
+      menu.id = 'msgContextMenu';
+      menu.className = 'quote-context-menu';
+      menu.setAttribute('role', 'menu');
+      menu.hidden = true;
+      document.body.appendChild(menu);
+    }
+
+    const addItem = (label, glyph, handler) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'quote-context-item';
+      btn.setAttribute('role', 'menuitem');
+      const icon = document.createElement('span');
+      icon.className = 'quote-context-icon';
+      icon.setAttribute('aria-hidden', 'true');
+      icon.textContent = glyph;
+      const text = document.createElement('span');
+      text.textContent = label;
+      btn.append(icon, text);
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        closeMessageContextMenu();
+        handler?.();
+      };
+      menu.appendChild(btn);
+    };
+
+    const copyContent = message.body || message.attachment?.name || message.filename || message.quote?.text || '';
+    if (copyContent && typeof onCopy === 'function') addItem('复制消息内容', '⎘', () => onCopy(message));
+    if (typeof onMultiSelect === 'function') addItem('多选消息…', '☑', () => onMultiSelect(message));
+    if (typeof onAskAi === 'function') addItem('AI 总结/提问此消息', '✦', () => onAskAi(message));
+    if (message.quote && typeof onJumpQuote === 'function') addItem('定位引用原消息', '⌖', () => onJumpQuote(message.quote));
+    if (typeof onExport === 'function') addItem('导出此条消息', '⤓', () => onExport(message));
+
+    if (!menu.children.length) return;
+    menu.hidden = false;
+    const x = Number(event?.clientX) || 0;
+    const y = Number(event?.clientY) || 0;
+    const rect = menu.getBoundingClientRect?.() || { width: 176, height: 148 };
+    const maxX = Math.max(8, (window.innerWidth || 800) - (rect.width || 176) - 8);
+    const maxY = Math.max(8, (window.innerHeight || 600) - (rect.height || 148) - 8);
+    menu.style.left = `${Math.max(8, Math.min(x, maxX))}px`;
+    menu.style.top = `${Math.max(8, Math.min(y, maxY))}px`;
+
+    const onDown = (e) => { if (!menu.contains(e.target)) closeMessageContextMenu(); };
+    const onKey = (e) => { if (e.key === 'Escape') { e.preventDefault(); closeMessageContextMenu(); } };
+    const onDismiss = () => closeMessageContextMenu();
+    document.addEventListener('pointerdown', onDown, true);
+    document.addEventListener('keydown', onKey, true);
+    window.addEventListener('scroll', onDismiss, true);
+    window.addEventListener('resize', onDismiss);
+    window.addEventListener('blur', onDismiss);
+    msgMenuCleanup = () => {
+      document.removeEventListener('pointerdown', onDown, true);
+      document.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('scroll', onDismiss, true);
+      window.removeEventListener('resize', onDismiss);
+      window.removeEventListener('blur', onDismiss);
+    };
+  }
+
+  function createSelectionController({ getStream, getRowMessage, isActiveView, onCopy, onAskAi, onExport, onJumpQuote }) {
     let active = false;
     let selectedIds = new Map();
     let lastIndex = -1;
@@ -151,9 +228,13 @@
       syncBar();
     }
 
-    function setEnabled(next) {
+    function setEnabled(next, initialMessage = null) {
       active = !!next;
       if (!active) { selectedIds.clear(); lastIndex = -1; }
+      else if (initialMessage?.id) {
+        selectedIds.clear();
+        selectedIds.set(initialMessage.id, initialMessage);
+      }
       syncDomRows();
     }
 
@@ -195,6 +276,24 @@
         }
         syncDomRows();
       }, true);
+
+      stream.addEventListener('contextmenu', (e) => {
+        if (e.target?.closest?.('.msg-quote')) return;
+        const article = e.target?.closest?.('article.msg[data-message-id]');
+        if (!article || article.classList?.contains('wx-recall-notice') || article.classList?.contains('wx-system-notice')) return;
+        const msg = getRowMessage(article);
+        if (!msg?.id) return;
+        e.preventDefault();
+        e.stopPropagation();
+        openMessageContextMenu(e, {
+          message: msg,
+          onCopy: (m) => onCopy?.([m]),
+          onMultiSelect: (m) => setEnabled(true, m),
+          onAskAi: (m) => onAskAi?.([m]),
+          onExport: (m) => onExport?.([m]),
+          onJumpQuote: typeof onJumpQuote === 'function' ? (q) => onJumpQuote(q, msg) : undefined,
+        });
+      });
     }
 
     return {
@@ -206,155 +305,21 @@
     };
   }
 
-  function openMediaDrawer({ title = '媒体与文件', fetchMedia, loadThumb, onLocate, onPreview }) {
-    if (typeof document === 'undefined') return;
-    const dialog = document.getElementById('threadMediaDialog');
-    const grid = document.getElementById('threadMediaGrid');
-    const note = document.getElementById('threadMediaNote');
-    const moreBtn = document.getElementById('threadMediaMore');
-    const heading = document.getElementById('threadMediaTitle');
-    if (!dialog || !grid || !note || !moreBtn) return;
-
-    if (heading) heading.textContent = `${title} · 媒体与文件`;
-    let activeCat = 'all', nextCursor = null, runId = 0, loading = false;
-    const loadedItems = [];
-
-    const syncTabs = () => {
-      for (const tab of dialog.querySelectorAll('[data-media-cat]')) {
-        tab.setAttribute('aria-pressed', String(tab.dataset.mediaCat === activeCat));
-      }
-    };
-
-    async function load(append = false) {
-      if (loading) return;
-      loading = true;
-      const myRun = ++runId;
-      if (!append) {
-        nextCursor = null;
-        loadedItems.length = 0;
-        grid.replaceChildren();
-        moreBtn.hidden = true;
-      }
-      note.textContent = '正在扫描会话中的图片、视频与文件…';
-      moreBtn.disabled = true;
-      try {
-        const res = await fetchMedia({ category: activeCat, cursor: append ? nextCursor : null });
-        if (myRun !== runId || !dialog.open) return;
-        if (!res?.ok) {
-          note.textContent = res?.error || '未能加载会话媒体记录。';
-          return;
-        }
-        const batch = res.items || [];
-        loadedItems.push(...batch);
-        nextCursor = res.nextCursor ?? res.nextOffset ?? null;
-        moreBtn.hidden = !res.hasMore;
-        note.textContent = loadedItems.length
-          ? `已加载 ${loadedItems.length} 项${res.hasMore ? '（可继续加载更早记录）' : ''}`
-          : '当前筛选下暂未发现媒体或文件。';
-
-        const frag = document.createDocumentFragment();
-        for (const item of batch) {
-          const card = document.createElement('div');
-          card.className = `media-drawer-card is-${item.type || 'other'}`;
-          const previewBox = document.createElement('button');
-          previewBox.type = 'button';
-          previewBox.className = 'media-drawer-thumb';
-          previewBox.setAttribute('aria-label', '查看或定位');
-
-          const isVisual = item.type === 'image' || item.type === 'video';
-          const directUrl = item.mediaDataUrl || item.mediaUrl || '';
-          const safeDirect = typeof directUrl === 'string' && /^(?:data:image\/|file:\/\/\/|chatshub-media:\/\/local\/)/i.test(directUrl);
-          if (isVisual && safeDirect) {
-            const img = document.createElement('img');
-            img.src = directUrl;
-            img.alt = item.type === 'video' ? '视频预览' : '图片预览';
-            img.loading = 'lazy';
-            previewBox.append(img);
-          } else if (isVisual) {
-            const ph = document.createElement('span');
-            ph.className = 'media-drawer-glyph';
-            ph.textContent = item.type === 'video' ? '▶' : '图';
-            previewBox.append(ph);
-            if (typeof loadThumb === 'function') {
-              void Promise.resolve(loadThumb(item)).then((url) => {
-                if (myRun !== runId || !dialog.open || !url) return;
-                const img = document.createElement('img');
-                img.src = url;
-                img.alt = item.type === 'video' ? '视频预览' : '图片预览';
-                img.loading = 'lazy';
-                previewBox.replaceChildren(img);
-                if (item.type === 'video') {
-                  const badge = document.createElement('span');
-                  badge.className = 'media-drawer-play';
-                  badge.textContent = '▶';
-                  previewBox.append(badge);
-                }
-              }).catch(() => {});
-            }
-          } else {
-            const ext = /\.([a-z0-9]{1,8})$/i.exec(item.attachment?.name || item.filename || '')?.[1]?.toUpperCase();
-            const badge = document.createElement('span');
-            badge.className = 'media-drawer-doc-ext';
-            badge.textContent = ext || (item.type === 'document' ? '文件' : '链接');
-            previewBox.append(badge);
-          }
-          if (item.type === 'video' && safeDirect) {
-            const badge = document.createElement('span');
-            badge.className = 'media-drawer-play';
-            badge.textContent = '▶';
-            previewBox.append(badge);
-          }
-
-          const meta = document.createElement('div');
-          meta.className = 'media-drawer-meta';
-          const titleLine = document.createElement('strong');
-          titleLine.textContent = item.attachment?.name || item.filename || item.rich?.title || item.body || ({ image: '图片', video: '视频', document: '文件' }[item.type] || '链接');
-          titleLine.title = titleLine.textContent;
-          const sub = document.createElement('small');
-          const who = item.fromMe ? '我' : (item.senderName || '成员');
-          const when = item.timestamp ? new Date(item.timestamp * 1000).toLocaleDateString('zh-CN') : '';
-          sub.textContent = [who, when].filter(Boolean).join(' · ');
-
-          const locate = document.createElement('button');
-          locate.type = 'button';
-          locate.className = 'quiet media-drawer-locate';
-          locate.textContent = '定位原文';
-          locate.onclick = () => { dialog.close(); onLocate?.(item); };
-
-          previewBox.onclick = () => {
-            if (item.type === 'image' && typeof onPreview === 'function') {
-              onPreview(item, loadedItems);
-            } else {
-              dialog.close();
-              onLocate?.(item);
-            }
-          };
-
-          meta.append(titleLine, sub, locate);
-          card.append(previewBox, meta);
-          frag.append(card);
-        }
-        grid.append(frag);
-      } finally {
-        if (myRun === runId) { loading = false; moreBtn.disabled = false; }
-      }
+  function highlightLocatedRow(container, targetRow, { dateJump = false } = {}) {
+    if (!container || !targetRow) return;
+    for (const el of container.querySelectorAll?.('.is-date-jump-target, .is-date-jump-day') || []) {
+      el.classList.remove('is-date-jump-target', 'is-date-jump-day');
     }
-
-    for (const tab of dialog.querySelectorAll('[data-media-cat]')) {
-      tab.onclick = () => {
-        if (tab.dataset.mediaCat === activeCat) return;
-        activeCat = tab.dataset.mediaCat || 'all';
-        syncTabs();
-        void load(false);
-      };
+    if (!dateJump) return;
+    targetRow.classList?.add('is-date-jump-target');
+    let prev = targetRow.previousElementSibling;
+    while (prev) {
+      if (prev.classList?.contains('message-day')) {
+        prev.classList.add('is-date-jump-day');
+        break;
+      }
+      prev = prev.previousElementSibling;
     }
-    moreBtn.onclick = () => void load(true);
-    const closeBtn = document.getElementById('threadMediaClose');
-    if (closeBtn) closeBtn.onclick = () => dialog.close();
-
-    syncTabs();
-    if (!dialog.open) dialog.showModal();
-    void load(false);
   }
 
   return {
@@ -363,7 +328,9 @@
     formatSelectedTranscript,
     openDatePopover,
     closeDatePopover,
+    openMessageContextMenu,
+    closeMessageContextMenu,
     createSelectionController,
-    openMediaDrawer,
+    highlightLocatedRow,
   };
 });

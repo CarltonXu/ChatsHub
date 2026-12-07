@@ -93,6 +93,19 @@ function mountQueryRoutes(app,{registry,publicMessage}) {
     const result = await registry.crossSearch({ q, provider, kind, limit, offset, range });
     return json(res, { ok: true, ...result });
   });
+  post('/radar', async (body, res) => {
+    if (body && (typeof body !== 'object' || Array.isArray(body))) throw fail('invalid_query');
+    const input = body || {};
+    if (Object.keys(input).some((k) => !['days', 'since', 'category'].includes(k))) throw fail('unknown_parameter');
+    const days = input.days ?? 3;
+    const since = input.since ?? 0;
+    const category = input.category ?? 'all';
+    if (!integer(days, 1, 30) || !integer(since, 0, 253402300799) || !['all', 'mentions', 'todos', 'documents', 'quotes'].includes(category)) {
+      throw fail('invalid_query');
+    }
+    const result = await registry.radar({ days, since, category });
+    return json(res, result);
+  });
   post('/query/message-context',async(body,res)=>{
     const opts = options(body,['messageId','before','after','timestamp']);
     const {messageId,before=3,after=3}=body;

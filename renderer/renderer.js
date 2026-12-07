@@ -218,6 +218,7 @@ function switchPage(page, { automatic = false } = {}) {
   document.querySelectorAll('.page').forEach((p) => {
     p.classList.toggle('active', p.id === `page-${page}`);
   });
+  if (page === 'assistant') void window.refreshAssistantPage?.();
   if (page === 'storage') void ensureWechatStorage?.();
   if (page === 'api') { $('apiUptime').textContent = fmtUptime(); void refreshApiSources(); if (!readerSkill) void initReaderSkill(); }
   if (page === 'chats' && typeof ensureWechatConversations === 'function') ensureWechatConversations();
@@ -884,7 +885,7 @@ const waSelection = window.ChatsHubThreadTools?.createSelectionController?.({
   isActiveView: () => currentPage === 'chats' && !$('waWorkspace').hidden && !!currentChatId,
   onCopy: (rows) => {
     const txt = window.ChatsHubThreadTools.formatSelectedTranscript(rows);
-    void window.ChatsHubQuote?.copyQuoteText(txt, (msg, kind) => notifyApp(msg === '已复制引用内容。' ? `已复制 ${rows.length} 条对话文本。` : msg, kind));
+    void window.ChatsHubQuote?.copyQuoteText(txt, (msg, kind) => notifyApp(msg === '已复制引用内容。' ? (rows.length > 1 ? `已复制 ${rows.length} 条对话文本。` : '已复制消息内容。') : msg, kind));
   },
   onAskAi: (rows) => {
     if (!currentChat || !rows.length) return;
@@ -896,19 +897,23 @@ const waSelection = window.ChatsHubThreadTools?.createSelectionController?.({
     if (!currentChat || !rows.length) return;
     openArchiveExport({ provider: 'whatsapp', chatId: currentChatId, readyAt: latestStatus?.readyAt, title: `${currentChatName}（精选 ${rows.length} 条）`, source: workspaceSourceLabel(latestStatus, currentThreadCached), messages: rows });
   },
+  onJumpQuote: (q) => jumpToWaQuotedMessage(q),
 });
 
+let dateJumpPending = false;
+
 function setWaExtraToolsEnabled(enabled) {
-  for (const id of ['btnWaDateJump', 'btnWaMediaDrawer', 'btnWaMultiSelect']) {
-    if ($(id)) $(id).disabled = !enabled;
-  }
+  if ($('btnWaDateJump')) $('btnWaDateJump').disabled = !enabled;
 }
 
 function resetThread() {
   waMessageEdge?.pause();
   if (typeof waSelection !== 'undefined') waSelection?.setEnabled?.(false);
-  if (typeof window !== 'undefined') window.ChatsHubThreadTools?.closeDatePopover?.();
-  if ($('btnWaMultiSelect')) $('btnWaMultiSelect').setAttribute?.('aria-pressed', 'false');
+  if (typeof window !== 'undefined') {
+    window.ChatsHubThreadTools?.closeMessageContextMenu?.();
+    window.ChatsHubThreadTools?.closeDatePopover?.();
+  }
+  dateJumpPending = false;
   waViewedUnread = null;
   focusedMessageId = null;
   threadStage = ''; threadComplete = threadContext = threadLoading = focusScrollPending = false;
@@ -1329,6 +1334,9 @@ function renderMessages({ preserve = false, anchor = null } = {}) {
   const hit = list.querySelector('.message-search-hit');
   if (hit && focusScrollPending) {
     waMessageEdge.pause();
+    const isDateJump = typeof dateJumpPending !== 'undefined' && dateJumpPending;
+    if (typeof dateJumpPending !== 'undefined') dateJumpPending = false;
+    window.ChatsHubThreadTools?.highlightLocatedRow?.(stack, hit, { dateJump: isDateJump });
     hit.scrollIntoView({ block: 'center' });
     hit.tabIndex = -1;
     hit.focus({ preventScroll: true });
@@ -1355,7 +1363,6 @@ async function loadMessages(chat, live = false, refId = null) {
     threadContext = !!focusedMessageId;
     currentThreadCached = threadContext && latestStatus?.source !== 'desktop';
     if (typeof waSelection !== 'undefined') waSelection?.setEnabled?.(false);
-    if ($('btnWaMultiSelect')) $('btnWaMultiSelect').setAttribute?.('aria-pressed', 'false');
     $('btnExportThread').disabled = true;
     if (typeof setWaExtraToolsEnabled === 'function') setWaExtraToolsEnabled(false);
     $('btnSummarizeThread').disabled = !window.bridge.prepareSummary || currentState !== 'ready';
@@ -1945,13 +1952,6 @@ function bindEvents() {
   $('messageSearch').onclick = () => {
     if (currentChat) window.openWhatsAppChatSearch?.(currentChat, '');
   };
-  if ($('btnWaMultiSelect')) {
-    $('btnWaMultiSelect').onclick = () => {
-      if (!currentChatId || !waSelection) return;
-      waSelection.toggle();
-      $('btnWaMultiSelect').setAttribute('aria-pressed', String(waSelection.isEnabled()));
-    };
-  }
   if ($('btnWaDateJump')) {
     $('btnWaDateJump').onclick = () => {
       const chat = currentChat, readyAt = latestStatus?.readyAt;
@@ -1971,39 +1971,12 @@ function bindEvents() {
           }
           focusedMessageId = r.targetId;
           focusScrollPending = true;
+          dateJumpPending = true;
           threadContext = true;
           currentThreadCached = !!r.cached;
           currentMessages = r.messages;
           threadStage = r.matchedExactDay ? `已定位到 ${dateLabel}` : `所选日期无消息，已定位到 ${dateLabel} 之前最近记录`;
           renderMessages();
-        },
-      });
-    };
-  }
-  if ($('btnWaMediaDrawer')) {
-    $('btnWaMediaDrawer').onclick = () => {
-      const chat = currentChat, readyAt = latestStatus?.readyAt;
-      if (!chat || !readyAt || !window.bridge?.waChatMedia) return;
-      window.ChatsHubThreadTools?.openMediaDrawer?.({
-        title: currentChatName || chat.id,
-        fetchMedia: ({ category, cursor }) => window.bridge.waChatMedia({ chatId: chat.id, category, limit: 80, offset: cursor || 0, readyAt }),
-        onLocate: (item) => {
-          if (currentChatId !== chat.id || latestStatus?.readyAt !== readyAt) return;
-          if (item.id && jumpToLoadedWaMessage(item.id, { smooth: true })) return;
-          if (item.id) openChat(chat, item.id);
-        },
-        onPreview: async (item) => {
-          if (isPreviewImage(item.mediaDataUrl || item.mediaUrl)) {
-            showImage(item, { items: [item], provider: 'whatsapp', name: currentChatName });
-            return;
-          }
-          if (item.id && latestStatus?.source !== 'desktop' && window.bridge?.readImage) {
-            const r = await window.bridge.readImage({ chatId: chat.id, readyAt, id: item.id }).catch(() => null);
-            if (r?.ok && isPreviewImage(r.url)) {
-              item.mediaDataUrl = r.url;
-              showImage(item, { items: [item], provider: 'whatsapp', name: currentChatName });
-            } else notifyApp(r?.error || '图片暂不可读取，正在尝试定位原文。');
-          }
         },
       });
     };

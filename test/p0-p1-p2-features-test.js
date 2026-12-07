@@ -14,11 +14,12 @@ const { createDesktopSource } = require('../src/whatsapp/desktop-source');
 const { openWebCache } = require('../src/whatsapp/web-cache');
 const { openSearchIndex } = require('../src/search/index-store');
 const { SQLITE_BIN } = require('../src/shared/sqlite-bin');
-const { dayBoundsFromValue, formatSelectedTranscript } = require('../renderer/thread-tools-ui');
+const { dayBoundsFromValue, formatSelectedTranscript, highlightLocatedRow } = require('../renderer/thread-tools-ui');
 const { getSummaryPreset } = require('../src/summary/summary-presets');
 const { extractSearchTerms, normalizeMessagesToEvidence, decodeAssistantReply } = require('../src/summary/ai-assistant');
 const { createSourceRegistry, mountSourceRoutes } = require('../src/api/source-registry');
 const { classifyRadarMessage, scanRadar } = require('../src/summary/radar');
+const { loadReaderSkill } = require('../src/api/reader-skill');
 
 test('P0: thread tools format dates and selected transcripts', () => {
   const bounds = dayBoundsFromValue('2026-12-07');
@@ -33,6 +34,18 @@ test('P0: thread tools format dates and selected transcripts', () => {
   assert.match(transcript, /张工：方案已确认/);
   assert.match(transcript, /> 引用 张工：方案已确认/);
   assert.match(transcript, /\[文件\] 架构图\.pdf/);
+
+  // highlightLocatedRow marks both target row and preceding day separator on date jumps
+  const mkCls = () => {
+    const s = new Set();
+    return { add: (...xs) => xs.forEach((x) => s.add(x)), remove: (...xs) => xs.forEach((x) => s.delete(x)), contains: (x) => s.has(x) };
+  };
+  const dayNode = { classList: mkCls(), previousElementSibling: null };
+  const rowNode = { classList: mkCls(), previousElementSibling: dayNode };
+  dayNode.classList.add('message-day');
+  highlightLocatedRow({ querySelectorAll: () => [] }, rowNode, { dateJump: true });
+  assert.equal(rowNode.classList.contains('is-date-jump-target'), true);
+  assert.equal(dayNode.classList.contains('is-date-jump-day'), true);
 });
 
 test('P0: WeChat dateWindow and chatMedia scan history cleanly', async () => {
@@ -180,6 +193,13 @@ test('P2: MCP server tools, cross-source search isolation, and daily radar class
         { provider: 'whatsapp', connection: 'conn-private', chat: 'c2', name: '未共享会话', id: 'm2', body: `隐私 ${q}`, ts: 1001 },
       ],
     }),
+    radarScan: async ({ days, category, sharedProviders }) => ({
+      ok: true,
+      days,
+      since: 0,
+      counts: { mentions: sharedProviders.has('wechat') ? 1 : 0, todos: 0, documents: 0, quotes: 0 },
+      items: sharedProviders.has('wechat') ? [{ id: 'm1', provider: 'wechat', chatId: 'c1', chatName: '共享群', category: category === 'all' ? 'mentions' : category, tag: '@我', body: '@我 核对发布' }] : [],
+    }),
   });
   const sharedRevoke = registry.register({
     provider: 'wechat',
@@ -224,7 +244,26 @@ test('P2: MCP server tools, cross-source search isolation, and daily radar class
     assert.equal(initRes.result.serverInfo.name, 'chatshub-mcp');
 
     const toolsRes = await post('/api/v2/mcp', { jsonrpc: '2.0', id: 2, method: 'tools/list' });
-    assert.equal(toolsRes.result.tools.length, 5);
+    assert.equal(toolsRes.result.tools.length, 6);
+    assert.ok(toolsRes.result.tools.some((t) => t.name === 'get_radar_briefing'));
+
+    const radarApi = await post('/api/v2/radar', { days: 3, category: 'all' });
+    assert.equal(radarApi.ok, true);
+    assert.equal(radarApi.items.length, 1);
+
+    const radarTool = await post('/api/v2/mcp', {
+      jsonrpc: '2.0',
+      id: 4,
+      method: 'tools/call',
+      params: { name: 'get_radar_briefing', arguments: { days: 3 } },
+    });
+    assert.equal(radarTool.result.isError, false);
+    assert.equal(JSON.parse(radarTool.result.content[0].text).items[0].tag, '@我');
+
+    const skill = loadReaderSkill();
+    assert.match(skill.markdown, /\/api\/v2\/radar/);
+    assert.match(skill.markdown, /get_radar_briefing/);
+    assert.match(skill.markdown, /\/api\/v2\/query\/search-all/);
 
     const callRes = await post('/api/v2/mcp', {
       jsonrpc: '2.0',

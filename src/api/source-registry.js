@@ -13,9 +13,15 @@ const tokenMatches = (presented, expected) => typeof presented === 'string' && t
 function sourceError(code, status) { return Object.assign(new Error(code), { status }); }
 const capability=(entry,method)=>typeof entry.adapter[method]==='function'&&entry.adapter.supports?.(method)!==false;
 
-function createSourceRegistry({identityKey=randomBytes(32),indexedSearch,crossSearch}={}) {
+function createSourceRegistry({identityKey=randomBytes(32),indexedSearch,crossSearch,radarScan}={}) {
   const entries = new Map();
   return {
+    async radar(opts){
+      if(typeof radarScan!=='function')throw sourceError('radar_unavailable',501);
+      const sharedProviders=new Set([...entries.values()].filter(e=>e.shared&&e.adapter.ready()).map(e=>e.provider));
+      if(!sharedProviders.size)return {ok:true,days:opts?.days||3,since:0,generatedAt:Date.now(),counts:{mentions:0,todos:0,documents:0,quotes:0},items:[]};
+      return radarScan({...opts,sharedProviders});
+    },
     async crossSearch(opts){
       if(typeof crossSearch!=='function')throw sourceError('search_index_unavailable',501);
       const active=[...entries.values()].filter(e=>e.shared&&e.adapter.ready());

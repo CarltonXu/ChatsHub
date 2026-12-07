@@ -20,6 +20,7 @@
     ['query', '消息与检索', 'POST', '/api/v2/query/messages', '读取消息', '已知会话时，按时间、关键词、方向或消息类型分页读取。', query],
     ['evidence-search', '消息与检索', 'POST', '/api/v2/query/search', '搜索历史', '默认优先查本机索引；用 mode=deep 核对原来源，可限定一个会话。使用 nextCursor 继续。', { sourceId: 'SOURCE_ID', q: '部署', limit: 40, timeRange: {}, mode: 'auto' }],
     ['search-all', '消息与检索', 'POST', '/api/v2/query/search-all', '跨来源全文检索', '在本机 FTS5 全文索引中跨全部已授权微信与 WhatsApp 会话快速搜索（含语音转写与图片 OCR）。', { q: '发布', provider: 'all', kind: 'messages', limit: 20, offset: 0 }],
+    ['radar', '消息与检索', 'POST', '/api/v2/radar', '信息雷达简报', '单次拉取近期活跃会话中的 @我、待办确认、文件附件与回复/撤回动态，支持 since 增量时间点。', { days: 3, since: 0, category: 'all' }],
     ['context', '消息与检索', 'POST', '/api/v2/query/message-context', '消息上下文', '查看命中消息前后内容。支持定位的来源可附命中消息的 timestamp。', { ...target, messageId: 'MESSAGE_ID', before: 3, after: 3 }],
     ['image-evidence', '消息与检索', 'GET', '/api/v2/media/:mediaRef', '消息图片', '复制消息返回的 media.url 中的引用；返回图片二进制；实际可用性取决于来源。'],
     ['voice-transcribe', '消息与检索', 'POST', '/api/v2/query/voice-transcribe', '语音转写', '传入最多 20 个消息返回的 messageRef；微信和 WhatsApp 均在本机离线识别；部分格式需本机解码器。', { messageRefs: ['MESSAGE_REF'], force: false }],
