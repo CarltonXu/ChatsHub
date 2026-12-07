@@ -13,6 +13,94 @@ const BANTER_RE = /^(?:哈哈+|呵呵+|嘿嘿+|好的|收到|ok|嗯嗯|666+|厉�
 const RESOLVED_ME_RE = /(?:已发|发好了|发过去了|请查收|查收一下|搞定|已处理|已确认|确认好|没问题|ok了|完成啦|sent|done)/i;
 const RESOLVED_ANY_RE = /(?:已拍板|就按这个|已定下来|已解决|已处理完|感谢确认|closed|resolved)/i;
 
+const MATTER_STOP_WORDS = new Set([
+  '跟进', '处理', '确认', '回复', '待办', '事项', '事件', '聊天', '对话', '讨论',
+  '微信', 'whatsapp', '客户', '群聊', '消息', '记录', '问题', '安排', '计划', '一下',
+  '这个', '那个', '我们', '对方', '承诺', '交付', '文件', '附件', '相关',
+]);
+
+function extractMatterTokens(text) {
+  const clean = String(text || '').toLowerCase();
+  const tokens = new Set();
+  for (const m of clean.matchAll(/[a-z0-9][a-z0-9._-]{1,23}/g)) {
+    const tok = m[0].replace(/[._-]+$/, '');
+    if (tok.length >= 2 && !MATTER_STOP_WORDS.has(tok)) tokens.add(tok);
+  }
+  for (const m of clean.matchAll(/[\u4e00-\u9fff]{2,12}/g)) {
+    const phrase = m[0];
+    if (phrase.length <= 3 && !MATTER_STOP_WORDS.has(phrase)) {
+      tokens.add(phrase);
+    } else {
+      for (let i = 0; i <= phrase.length - 2; i++) {
+        const bg = phrase.slice(i, i + 2);
+        if (!MATTER_STOP_WORDS.has(bg)) tokens.add(bg);
+      }
+    }
+  }
+  return tokens;
+}
+
+function areMattersSimilar(a, b) {
+  if (!a || !b) return false;
+  if (a.dedupKey && b.dedupKey && a.dedupKey === b.dedupKey) return true;
+
+  const idsA = new Set((a.evidence || []).map((e) => `${e.provider || ''}:${e.chatId || ''}:${e.id}`).filter(Boolean));
+  const idsB = (b.evidence || []).map((e) => `${e.provider || ''}:${e.chatId || ''}:${e.id}`).filter(Boolean);
+  if (idsB.some((id) => idsA.has(id))) return true;
+
+  const chatsA = new Set((a.evidence || []).map((e) => `${e.provider || ''}:${e.chatId || ''}`));
+  const sameChat = (b.evidence || []).some((e) => chatsA.has(`${e.provider || ''}:${e.chatId || ''}`));
+
+  const titleTokA = extractMatterTokens(a.title || '');
+  const titleTokB = extractMatterTokens(b.title || '');
+  let titleInter = 0;
+  for (const t of titleTokA) if (titleTokB.has(t)) titleInter++;
+  const minTitle = Math.min(titleTokA.size, titleTokB.size);
+  if (minTitle > 0 && titleInter >= 2 && (titleInter / minTitle) >= 0.45) return true;
+
+  const tokA = extractMatterTokens(`${a.title || ''} ${a.summary || ''}`);
+  const tokB = extractMatterTokens(`${b.title || ''} ${b.summary || ''}`);
+  if (!tokA.size || !tokB.size) return false;
+
+  let inter = 0;
+  for (const t of tokA) if (tokB.has(t)) inter++;
+  const overlapCoeff = inter / Math.min(tokA.size, tokB.size);
+
+  if (sameChat && inter >= 2 && overlapCoeff >= 0.35) return true;
+  return inter >= 4 && overlapCoeff >= 0.45;
+}
+
+function mergeTwoMatters(base, incoming) {
+  const timeline = normalizeTimeline([...(base.evidence || []), ...(incoming.evidence || [])]);
+  const preferIncomingSummary = String(incoming.summary || '').length > String(base.summary || '').length + 12;
+  const basePayload = base.payload && typeof base.payload === 'object' ? base.payload : {};
+  const inPayload = incoming.payload && typeof incoming.payload === 'object' ? incoming.payload : {};
+  return {
+    ...base,
+    confidence: Math.max(Number(base.confidence || 0.75), Number(incoming.confidence || 0.75)),
+    summary: preferIncomingSummary ? incoming.summary : base.summary,
+    payload: {
+      ...basePayload,
+      ...(!basePayload.startIso && inPayload.startIso ? { startIso: inPayload.startIso, endIso: inPayload.endIso } : {}),
+      ...(!basePayload.dueIso && inPayload.dueIso ? { dueIso: inPayload.dueIso } : {}),
+      analysisReason: String(inPayload.analysisReason || '').length > String(basePayload.analysisReason || '').length
+        ? inPayload.analysisReason
+        : basePayload.analysisReason,
+    },
+    evidence: timeline,
+  };
+}
+
+function consolidateSimilarMatters(candidates = []) {
+  const merged = [];
+  for (const cand of candidates) {
+    const idx = merged.findIndex((existing) => areMattersSimilar(existing, cand));
+    if (idx >= 0) merged[idx] = mergeTwoMatters(merged[idx], cand);
+    else merged.push(cand);
+  }
+  return merged;
+}
+
 function localDayKey(date = new Date()) {
   const y = date.getFullYear();
   const m = String(date.getMonth() + 1).padStart(2, '0');
@@ -719,7 +807,45 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
           : `已扫描 ${threads.length} 个活跃会话，建议在「设置 → AI 能力」配置模型以开启语义噪点过滤与跨平台深度关联。`;
       }
 
-      const { inserted } = await assistantStore.upsertProposals(proposalsToSave);
+      const dedupedCandidates = consolidateSimilarMatters(proposalsToSave);
+      const existingOpen = [
+        ...await assistantStore.listProposals({ status: 'pending', limit: 100 }),
+        ...await assistantStore.listProposals({ status: 'progressing', limit: 100 }),
+        ...await assistantStore.listProposals({ status: 'approved', limit: 60 }),
+        ...await assistantStore.listProposals({ status: 'auto_executed', limit: 60 }),
+      ];
+
+      const trulyNew = [];
+      let mergedIntoExisting = 0;
+      for (const cand of dedupedCandidates) {
+        const match = existingOpen.find((ex) => areMattersSimilar(ex, cand));
+        if (match) {
+          const merged = mergeTwoMatters(match, cand);
+          const grewTimeline = (merged.evidence?.length || 0) > (match.evidence?.length || 0);
+          if (grewTimeline || merged.summary !== match.summary) {
+            const nextPayload = { ...(merged.payload || {}) };
+            if (grewTimeline && !nextPayload.resolutionNote) {
+              nextPayload.resolutionNote = `已自动合并 ${merged.evidence.length - (match.evidence?.length || 0)} 条相似关联对话`;
+            }
+            const updated = await assistantStore.updateProposal(match.id, {
+              summary: merged.summary,
+              payload: nextPayload,
+              evidence: merged.evidence,
+            });
+            if (updated) {
+              mergedIntoExisting++;
+              Object.assign(match, updated);
+              if (updated.externalRef && grewTimeline) {
+                await connectors?.appendOutcomeNote?.(updated.externalRef, `[ChatsHub 关联合并] ${updated.summary.slice(0, 120)}`).catch(() => {});
+              }
+            }
+          }
+          continue;
+        }
+        trulyNew.push(cand);
+      }
+
+      const { inserted } = await assistantStore.upsertProposals(trulyNew);
       const autoExecuted = await applyAutoPolicies(inserted);
       await assistantStore.saveBriefing({
         dayKey,
@@ -728,7 +854,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
         highlights: inserted.slice(0, 5).map((p) => p.title),
         stats: {
           threadsScanned: threads.length,
-          evolvedCount: evolved.length,
+          evolvedCount: evolved.length + mergedIntoExisting,
           newProposals: inserted.length,
           autoExecuted: autoExecuted.length,
           usedModel,
@@ -737,8 +863,8 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
       if (latestItemTs > watermark) await assistantStore.setWatermark('proactive_last_ts', latestItemTs);
 
       const snapshot = await getWorkspaceState();
-      notify?.({ type: 'updated', insertedCount: inserted.length, evolvedCount: evolved.length, autoExecutedCount: autoExecuted.length, snapshot });
-      return { ok: true, usedModel, insertedCount: inserted.length, evolvedCount: evolved.length, autoExecutedCount: autoExecuted.length, snapshot };
+      notify?.({ type: 'updated', insertedCount: inserted.length, evolvedCount: evolved.length + mergedIntoExisting, autoExecutedCount: autoExecuted.length, snapshot });
+      return { ok: true, usedModel, insertedCount: inserted.length, evolvedCount: evolved.length + mergedIntoExisting, autoExecutedCount: autoExecuted.length, snapshot };
     })();
     try {
       return await inflight;
@@ -974,6 +1100,9 @@ module.exports = {
   localDayKey,
   parseRelativeSchedule,
   isBanterNoise,
+  extractMatterTokens,
+  areMattersSimilar,
+  consolidateSimilarMatters,
   normalizeTimeline,
   detectOpenLoopsFromThreads,
   buildRuleProposals,

@@ -12,6 +12,7 @@ const { openAssistantStore } = require('../src/assistant/assistant-store');
 const {
   parseRelativeSchedule,
   isBanterNoise,
+  consolidateSimilarMatters,
   detectOpenLoopsFromThreads,
   createProactiveEngine,
 } = require('../src/assistant/proactive-engine');
@@ -199,6 +200,30 @@ test('Proactive engine filters banter & blacklist, evolves timelines, appends ex
     await engine.deleteProposal(evolvedProp.id);
     assert.equal(deletedExternal.includes('ext-100'), true);
     assert.equal(await store.getProposal(evolvedProp.id), null);
+
+    // Similar event clustering: WeChat + WhatsApp discussions about the same topic merge into ONE event
+    const consolidated = consolidateSimilarMatters([
+      {
+        dedupKey: 'k-wx',
+        kind: 'reminder_todo',
+        confidence: 0.78,
+        title: 'v2.6 版本上线测试跟进',
+        summary: '研发微信群确认本周完成灰度测试和部署配置。',
+        payload: { analysisReason: '研发群提及' },
+        evidence: [{ id: 'w1', provider: 'wechat', chatId: 'wx-dev', chatName: '研发群', sender: '张三', timestamp: nowSec - 400, text: '周四灰度上线' }],
+      },
+      {
+        dedupKey: 'k-wa',
+        kind: 'calendar_event',
+        confidence: 0.88,
+        title: 'v2.6 版本上线发布部署会议',
+        summary: 'WhatsApp 客户群确认 v2.6 版本上线灰度部署排期，建议周四执行。',
+        payload: { startIso: new Date(Date.now() + 86400_000).toISOString(), analysisReason: '跨源匹配' },
+        evidence: [{ id: 'wa1', provider: 'whatsapp', chatId: 'wa-client', chatName: 'Client Ops', sender: 'Alex', timestamp: nowSec - 200, text: 'Let us deploy v2.6 release on Thursday' }],
+      },
+    ]);
+    assert.equal(consolidated.length, 1);
+    assert.equal(consolidated[0].evidence.length, 2);
 
     // MCP tools still work seamlessly
     assert.ok(TOOLS.some((t) => t.name === 'list_assistant_proposals'));

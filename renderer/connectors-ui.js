@@ -5,6 +5,7 @@
   let initialized = false;
   let latestState = null;
   let candidateChats = [];
+  let dropdownOpen = false;
 
   const CONNECTOR_LABELS = {
     calendar: 'Apple 日历',
@@ -12,6 +13,17 @@
     notes: 'Apple 备忘录',
     markdown: 'Markdown / Obsidian 目录',
   };
+
+  function setDropdownOpen(next) {
+    dropdownOpen = !!next;
+    const candEl = byId('blacklistCandidates');
+    const toggleBtn = byId('blacklistDropdownToggle');
+    if (candEl) candEl.hidden = !dropdownOpen;
+    if (toggleBtn) {
+      toggleBtn.setAttribute('aria-expanded', String(dropdownOpen));
+      toggleBtn.textContent = dropdownOpen ? '收起列表 ▴' : '选择会话 ▾';
+    }
+  }
 
   function renderBlacklist() {
     const chipsEl = byId('blacklistChips');
@@ -24,15 +36,18 @@
       if (!list.length) {
         const empty = document.createElement('span');
         empty.className = 'hint';
-        empty.textContent = '暂无排除会话；你可以在下方搜索添加，或在智能工作台对某事件点击「拉黑该群」。';
+        empty.textContent = '暂无排除会话；可通过下方搜索下拉框快速选择微信/WhatsApp 群聊或联系人加入。';
         chipsEl.replaceChildren(empty);
       } else {
         const frag = document.createDocumentFragment();
         for (const item of list) {
           const chip = document.createElement('span');
           chip.className = 'blacklist-chip';
+          const pTag = document.createElement('span');
+          pTag.className = `platform-pill is-${item.provider === 'wechat' ? 'wx' : 'wa'}`;
+          pTag.textContent = item.provider === 'wechat' ? '微信' : 'WA';
           const text = document.createElement('span');
-          text.textContent = `${item.provider === 'wechat' ? '微信' : 'WA'} · ${item.chatName}`;
+          text.textContent = item.chatName;
           const rm = document.createElement('button');
           rm.type = 'button';
           rm.className = 'quiet';
@@ -42,7 +57,7 @@
             const res = await window.bridge?.connectorsUpdate?.({ blacklistRemoveKey: item.key });
             if (res?.ok) renderState(res);
           };
-          chip.append(text, rm);
+          chip.append(pTag, text, rm);
           frag.append(chip);
         }
         chipsEl.replaceChildren(frag);
@@ -51,27 +66,54 @@
 
     if (candEl) {
       const filtered = candidateChats
-        .filter((c) => !blockedKeys.has(`${c.provider}:${c.chatId}`))
         .filter((c) => !searchVal || String(c.chatName || '').toLowerCase().includes(searchVal))
-        .slice(0, searchVal ? 18 : 8);
+        .slice(0, 60);
 
       if (!filtered.length) {
-        candEl.replaceChildren();
+        const emptyOpt = document.createElement('div');
+        emptyOpt.className = 'blacklist-dropdown-empty';
+        emptyOpt.textContent = candidateChats.length ? '没有匹配的群聊或联系人' : '暂未获取到已连接的微信/WhatsApp 会话，请先连接数据源或点右上角刷新';
+        candEl.replaceChildren(emptyOpt);
         return;
       }
+
       const frag = document.createDocumentFragment();
       for (const c of filtered) {
+        const key = `${c.provider}:${c.chatId}`;
+        const blocked = blockedKeys.has(key);
         const btn = document.createElement('button');
         btn.type = 'button';
-        btn.className = 'quiet blacklist-candidate-btn';
-        btn.textContent = `+ ${c.provider === 'wechat' ? '微信' : 'WA'} · ${c.chatName}`;
+        btn.role = 'option';
+        btn.className = `quiet blacklist-option${blocked ? ' is-blocked' : ''}`;
+        btn.setAttribute('aria-selected', String(blocked));
+
+        const left = document.createElement('div');
+        left.className = 'blacklist-option-left';
+        const pTag = document.createElement('span');
+        pTag.className = `platform-pill is-${c.provider === 'wechat' ? 'wx' : 'wa'}`;
+        pTag.textContent = c.provider === 'wechat' ? '微信' : 'WA';
+        const name = document.createElement('strong');
+        name.textContent = c.chatName;
+        const kind = document.createElement('small');
+        kind.className = 'hint';
+        kind.textContent = c.isGroup ? '群聊' : '联系人';
+        left.append(pTag, name, kind);
+
+        const action = document.createElement('span');
+        action.className = 'blacklist-option-state';
+        action.textContent = blocked ? '✓ 已在黑名单（点击移除）' : '+ 加入黑名单';
+
+        btn.append(left, action);
         btn.onclick = async () => {
-          const res = await window.bridge?.connectorsUpdate?.({
-            blacklistAdd: { provider: c.provider, chatId: c.chatId, chatName: c.chatName },
-          });
+          const patch = blocked
+            ? { blacklistRemoveKey: key }
+            : { blacklistAdd: { provider: c.provider, chatId: c.chatId, chatName: c.chatName } };
+          const res = await window.bridge?.connectorsUpdate?.(patch);
           if (res?.ok) {
             renderState(res);
-            if (typeof notifyApp === 'function') notifyApp(`已将「${c.chatName}」加入黑名单。`);
+            if (typeof notifyApp === 'function') {
+              notifyApp(blocked ? `已将「${c.chatName}」移出黑名单。` : `已将「${c.chatName}」加入黑名单。`);
+            }
           }
         };
         frag.append(btn);
@@ -187,9 +229,7 @@
 
     for (const btn of panel.querySelectorAll('[data-prompt-preset]')) {
       btn.onclick = () => {
-        if (byId('customPromptInput')) {
-          byId('customPromptInput').value = btn.dataset.promptPreset || '';
-        }
+        if (byId('customPromptInput')) byId('customPromptInput').value = btn.dataset.promptPreset || '';
       };
     }
     if (byId('btnSaveCustomPrompt')) {
@@ -203,8 +243,34 @@
       };
     }
 
-    if (byId('blacklistSearchInput')) byId('blacklistSearchInput').oninput = renderBlacklist;
-    if (byId('btnRefreshBlacklistChats')) byId('btnRefreshBlacklistChats').onclick = () => void loadCandidates();
+    const searchInput = byId('blacklistSearchInput');
+    const toggleBtn = byId('blacklistDropdownToggle');
+    const wrapEl = byId('blacklistPickerWrap');
+    if (searchInput) {
+      searchInput.onfocus = () => {
+        if (!candidateChats.length) void loadCandidates();
+        setDropdownOpen(true);
+      };
+      searchInput.oninput = () => {
+        setDropdownOpen(true);
+        renderBlacklist();
+      };
+    }
+    if (toggleBtn) {
+      toggleBtn.onclick = () => {
+        if (!dropdownOpen && !candidateChats.length) void loadCandidates();
+        setDropdownOpen(!dropdownOpen);
+      };
+    }
+    document.addEventListener('pointerdown', (e) => {
+      if (dropdownOpen && wrapEl && !wrapEl.contains(e.target)) setDropdownOpen(false);
+    });
+    if (byId('btnRefreshBlacklistChats')) {
+      byId('btnRefreshBlacklistChats').onclick = async () => {
+        await loadCandidates();
+        setDropdownOpen(true);
+      };
+    }
 
     for (const card of panel.querySelectorAll('[data-connector-card]')) {
       const id = card.dataset.connectorCard;
