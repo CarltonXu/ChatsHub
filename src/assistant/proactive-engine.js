@@ -13,18 +13,20 @@ const DOC_INVOICE_RE = /(?:发票|报销|合同|协议|报价|pdf|xlsx|docx|zip)
 
 const SYNTHESIS_INSTRUCTION = [
   '你是 ChatsHub 的主动式个人幕僚。输入包含最近微信/WhatsApp 高信号消息片段、本地未闭环承诺候选以及未来24小时日历日程（如有）。',
-  '请主动思考并产出结构化的「行动提案」与「今日跨平台简报」，严格遵守以下规则：',
-  '1. 只依据提供的真实消息 refs 编号提炼事实，绝不编造对话、时间或承诺。',
-  '2. 支持的提案 kind 包括：',
-  '   - calendar_event：群里或私聊约定了明确会议/评审/截止日程。提供 payload: {title, startIso, endIso, location, targetConnector:"calendar"}。',
-  '   - reminder_todo：有人明确@我或请求确认/交付的待办事项。提供 payload: {title, dueIso, targetConnector:"reminders"}。',
-  '   - open_loop：我答应别人尚未发/回，或别人答应我过期未回复的未闭环事项。提供 payload: {title, dueIso, loopOwner:"me"|"them", targetConnector:"reminders"}。',
-  '   - reply_draft：有人问到可从历史找到答案的事、或急需我礼貌回复确认。提供 payload: {title, draftReply, targetConnector:"reminders"}。',
-  '   - conflict_alert：跨群/跨平台同一件事时间、报价或方案互相矛盾！提供 payload: {title, conflictA, conflictB, targetConnector:"notes"}。',
-  '   - meeting_briefing：结合未来日历事件整理相关聊天上下文。提供 payload: {title, body, targetConnector:"notes"}。',
-  '   - note_digest：值得归档的群聊结论汇总、发票报销清单或资料包。提供 payload: {title, body, targetConnector:"notes"}。',
-  '3. 只返回合法 JSON，不要 markdown 代码块包裹：',
-  '{"digestTitle":"今日跨平台简报标题","digestMarkdown":"Markdown 格式核心摘要（含重点结论与待办）","highlights":["要点1","要点2"],"proposals":[{"kind":"reminder_todo","confidence":0.9,"title":"简明标题","summary":"背景说明","refs":[1,2],"payload":{"title":"...","draftReply":"..."}}]}',
+  '请主动按「同一件事 / 同一主题」聚类归并，产出 3~6 条真正需要人拍板的高价值事件卡，严格遵守以下规则：',
+  '1. 严禁把同一场讨论拆成多张碎片卡；同一个群或跨平台围绕同一事物的多条消息，请合并为 1 个行动事件并在 refs 中引用全部相关消息编号。',
+  '2. 只依据提供的真实消息 refs 编号提炼事实，绝不编造对话、时间或承诺。',
+  '3. 支持的提案 kind 包括：',
+  '   - calendar_event：约定了明确会议/评审/截止日程。payload: {title, startIso, endIso, location, targetConnector:"calendar"}。',
+  '   - reminder_todo：需要跟进或确认的事件（合并同群待办）。payload: {title, dueIso, draftReply, targetConnector:"reminders"}。',
+  '   - open_loop：我答应别人尚未发/回，或别人答应我逾期未回复的未闭环事项。payload: {title, dueIso, loopOwner:"me"|"them", draftReply, targetConnector:"reminders"}。',
+  '   - reply_draft：有人提问且从历史检索到依据，或急需礼貌回复。payload: {title, draftReply, targetConnector:"reminders"}。',
+  '   - conflict_alert：跨群/跨平台同一件事时间、报价或方案互相矛盾。payload: {title, conflictA, conflictB, draftReply, targetConnector:"notes"}。',
+  '   - meeting_briefing：结合未来日历事件整理相关聊天上下文。payload: {title, body, targetConnector:"notes"}。',
+  '   - note_digest：值得归档的方案拍板结论、发票报销清单或资料包。payload: {title, body, targetConnector:"notes"}。',
+  '4. digestMarkdown 请写成 2~3 句简洁顺畅的今日局势叙事（像秘书口头汇报重点，不要用生硬的清单堆砌）。',
+  '5. 只返回合法 JSON，不要 markdown 代码块包裹：',
+  '{"digestTitle":"今日跨平台局势","digestMarkdown":"两三句自然语言局势总结","highlights":["要点1","要点2"],"proposals":[{"kind":"reminder_todo","confidence":0.9,"title":"简明事件标题","summary":"前因后果与待拍板建议","refs":[1,2],"payload":{"title":"...","draftReply":"..."}}]}',
 ].join('\n');
 
 function localDayKey(date = new Date()) {
@@ -174,61 +176,95 @@ function buildRuleProposals({ radarItems = [], openLoops = [], upcomingEvents = 
     });
   }
 
-  // 2. Schedule / Todo proposals from high-signal radar items
-  for (const item of radarItems.slice(0, 40)) {
+  // 2. Schedule / Todo proposals clustered cleanly by chat & event
+  const calByHour = new Map();
+  const todoGroups = new Map();
+  for (const item of radarItems.slice(0, 60)) {
     const text = String(item.body || '').trim();
     if (!text) continue;
     const sched = !item.fromMe && (item.category === 'mentions' || item.category === 'todos') ? parseRelativeSchedule(text) : null;
     if (sched) {
-      out.push({
-        dedupKey: `cal:${item.provider}:${item.chatId}:${item.id}`,
-        kind: 'calendar_event',
-        confidence: 0.86,
-        title: `${item.chatName} · ${text.slice(0, 38)}`,
-        summary: `识别到来自「${item.chatName}」(${item.senderName}) 的日程安排：${text.slice(0, 120)}`,
-        payload: {
-          title: `${item.chatName}：${text.slice(0, 42)}`,
-          startIso: sched.startIso,
-          endIso: sched.endIso,
-          targetConnector: 'calendar',
-        },
-        evidence: [{
-          ref: 1,
-          id: item.id,
-          provider: item.provider,
-          connection: item.connection,
-          chatId: item.chatId,
-          chatName: item.chatName,
-          sender: item.senderName,
-          timestamp: item.timestamp,
-          text,
-        }],
-      });
-    } else if (item.category === 'mentions' || (item.category === 'todos' && item.priority >= 4)) {
-      out.push({
-        dedupKey: `todo:${item.provider}:${item.chatId}:${item.id}`,
-        kind: 'reminder_todo',
-        confidence: item.category === 'mentions' ? 0.87 : 0.78,
-        title: `处理来自「${item.chatName}」的${item.tag}：${text.slice(0, 36)}`,
-        summary: `${item.senderName}：${text.slice(0, 140)}`,
-        payload: {
-          title: `[${item.chatName}] ${text.slice(0, 50)}`,
-          dueIso: new Date(Date.now() + 4 * 3600_000).toISOString(),
-          targetConnector: 'reminders',
-        },
-        evidence: [{
-          ref: 1,
-          id: item.id,
-          provider: item.provider,
-          connection: item.connection,
-          chatId: item.chatId,
-          chatName: item.chatName,
-          sender: item.senderName,
-          timestamp: item.timestamp,
-          text,
-        }],
-      });
+      const hourKey = `${item.provider}:${item.chatId}:${sched.startIso.slice(0, 13)}`;
+      if (!calByHour.has(hourKey)) {
+        calByHour.set(hourKey, { item, sched, texts: [text], evs: [item] });
+      } else {
+        const g = calByHour.get(hourKey);
+        g.texts.push(text);
+        if (g.evs.length < 5) g.evs.push(item);
+      }
+      continue;
     }
+    if (item.category === 'mentions' || (item.category === 'todos' && item.priority >= 4)) {
+      const key = `${item.provider}:${item.chatId}`;
+      if (!todoGroups.has(key)) todoGroups.set(key, []);
+      todoGroups.get(key).push(item);
+    }
+  }
+
+  for (const g of calByHour.values()) {
+    const { item, sched, evs } = g;
+    const lead = String(item.body || '').trim();
+    out.push({
+      dedupKey: `cal:${item.provider}:${item.chatId}:${sched.startIso.slice(0, 13)}`,
+      kind: 'calendar_event',
+      confidence: 0.87,
+      title: `${item.chatName} · ${lead.slice(0, 36)}`,
+      summary: evs.length > 1
+        ? `「${item.chatName}」围绕该时段共有 ${evs.length} 条日程讨论，核心要求：${lead.slice(0, 120)}`
+        : `识别到来自「${item.chatName}」(${item.senderName}) 的日程安排：${lead.slice(0, 120)}`,
+      payload: {
+        title: `${item.chatName}：${lead.slice(0, 42)}`,
+        startIso: sched.startIso,
+        endIso: sched.endIso,
+        draftReply: `收到，我已记录日程安排，准时参加。`,
+        targetConnector: 'calendar',
+      },
+      evidence: evs.map((e, idx) => ({
+        ref: idx + 1,
+        id: e.id,
+        provider: e.provider,
+        connection: e.connection,
+        chatId: e.chatId,
+        chatName: e.chatName,
+        sender: e.senderName,
+        timestamp: e.timestamp,
+        text: e.body,
+      })),
+    });
+  }
+
+  for (const [, group] of todoGroups) {
+    const sorted = [...group].sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+    const head = sorted[0];
+    const hasMention = sorted.some((x) => x.category === 'mentions');
+    const summaryLines = sorted.slice(0, 4).map((x) => `${x.senderName}：${String(x.body || '').slice(0, 72)}`);
+    const isQuestion = sorted.some((x) => QUESTION_RE.test(x.body || ''));
+    out.push({
+      dedupKey: `todogrp:${head.provider}:${head.chatId}:${localDayKey(new Date((head.timestamp || Date.now() / 1000) * 1000))}`,
+      kind: isQuestion && sorted.length === 1 ? 'reply_draft' : 'reminder_todo',
+      confidence: hasMention ? 0.87 : 0.78,
+      title: sorted.length > 1
+        ? `处理「${head.chatName}」的 ${sorted.length} 条待确认动态`
+        : `跟进「${head.chatName}」：${String(head.body || '').slice(0, 36)}`,
+      summary: summaryLines.join('；'),
+      payload: {
+        title: sorted.length > 1 ? `[${head.chatName}] 跟进 ${sorted.length} 项待确认` : `[${head.chatName}] ${String(head.body || '').slice(0, 46)}`,
+        dueIso: new Date(Date.now() + 4 * 3600_000).toISOString(),
+        draftReply: isQuestion ? '收到，我刚查阅核对一下具体记录，马上给你准确回复。' : '收到，我记下来了，处理完第一时间在群里同步。',
+        targetConnector: 'reminders',
+      },
+      evidence: sorted.slice(0, 5).map((e, idx) => ({
+        ref: idx + 1,
+        id: e.id,
+        provider: e.provider,
+        connection: e.connection,
+        chatId: e.chatId,
+        chatName: e.chatName,
+        sender: e.senderName,
+        timestamp: e.timestamp,
+        text: e.body,
+      })),
+    });
   }
 
   // 3. Documents / Invoices aggregation note proposal
@@ -427,6 +463,37 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
     return autoResults;
   }
 
+  const RESOLVED_ME_RE = /(?:已发|发好了|发过去了|请查收|查收一下|搞定|已处理|已确认|确认好|没问题|ok了|完成啦|sent|done)/i;
+
+  async function autoResolveCompletedProposals(threads = []) {
+    const pending = await assistantStore.listProposals({ status: 'pending', limit: 80 });
+    if (!pending.length || !threads.length) return [];
+    const byChat = new Map(threads.map((t) => [`${t.provider}:${t.chatId}`, t]));
+    const resolved = [];
+    for (const prop of pending) {
+      if (!['open_loop', 'reminder_todo', 'reply_draft'].includes(prop.kind)) continue;
+      const anchor = prop.evidence?.[0];
+      if (!anchor?.chatId || !anchor?.timestamp) continue;
+      const thread = byChat.get(`${anchor.provider}:${anchor.chatId}`);
+      if (!thread) continue;
+      const maxEvidenceTs = Math.max(...(prop.evidence || []).map((e) => Number(e.timestamp || 0)));
+      const hit = (thread.messages || []).find((m) =>
+        m.fromMe
+        && Number(m.timestamp || 0) > maxEvidenceTs
+        && (m.type === 'document' || m.type === 'image' || RESOLVED_ME_RE.test(String(m.body || ''))),
+      );
+      if (!hit) continue;
+      const dt = new Date((hit.timestamp || Date.now() / 1000) * 1000).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
+      const nextPayload = {
+        ...(prop.payload || {}),
+        resolutionNote: `检测到你在 ${dt} 于「${anchor.chatName || thread.chatName}」发送了确认或文件，已自动闭环`,
+      };
+      const updated = await assistantStore.updateProposal(prop.id, { status: 'auto_resolved', payload: nextPayload });
+      if (updated) resolved.push(updated);
+    }
+    return resolved;
+  }
+
   async function runCycle({ days = 3, force = false } = {}) {
     if (inflight) return inflight;
     inflight = (async () => {
@@ -506,18 +573,14 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
 
       if (!digestMarkdown) {
         const items = radar.items || [];
-        const lines = [
-          `共扫描最近 ${days} 天跨平台动态 **${items.length}** 条（@我 ${radar.counts?.mentions || 0} · 待办 ${radar.counts?.todos || 0} · 文件 ${radar.counts?.documents || 0}），识别未闭环承诺 **${openLoops.length}** 项。`,
-        ];
-        if (upcomingEvents.length) lines.push(`未来 24 小时关联日历日程：**${upcomingEvents.length}** 场。`);
-        if (proposalsToSave.length) {
-          lines.push('\n### 重点提案概览');
-          for (const p of proposalsToSave.slice(0, 8)) lines.push(`- ${p.title}`);
-        }
-        digestMarkdown = lines.join('\n');
+        const focusText = proposalsToSave.length
+          ? `重点围绕「${proposalsToSave.slice(0, 2).map((p) => p.title).join('」与「')}」等 ${proposalsToSave.length} 个事项`
+          : '暂无紧迫待办事项';
+        digestMarkdown = `最近 ${days} 天跨平台共捕捉 ${items.length} 条高信号消息（@我 ${radar.counts?.mentions || 0}、待办 ${radar.counts?.todos || 0}、文件 ${radar.counts?.documents || 0}），并识别出 ${openLoops.length} 项未闭环承诺。当前建议优先处理：${focusText}。${upcomingEvents.length ? ` 未来 24 小时共有 ${upcomingEvents.length} 场日历会议已关联聊天上下文。` : ''}`;
         highlights = proposalsToSave.slice(0, 5).map((p) => p.title);
       }
 
+      const autoResolved = await autoResolveCompletedProposals(threads);
       const { inserted } = await assistantStore.upsertProposals(proposalsToSave);
       const autoExecuted = await applyAutoPolicies(inserted);
       const briefing = await assistantStore.saveBriefing({
@@ -531,14 +594,15 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
           upcomingEvents: upcomingEvents.length,
           newProposals: inserted.length,
           autoExecuted: autoExecuted.length,
+          autoResolved: autoResolved.length,
           usedModel,
         },
       });
       if (latestItemTs > watermark) await assistantStore.setWatermark('proactive_last_ts', latestItemTs);
 
       const snapshot = await getWorkspaceState();
-      notify?.({ type: 'updated', insertedCount: inserted.length, autoExecutedCount: autoExecuted.length, snapshot });
-      return { ok: true, usedModel, insertedCount: inserted.length, autoExecutedCount: autoExecuted.length, briefing, snapshot };
+      notify?.({ type: 'updated', insertedCount: inserted.length, autoExecutedCount: autoExecuted.length, autoResolvedCount: autoResolved.length, snapshot });
+      return { ok: true, usedModel, insertedCount: inserted.length, autoExecutedCount: autoExecuted.length, autoResolvedCount: autoResolved.length, briefing, snapshot };
     })();
     try {
       return await inflight;
@@ -594,15 +658,73 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
   async function approveProposal(id, overrides = {}) {
     const prop = await assistantStore.getProposal(id);
     if (!prop) throw new Error('找不到该提案。');
-    const externalRef = await connectors.execute(prop, overrides);
+    const nextPayload = { ...(prop.payload || {}) };
+    if (overrides.title) nextPayload.title = overrides.title;
+    if (overrides.startIso) nextPayload.startIso = overrides.startIso;
+    if (overrides.endIso) nextPayload.endIso = overrides.endIso;
+    if (overrides.dueIso) nextPayload.dueIso = overrides.dueIso;
+    if (overrides.draftReply !== undefined) nextPayload.draftReply = overrides.draftReply;
+    const externalRef = await connectors.execute({ ...prop, payload: nextPayload }, overrides);
     const updated = await assistantStore.updateProposal(id, {
       status: 'approved',
       title: overrides.title || prop.title,
       summary: overrides.summary || prop.summary,
+      payload: nextPayload,
       externalRef,
     });
     notify?.({ type: 'proposal-updated', proposal: updated });
     return { ok: true, proposal: updated };
+  }
+
+  async function updateProposalDetails(id, patch = {}) {
+    const prop = await assistantStore.getProposal(id);
+    if (!prop) throw new Error('找不到该提案。');
+    const nextPayload = { ...(prop.payload || {}) };
+    if (typeof patch.title === 'string' && patch.title.trim()) nextPayload.title = patch.title.trim().slice(0, 200);
+    if (typeof patch.startIso === 'string') nextPayload.startIso = patch.startIso;
+    if (typeof patch.endIso === 'string') nextPayload.endIso = patch.endIso;
+    if (typeof patch.dueIso === 'string') nextPayload.dueIso = patch.dueIso;
+    if (typeof patch.draftReply === 'string') nextPayload.draftReply = patch.draftReply.slice(0, 2000);
+    const updated = await assistantStore.updateProposal(id, {
+      ...(typeof patch.status === 'string' ? { status: patch.status } : {}),
+      ...(typeof patch.title === 'string' && patch.title.trim() ? { title: patch.title.trim().slice(0, 200) } : {}),
+      ...(typeof patch.summary === 'string' ? { summary: patch.summary.slice(0, 1000) } : {}),
+      payload: nextPayload,
+    });
+    notify?.({ type: 'proposal-updated', proposal: updated });
+    return { ok: true, proposal: updated };
+  }
+
+  async function refineProposalDraft(id, { instruction = '', modelId } = {}) {
+    const prop = await assistantStore.getProposal(id);
+    if (!prop) throw new Error('找不到该提案。');
+    const cleanInst = String(instruction || '').trim().slice(0, 300);
+    if (!cleanInst) throw new Error('请输入想要调整或补充的指令。');
+    const chosen = modelStore?.get?.(modelId);
+    if (!chosen?.tested) throw new Error('请先在「设置 → AI 能力」测试并选择默认模型。');
+
+    let extraHistory = [];
+    if (searchIndex?.searchAcross && /历史|上次|报价|合同|之前|查/.test(cleanInst)) {
+      const terms = extractSearchTerms(`${prop.title} ${cleanInst}`);
+      const hits = await searchIndex.searchAcross({ q: terms[0] || prop.title.slice(0, 12), limit: 8 }).catch(() => null);
+      if (hits?.results?.length) extraHistory = hits.results;
+    }
+
+    const promptInst = '你是 ChatsHub 个人幕僚。请根据用户的微调要求改写当前事件的回复草稿或标题说明。只返回 JSON：{"title":"优化后标题（可选）","summary":"更新后的背景说明（可选）","draftReply":"可直接复制发送的中文回复草稿"}。绝不编造不存在的数据。';
+    const raw = await askModel(chosen, modelStore.credentials(chosen), promptInst, {
+      proposal: { kind: prop.kind, title: prop.title, summary: prop.summary, currentDraft: prop.payload?.draftReply || '' },
+      evidence: (prop.evidence || []).slice(0, 6),
+      extraHistory: extraHistory.slice(0, 6).map((h) => ({ chat: h.chatName, sender: h.sender, text: h.text || h.body })),
+      userInstruction: cleanInst,
+    });
+    let parsed;
+    try { parsed = JSON.parse(String(raw || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '')); } catch { parsed = null; }
+    if (!parsed?.draftReply && !parsed?.summary) throw new Error('模型未能返回有效改写结果，请重试。');
+    return updateProposalDetails(id, {
+      ...(typeof parsed.title === 'string' && parsed.title.trim() ? { title: parsed.title.trim() } : {}),
+      ...(typeof parsed.summary === 'string' && parsed.summary.trim() ? { summary: parsed.summary.trim() } : {}),
+      ...(typeof parsed.draftReply === 'string' ? { draftReply: parsed.draftReply.trim() } : {}),
+    });
   }
 
   async function undoProposal(id) {
@@ -633,7 +755,8 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
       briefings,
       counts: {
         pending: proposals.filter((p) => p.status === 'pending').length,
-        executed: proposals.filter((p) => p.status === 'approved' || p.status === 'auto_executed').length,
+        executed: proposals.filter((p) => p.status === 'approved' || p.status === 'auto_executed' || p.status === 'auto_resolved').length,
+        resolved: proposals.filter((p) => p.status === 'auto_resolved').length,
         openLoops: proposals.filter((p) => p.status === 'pending' && p.kind === 'open_loop').length,
         conflicts: proposals.filter((p) => p.status === 'pending' && p.kind === 'conflict_alert').length,
       },
@@ -661,8 +784,11 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
     runCycle,
     askAndPersist,
     approveProposal,
+    updateProposalDetails,
+    refineProposalDraft,
     undoProposal,
     dismissProposal,
+    autoResolveCompletedProposals,
     getWorkspaceState,
     startAutopilot,
     stopAutopilot,

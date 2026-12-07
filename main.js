@@ -1201,6 +1201,22 @@ function registerIpc() {
     const { proactiveEngine: eng } = await ensureAssistant();
     return eng.dismissProposal(id);
   }, { ok: false });
+  handleMain('bridge:assistant-update-proposal', async (_event, id, patch) => {
+    const { proactiveEngine: eng } = await ensureAssistant();
+    try {
+      return await eng.updateProposalDetails(id, patch || {});
+    } catch (e) {
+      return { ok: false, error: e?.message || '更新提案内容失败。' };
+    }
+  }, { ok: false });
+  handleMain('bridge:assistant-refine-proposal', async (_event, id, opts) => {
+    const { proactiveEngine: eng } = await ensureAssistant();
+    try {
+      return await eng.refineProposalDraft(id, opts || {});
+    } catch (e) {
+      return { ok: false, error: e?.message || 'AI 改写失败。' };
+    }
+  }, { ok: false });
   handleMain('bridge:assistant-save-briefing', async (_event, dayKey, targetConnector = 'notes') => {
     const { assistantStore: db } = await ensureAssistant();
     const b = dayKey ? await db.getBriefing(dayKey) : (await db.listBriefings(1))[0];

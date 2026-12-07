@@ -147,6 +147,8 @@ contextBridge.exposeInMainWorld('bridge', {
   assistantApprove: (id, overrides) => invoke('bridge:assistant-approve', id, overrides),
   assistantUndo: (id) => invoke('bridge:assistant-undo', id),
   assistantDismiss: (id) => invoke('bridge:assistant-dismiss', id),
+  assistantUpdateProposal: (id, patch) => invoke('bridge:assistant-update-proposal', id, patch),
+  assistantRefineProposal: (id, opts) => invoke('bridge:assistant-refine-proposal', id, opts),
   assistantSaveBriefing: (dayKey, targetConnector) => invoke('bridge:assistant-save-briefing', dayKey, targetConnector),
   onAssistantUpdated: subscribe('bridge:assistant-updated', (cb, ev) => cb(ev)),
   onSummaryProgress: subscribe('bridge:summary-progress', (cb, event) => cb(event)),

@@ -3,8 +3,11 @@
 
   const byId = (id) => typeof document !== 'undefined' ? document.getElementById(id) : null;
   let activeTab = 'pending';
+  let selectedProposalId = '';
+  let inspectorMode = 'matter'; // 'matter' | 'global_qa'
   let asking = false;
   let runningCycle = false;
+  let refining = false;
   let initialized = false;
   let latestState = null;
   let selectedDayKey = '';
@@ -25,6 +28,29 @@
     notes: 'Apple 备忘录',
     markdown: 'Markdown 目录',
   };
+
+  function statusLabel(status) {
+    if (status === 'auto_executed') return '已自动直写';
+    if (status === 'approved') return '已批准写入';
+    if (status === 'auto_resolved') return '已自动闭环';
+    if (status === 'undone') return '已撤回';
+    return '需拍板';
+  }
+
+  function toDatetimeLocalValue(iso) {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (!Number.isFinite(d.valueOf())) return '';
+    const p = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+  }
+
+  function formatShortTime(tsOrIso) {
+    if (!tsOrIso) return '';
+    const d = typeof tsOrIso === 'number' ? new Date(tsOrIso * 1000) : new Date(tsOrIso);
+    if (!Number.isFinite(d.valueOf())) return '';
+    return d.toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
+  }
 
   async function refreshModels(preferred) {
     const sel = byId('aiAskModel');
@@ -91,32 +117,55 @@
     return enabledFirst || wanted;
   }
 
-  function formatIsoShort(iso) {
-    if (!iso) return '';
-    const d = new Date(iso);
-    if (!Number.isFinite(d.valueOf())) return '';
-    return d.toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
+  function filteredProposals() {
+    const all = latestState?.proposals || [];
+    return all.filter((p) => {
+      if (activeTab === 'pending') return p.status === 'pending' || p.status === 'undone';
+      if (activeTab === 'executed') return ['approved', 'auto_executed', 'auto_resolved'].includes(p.status);
+      return p.status !== 'dismissed';
+    });
   }
 
-  function renderEvidenceChips(evidence = []) {
-    if (!evidence.length) return null;
-    const row = document.createElement('div');
-    row.className = 'ai-ask-refs';
-    for (const ref of evidence.slice(0, 5)) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'quiet ai-ask-ref-chip';
-      const dt = ref.timestamp ? new Date(ref.timestamp * 1000).toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' }) : '';
-      const src = ref.provider === 'wechat' ? '微信' : ref.provider === 'whatsapp' ? 'WA' : '会话';
-      btn.textContent = `${src} · ${ref.chatName || '群聊'} · ${ref.sender || ''}${dt ? ` (${dt})` : ''}`;
-      btn.title = ref.text || '';
-      btn.onclick = () => void navigateToCitation(ref);
-      row.append(btn);
+  function renderNarrativeStrip() {
+    const sel = byId('assistantBriefingSelect');
+    const textEl = byId('assistantNarrativeText');
+    const badgeEl = byId('assistantProgressBadge');
+    const saveBtn = byId('assistantBriefingSave');
+    const briefings = latestState?.briefings || [];
+
+    if (sel) {
+      const prev = selectedDayKey || sel.value;
+      sel.replaceChildren();
+      if (!briefings.length) {
+        sel.append(new Option('今日', ''));
+        sel.disabled = true;
+      } else {
+        sel.disabled = false;
+        for (const b of briefings) sel.append(new Option(b.dayKey, b.dayKey));
+        selectedDayKey = briefings.some((b) => b.dayKey === prev) ? prev : briefings[0].dayKey;
+        sel.value = selectedDayKey;
+      }
     }
-    return row;
+
+    const activeBriefing = briefings.find((b) => b.dayKey === selectedDayKey) || briefings[0] || null;
+    if (saveBtn) saveBtn.disabled = !activeBriefing;
+
+    if (textEl) {
+      textEl.textContent = activeBriefing?.digestMarkdown
+        ? activeBriefing.digestMarkdown.replace(/\*\*/g, '').replace(/^#+\s*/gm, '').replace(/\n+/g, ' ')
+        : '点击「立即梳理待办」或等待后台增量思考后，此处将浓缩展示跨微信与 WhatsApp 的核心待办局势。';
+    }
+
+    const counts = latestState?.counts || { pending: 0, executed: 0, resolved: 0, conflicts: 0 };
+    const total = counts.pending + counts.executed;
+    if (badgeEl) {
+      badgeEl.textContent = total
+        ? `已清空 ${counts.executed} / ${total}${counts.conflicts ? ` · 冲突 ${counts.conflicts}` : ''}`
+        : '暂无待办';
+    }
   }
 
-  function renderProposalFeed() {
+  function renderTriageList() {
     const listEl = byId('assistantProposalsList');
     const radarSub = byId('assistantRadarSubpane');
     const summaryEl = byId('proposalsSummary');
@@ -130,150 +179,242 @@
       return;
     }
 
-    const all = latestState?.proposals || [];
     const counts = latestState?.counts || { pending: 0, executed: 0, openLoops: 0, conflicts: 0 };
     if (summaryEl) {
-      summaryEl.textContent = `待确认 ${counts.pending} 项（未闭环 ${counts.openLoops} · 冲突 ${counts.conflicts}）· 已落地执行 ${counts.executed} 项`;
+      summaryEl.textContent = `需处理 ${counts.pending} 项（未闭环 ${counts.openLoops} · 冲突 ${counts.conflicts}）· 已闭环/写入 ${counts.executed} 项`;
     }
 
-    const filtered = all.filter((p) => {
-      if (activeTab === 'pending') return p.status === 'pending';
-      if (activeTab === 'executed') return p.status === 'approved' || p.status === 'auto_executed';
-      return p.status !== 'dismissed';
-    });
+    const rows = filteredProposals();
+    if (!rows.some((r) => r.id === selectedProposalId)) {
+      selectedProposalId = rows[0]?.id || '';
+    }
 
-    if (!filtered.length) {
+    if (!rows.length) {
       const empty = document.createElement('div');
       empty.className = 'proposal-empty';
       const title = document.createElement('strong');
-      title.textContent = activeTab === 'pending' ? '当前没有待批准的行动提案' : '暂无已落地记录';
+      title.textContent = activeTab === 'pending' ? '太棒了，当前待办已全部清零' : '暂无已闭环或写入记录';
       const desc = document.createElement('p');
       desc.className = 'hint';
       desc.textContent = activeTab === 'pending'
-        ? '后台自主思考会自动捕获新日程、未闭环承诺与跨群冲突；也可点击右上角「立即深度思考」马上扫描一次。'
-        : '当你批准提案或开启「高置信度自动直写」后，每条已写入外部应用的动作和撤回入口都会展示在这里。';
+        ? '后续有新的 @我、承诺逾期或跨群排期冲突时，会自动聚合到这里。'
+        : '当你批准待办或系统检测到你在原会话已发送回复后，记录都会保存在这里。';
       empty.append(title, desc);
       listEl.replaceChildren(empty);
+      renderInspector();
       return;
     }
 
     const frag = document.createDocumentFragment();
-    for (const prop of filtered) {
-      const card = document.createElement('article');
-      card.className = `proposal-card status-${prop.status}`;
+    for (const prop of rows) {
+      const meta = KIND_META[prop.kind] || { label: prop.kind, tone: '' };
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `quiet triage-row status-${prop.status}${prop.id === selectedProposalId ? ' is-selected' : ''}`;
+      btn.onclick = () => {
+        selectedProposalId = prop.id;
+        inspectorMode = 'matter';
+        renderTriageList();
+        renderInspector();
+      };
 
-      const head = document.createElement('div');
-      head.className = 'proposal-head';
-      const metaInfo = KIND_META[prop.kind] || { label: prop.kind, tone: '' };
-      const kindBadge = document.createElement('span');
-      kindBadge.className = `proposal-kind ${metaInfo.tone}`;
-      kindBadge.textContent = metaInfo.label;
+      const top = document.createElement('div');
+      top.className = 'triage-row-top';
+      const badge = document.createElement('span');
+      badge.className = `proposal-kind ${meta.tone}`;
+      badge.textContent = meta.label;
+      const title = document.createElement('strong');
+      title.className = 'triage-row-title';
+      title.textContent = prop.title;
+      const tag = document.createElement('span');
+      tag.className = 'triage-row-badge';
+      tag.textContent = prop.payload?.startIso
+        ? formatShortTime(prop.payload.startIso)
+        : statusLabel(prop.status);
+      top.append(badge, title, tag);
 
-      const confBadge = document.createElement('span');
-      confBadge.className = 'proposal-confidence';
-      confBadge.textContent = `置信 ${Math.round((prop.confidence || 0.75) * 100)}%`;
+      const sub = document.createElement('div');
+      sub.className = 'triage-row-sub';
+      const srcChat = prop.evidence?.[0]?.chatName || '跨平台';
+      const evCount = prop.evidence?.length ? `${prop.evidence.length} 条原话` : '';
+      const preview = prop.payload?.resolutionNote || prop.summary || '';
+      sub.textContent = `${srcChat}${evCount ? ` (${evCount})` : ''} · ${preview}`;
 
-      const statusBadge = document.createElement('span');
-      statusBadge.className = 'proposal-status-tag';
-      statusBadge.textContent = prop.status === 'auto_executed'
-        ? '已自动直写'
-        : prop.status === 'approved'
-          ? '已批准写入'
-          : prop.status === 'undone'
-            ? '已撤回'
-            : '待确认';
+      btn.append(top, sub);
+      frag.append(btn);
+    }
+    listEl.replaceChildren(frag);
+    renderInspector();
+  }
 
-      head.append(kindBadge, confBadge, statusBadge);
-      card.append(head);
+  function renderInspector() {
+    const matterPane = byId('assistantMatterInspector');
+    const qaPane = byId('assistantGlobalQaPane');
+    const backBtn = byId('inspectorBackToMatter');
+    const toggleBtn = byId('assistantToggleGlobalQa');
+    const rows = filteredProposals();
+    const prop = rows.find((p) => p.id === selectedProposalId) || null;
 
-      const h4 = document.createElement('h4');
-      h4.className = 'proposal-title';
-      h4.textContent = prop.title;
-      card.append(h4);
+    const showMatter = inspectorMode === 'matter' && !!prop;
+    if (matterPane) matterPane.hidden = !showMatter;
+    if (qaPane) qaPane.hidden = showMatter;
+    if (backBtn) backBtn.hidden = !prop;
+    if (toggleBtn) toggleBtn.setAttribute('aria-pressed', String(!showMatter));
 
-      if (prop.summary) {
-        const sum = document.createElement('p');
-        sum.className = 'proposal-summary';
-        sum.textContent = prop.summary;
-        card.append(sum);
-      }
+    if (!showMatter) {
+      renderQaList();
+      return;
+    }
 
-      if (prop.payload?.startIso || prop.payload?.dueIso) {
-        const schedule = document.createElement('div');
-        schedule.className = 'proposal-schedule';
-        schedule.textContent = prop.payload.startIso
-          ? `📅 拟定时间：${formatIsoShort(prop.payload.startIso)}${prop.payload.endIso ? ` – ${formatIsoShort(prop.payload.endIso)}` : ''}`
-          : `⏰ 建议截止：${formatIsoShort(prop.payload.dueIso)}`;
-        card.append(schedule);
-      }
+    const meta = KIND_META[prop.kind] || { label: prop.kind, tone: '' };
+    const kindBadge = byId('inspectorKindBadge');
+    const statusTag = byId('inspectorStatusTag');
+    if (kindBadge) { kindBadge.className = `proposal-kind ${meta.tone}`; kindBadge.textContent = meta.label; }
+    if (statusTag) statusTag.textContent = statusLabel(prop.status);
 
-      if (prop.payload?.conflictA && prop.payload?.conflictB) {
-        const conflictBox = document.createElement('div');
-        conflictBox.className = 'proposal-conflict-box';
-        conflictBox.textContent = `对比冲突：① ${prop.payload.conflictA}  ↔  ② ${prop.payload.conflictB}`;
-        card.append(conflictBox);
-      }
+    const titleInput = byId('inspectorTitleInput');
+    const timeWrap = byId('inspectorTimeWrap');
+    const timeInput = byId('inspectorTimeInput');
+    const targetSelect = byId('inspectorTargetSelect');
+    const resNotice = byId('inspectorResolutionNotice');
+    const conflictBox = byId('inspectorConflictBox');
+    const summaryText = byId('inspectorSummaryText');
+    const timeline = byId('inspectorEvidenceList');
+    const draftInput = byId('inspectorDraftInput');
+    const footer = byId('inspectorFooterActions');
 
-      if (prop.payload?.draftReply) {
-        const draftBox = document.createElement('div');
-        draftBox.className = 'proposal-draft-box';
-        const label = document.createElement('strong');
-        label.textContent = '已为你拟好回复草稿：';
-        const txt = document.createElement('p');
-        txt.textContent = prop.payload.draftReply;
-        const copyDraftBtn = document.createElement('button');
-        copyDraftBtn.type = 'button';
-        copyDraftBtn.className = 'quiet';
-        copyDraftBtn.textContent = '复制回复草稿';
-        copyDraftBtn.onclick = () => {
-          void window.ChatsHubQuote?.copyQuoteText?.(prop.payload.draftReply, (msg, kind) => {
-            if (typeof notifyApp === 'function') notifyApp(msg === '已复制引用内容。' ? '已复制回复草稿，可切回原对话粘贴。' : msg, kind);
-          });
-        };
-        draftBox.append(label, txt, copyDraftBtn);
-        card.append(draftBox);
-      }
-
-      const evRow = renderEvidenceChips(prop.evidence);
-      if (evRow) card.append(evRow);
-
-      const actions = document.createElement('div');
-      actions.className = 'proposal-actions';
-      if (prop.status === 'pending' || prop.status === 'undone') {
-        const targetConnector = preferredConnectorForProposal(prop, latestState?.connectors);
-        const connReady = !!latestState?.connectors?.connectors?.[targetConnector]?.authorized;
-
-        const targetSel = document.createElement('select');
-        targetSel.className = 'proposal-target-select';
-        targetSel.setAttribute('aria-label', '目标应用');
-        for (const id of ['calendar', 'reminders', 'notes', 'markdown']) {
-          const opt = new Option(
-            `${CONNECTOR_NAMES[id]}${latestState?.connectors?.connectors?.[id]?.authorized ? '' : ' (未授权)'}`,
-            id,
-          );
-          targetSel.append(opt);
+    if (titleInput) {
+      titleInput.value = prop.payload?.title || prop.title || '';
+      titleInput.onblur = async () => {
+        const val = titleInput.value.trim();
+        if (val && val !== (prop.payload?.title || prop.title)) {
+          await window.bridge?.assistantUpdateProposal?.(prop.id, { title: val });
+          await loadAssistantState();
         }
-        targetSel.value = targetConnector;
+      };
+    }
 
+    const rawIso = prop.payload?.startIso || prop.payload?.dueIso || '';
+    if (timeWrap && timeInput) {
+      const showTime = prop.kind === 'calendar_event' || prop.kind === 'reminder_todo' || prop.kind === 'open_loop';
+      timeWrap.hidden = !showTime;
+      if (showTime) {
+        timeInput.value = toDatetimeLocalValue(rawIso);
+        timeInput.onchange = async () => {
+          const ms = Date.parse(timeInput.value);
+          if (!Number.isFinite(ms)) return;
+          const iso = new Date(ms).toISOString();
+          const patch = prop.kind === 'calendar_event'
+            ? { startIso: iso, endIso: new Date(ms + 3600_000).toISOString() }
+            : { dueIso: iso };
+          await window.bridge?.assistantUpdateProposal?.(prop.id, patch);
+          await loadAssistantState();
+        };
+      }
+    }
+
+    if (targetSelect) {
+      targetSelect.replaceChildren();
+      for (const id of ['calendar', 'reminders', 'notes', 'markdown']) {
+        const auth = latestState?.connectors?.connectors?.[id]?.authorized;
+        targetSelect.append(new Option(`${CONNECTOR_NAMES[id]}${auth ? '' : '（未授权）'}`, id));
+      }
+      targetSelect.value = preferredConnectorForProposal(prop, latestState?.connectors);
+    }
+
+    if (resNotice) {
+      resNotice.hidden = prop.status !== 'auto_resolved';
+      if (prop.status === 'auto_resolved') {
+        resNotice.textContent = `✓ ${prop.payload?.resolutionNote || '检测到你在原会话已发送确认或文件，已自动闭环。'}`;
+      }
+    }
+
+    if (conflictBox) {
+      const hasConflict = !!(prop.payload?.conflictA && prop.payload?.conflictB);
+      conflictBox.hidden = !hasConflict;
+      if (hasConflict) {
+        conflictBox.textContent = `对比冲突：① ${prop.payload.conflictA}  ↔  ② ${prop.payload.conflictB}`;
+      }
+    }
+
+    if (summaryText) summaryText.textContent = prop.summary || '';
+
+    if (timeline) {
+      const frag = document.createDocumentFragment();
+      for (const ev of prop.evidence || []) {
+        const row = document.createElement('button');
+        row.type = 'button';
+        row.className = 'quiet timeline-quote-btn';
+        const head = document.createElement('div');
+        head.className = 'timeline-quote-head';
+        const src = ev.provider === 'wechat' ? '微信' : 'WhatsApp';
+        head.textContent = `${src} · ${ev.chatName || ''} · ${ev.sender || ''}${ev.timestamp ? ` (${formatShortTime(ev.timestamp)})` : ''}`;
+        const body = document.createElement('p');
+        body.textContent = ev.text || '';
+        row.append(head, body);
+        row.onclick = () => void navigateToCitation(ev);
+        frag.append(row);
+      }
+      timeline.replaceChildren(frag);
+    }
+
+    if (draftInput) {
+      draftInput.value = prop.payload?.draftReply || '';
+      draftInput.onblur = async () => {
+        if (draftInput.value !== (prop.payload?.draftReply || '')) {
+          await window.bridge?.assistantUpdateProposal?.(prop.id, { draftReply: draftInput.value });
+        }
+      };
+    }
+
+    if (footer) {
+      footer.replaceChildren();
+      if (prop.status === 'pending' || prop.status === 'undone') {
         const approveBtn = document.createElement('button');
         approveBtn.type = 'button';
         approveBtn.className = 'primary';
-        approveBtn.textContent = connReady ? `✓ 批准并写入` : `前往授权并写入`;
+        const getChosenTarget = () => targetSelect?.value || preferredConnectorForProposal(prop, latestState?.connectors);
+        const updateBtnLabel = () => {
+          const t = getChosenTarget();
+          const ok = !!latestState?.connectors?.connectors?.[t]?.authorized;
+          approveBtn.textContent = ok ? `✓ 批准并写入 ${CONNECTOR_NAMES[t]}` : `前往授权 ${CONNECTOR_NAMES[t]}`;
+        };
+        updateBtnLabel();
+        if (targetSelect) targetSelect.onchange = updateBtnLabel;
+
         approveBtn.onclick = async () => {
-          const chosen = targetSel.value;
-          const isAuth = !!latestState?.connectors?.connectors?.[chosen]?.authorized;
-          if (!isAuth) {
+          const chosen = getChosenTarget();
+          if (!latestState?.connectors?.connectors?.[chosen]?.authorized) {
             window.openIntegrationsSettings?.();
             return;
           }
           approveBtn.disabled = true;
           try {
-            const res = await window.bridge?.assistantApprove?.(prop.id, { connector: chosen });
+            const overrides = {
+              connector: chosen,
+              title: titleInput?.value?.trim() || prop.title,
+              draftReply: draftInput?.value ?? prop.payload?.draftReply,
+            };
+            if (timeInput && !timeWrap?.hidden && timeInput.value) {
+              const ms = Date.parse(timeInput.value);
+              if (Number.isFinite(ms)) {
+                if (chosen === 'calendar') {
+                  overrides.startIso = new Date(ms).toISOString();
+                  overrides.endIso = new Date(ms + 3600_000).toISOString();
+                } else {
+                  overrides.dueIso = new Date(ms).toISOString();
+                }
+              }
+            }
+            const res = await window.bridge?.assistantApprove?.(prop.id, overrides);
             if (!res?.ok) {
               if (typeof notifyApp === 'function') notifyApp(res?.error || '写入失败。', 'error');
               return;
             }
             if (typeof notifyApp === 'function') notifyApp(`已写入 ${CONNECTOR_NAMES[chosen]}。`);
+            // Inbox-Zero advance: pick next pending item cleanly
+            const nextPending = (latestState?.proposals || []).find((x) => x.status === 'pending' && x.id !== prop.id);
+            selectedProposalId = nextPending?.id || '';
             await loadAssistantState();
           } finally {
             approveBtn.disabled = false;
@@ -283,147 +424,99 @@
         const dismissBtn = document.createElement('button');
         dismissBtn.type = 'button';
         dismissBtn.className = 'quiet';
-        dismissBtn.textContent = '忽略';
+        dismissBtn.textContent = '忽略此项';
         dismissBtn.onclick = async () => {
           dismissBtn.disabled = true;
+          const nextPending = (latestState?.proposals || []).find((x) => x.status === 'pending' && x.id !== prop.id);
+          selectedProposalId = nextPending?.id || '';
           await window.bridge?.assistantDismiss?.(prop.id);
           await loadAssistantState();
         };
-        actions.append(targetSel, approveBtn, dismissBtn);
+        footer.append(approveBtn, dismissBtn);
       } else if (prop.status === 'approved' || prop.status === 'auto_executed') {
-        const refLabel = document.createElement('span');
-        refLabel.className = 'hint';
-        const connLabel = CONNECTOR_NAMES[prop.externalRef?.connector] || '外部应用';
-        refLabel.textContent = `已写入 ${connLabel}${prop.externalRef?.targetName ? `（${prop.externalRef.targetName}）` : ''}`;
-
+        const info = document.createElement('span');
+        info.className = 'hint';
+        info.textContent = `已写入 ${CONNECTOR_NAMES[prop.externalRef?.connector] || '外部应用'}${prop.externalRef?.targetName ? `（${prop.externalRef.targetName}）` : ''}`;
         const undoBtn = document.createElement('button');
         undoBtn.type = 'button';
         undoBtn.className = 'quiet';
-        undoBtn.textContent = '↩ 撤回并删除';
+        undoBtn.textContent = '↩ 撤回并从外部移除';
         undoBtn.onclick = async () => {
           undoBtn.disabled = true;
-          try {
-            const res = await window.bridge?.assistantUndo?.(prop.id);
-            if (!res?.ok) {
-              if (typeof notifyApp === 'function') notifyApp(res?.error || '撤回失败。', 'error');
-              return;
-            }
-            if (typeof notifyApp === 'function') notifyApp('已撤回并尝试从外部应用移除。');
-            await loadAssistantState();
-          } finally {
-            undoBtn.disabled = false;
-          }
+          const res = await window.bridge?.assistantUndo?.(prop.id);
+          if (res?.ok && typeof notifyApp === 'function') notifyApp('已撤回并同步清理外部记录。');
+          await loadAssistantState();
         };
-        actions.append(refLabel, undoBtn);
+        footer.append(info, undoBtn);
+      } else if (prop.status === 'auto_resolved') {
+        const reopenBtn = document.createElement('button');
+        reopenBtn.type = 'button';
+        reopenBtn.className = 'quiet';
+        reopenBtn.textContent = '↻ 重新标为待办';
+        reopenBtn.onclick = async () => {
+          await window.bridge?.assistantUpdateProposal?.(prop.id, { status: 'pending' });
+          await loadAssistantState();
+        };
+        footer.append(reopenBtn);
       }
-      card.append(actions);
-      frag.append(card);
     }
-    listEl.replaceChildren(frag);
   }
 
-  function renderBriefingAndQa() {
-    const sel = byId('assistantBriefingSelect');
-    const card = byId('assistantBriefingCard');
+  function renderQaList() {
     const qaList = byId('assistantQaList');
-    const saveBtn = byId('assistantBriefingSave');
+    if (!qaList) return;
     const briefings = latestState?.briefings || [];
-
-    if (sel) {
-      const prev = selectedDayKey || sel.value;
-      sel.replaceChildren();
-      if (!briefings.length) {
-        sel.append(new Option('暂无历史简报', ''));
-        sel.disabled = true;
-      } else {
-        sel.disabled = false;
-        for (const b of briefings) {
-          sel.append(new Option(b.dayKey, b.dayKey));
-        }
-        selectedDayKey = briefings.some((b) => b.dayKey === prev) ? prev : briefings[0].dayKey;
-        sel.value = selectedDayKey;
-      }
+    const qaItems = briefings.flatMap((b) => (b.qaHistory || []).map((q) => ({ ...q, dayKey: b.dayKey }))).slice(0, 20);
+    if (!qaItems.length) {
+      qaList.replaceChildren();
+      return;
     }
+    const frag = document.createDocumentFragment();
+    for (const item of qaItems) {
+      const box = document.createElement('article');
+      box.className = 'qa-history-card';
+      const qHead = document.createElement('div');
+      qHead.className = 'qa-history-head';
+      const qStrong = document.createElement('strong');
+      qStrong.textContent = item.question;
+      const qMeta = document.createElement('small');
+      qMeta.className = 'hint';
+      qMeta.textContent = `${item.modelName || 'AI'} · 依据 ${item.evidenceCount || 0} 条`;
+      qHead.append(qStrong, qMeta);
 
-    const activeBriefing = briefings.find((b) => b.dayKey === selectedDayKey) || briefings[0] || null;
-    if (saveBtn) saveBtn.disabled = !activeBriefing;
+      const ans = document.createElement('div');
+      ans.className = 'ai-ask-answer';
+      ans.textContent = item.answer;
+      box.append(qHead, ans);
 
-    if (card) {
-      if (!activeBriefing || !activeBriefing.digestMarkdown) {
-        const p = document.createElement('p');
-        p.className = 'hint';
-        p.textContent = '点击「立即深度思考」或等待后台自动完成增量分析后，此处将显示今日跨平台简报。';
-        card.replaceChildren(p);
-      } else {
-        const frag = document.createDocumentFragment();
-        const title = document.createElement('strong');
-        title.className = 'briefing-title';
-        title.textContent = activeBriefing.title;
-        frag.append(title);
-
-        if (Array.isArray(activeBriefing.highlights) && activeBriefing.highlights.length) {
-          const ul = document.createElement('ul');
-          ul.className = 'briefing-highlights';
-          for (const h of activeBriefing.highlights) {
-            const li = document.createElement('li');
-            li.textContent = h;
-            ul.append(li);
+      if (Array.isArray(item.citations) && item.citations.length) {
+        const ul = document.createElement('ul');
+        ul.className = 'ai-ask-citations';
+        for (const c of item.citations) {
+          const li = document.createElement('li');
+          const claim = document.createElement('p');
+          claim.className = 'ai-ask-claim';
+          claim.textContent = c.claim;
+          li.append(claim);
+          const refsRow = document.createElement('div');
+          refsRow.className = 'ai-ask-refs';
+          for (const ref of c.refs || []) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'quiet ai-ask-ref-chip';
+            btn.textContent = `[${ref.ref}] ${ref.chatName} · ${ref.sender}`;
+            btn.title = ref.text || '';
+            btn.onclick = () => void navigateToCitation(ref);
+            refsRow.append(btn);
           }
-          frag.append(ul);
+          li.append(refsRow);
+          ul.append(li);
         }
-
-        const body = document.createElement('pre');
-        body.className = 'briefing-markdown';
-        body.textContent = activeBriefing.digestMarkdown;
-        frag.append(body);
-        card.replaceChildren(frag);
+        box.append(ul);
       }
+      frag.append(box);
     }
-
-    if (qaList) {
-      const qaItems = briefings.flatMap((b) => (b.qaHistory || []).map((q) => ({ ...q, dayKey: b.dayKey }))).slice(0, 20);
-      if (!qaItems.length) {
-        qaList.replaceChildren();
-      } else {
-        const frag = document.createDocumentFragment();
-        for (const item of qaItems) {
-          const box = document.createElement('article');
-          box.className = 'qa-history-card';
-          const qHead = document.createElement('div');
-          qHead.className = 'qa-history-head';
-          const qStrong = document.createElement('strong');
-          qStrong.textContent = item.question;
-          const qMeta = document.createElement('small');
-          qMeta.className = 'hint';
-          qMeta.textContent = `${item.modelName || 'AI'} · 依据 ${item.evidenceCount || 0} 条记录`;
-          qHead.append(qStrong, qMeta);
-
-          const ans = document.createElement('div');
-          ans.className = 'ai-ask-answer';
-          ans.textContent = item.answer;
-
-          box.append(qHead, ans);
-
-          if (Array.isArray(item.citations) && item.citations.length) {
-            const ul = document.createElement('ul');
-            ul.className = 'ai-ask-citations';
-            for (const c of item.citations) {
-              const li = document.createElement('li');
-              const claim = document.createElement('p');
-              claim.className = 'ai-ask-claim';
-              claim.textContent = c.claim;
-              li.append(claim);
-              const refs = renderEvidenceChips(c.refs || []);
-              if (refs) li.append(refs);
-              ul.append(li);
-            }
-            box.append(ul);
-          }
-          frag.append(box);
-        }
-        qaList.replaceChildren(frag);
-      }
-    }
+    qaList.replaceChildren(frag);
   }
 
   function syncTabButtons() {
@@ -441,8 +534,8 @@
       .filter(([, v]) => v.enabled && v.authorized)
       .map(([k]) => CONNECTOR_NAMES[k]);
     bar.textContent = enabled.length
-      ? `自主后台思考${connState.autopilot ? '运行中' : '已暂停'} · 已接入：${enabled.join('、')} · 所有简报与问答持久化保留。`
-      : `自主后台思考${connState.autopilot ? '已就绪' : '已暂停'} · 前往「设置 → 外部联动」授权日历/提醒事项/备忘录即可一键自动落地。`;
+      ? `主动幕僚${connState.autopilot ? '运行中' : '已暂停'} · 已接入：${enabled.join('、')} · 自动聚合事件并跟踪闭环`
+      : `主动幕僚${connState.autopilot ? '已就绪' : '已暂停'} · 前往「外部联动」授权日历/提醒/备忘录即可一键落地`;
   };
 
   async function loadAssistantState() {
@@ -451,8 +544,8 @@
     if (!st?.ok) return null;
     latestState = st;
     window.syncAssistantConnectorSummary?.(st.connectors);
-    renderProposalFeed();
-    renderBriefingAndQa();
+    renderNarrativeStrip();
+    renderTriageList();
     return st;
   }
 
@@ -461,17 +554,44 @@
     runningCycle = true;
     const btn = byId('assistantRunNow');
     const summaryEl = byId('proposalsSummary');
-    if (btn) { btn.disabled = true; btn.textContent = '正在深度思考…'; }
-    if (summaryEl) summaryEl.textContent = '正在分析跨平台消息、未闭环承诺与近期日程…';
+    if (btn) { btn.disabled = true; btn.textContent = '正在分析梳理…'; }
+    if (summaryEl) summaryEl.textContent = '正在聚类跨平台对话、排查未闭环承诺与近期日程…';
     try {
       const res = await window.bridge.assistantRun({ days: 3, force: true });
       if (res?.ok && typeof notifyApp === 'function') {
-        notifyApp(`思考完成：新增 ${res.insertedCount || 0} 条提案${res.autoExecutedCount ? `（其中 ${res.autoExecutedCount} 项已按策略自动执行）` : ''}。`);
+        const parts = [`新增 ${res.insertedCount || 0} 项`];
+        if (res.autoResolvedCount) parts.push(`自动闭环 ${res.autoResolvedCount} 项`);
+        if (res.autoExecutedCount) parts.push(`自动写入 ${res.autoExecutedCount} 项`);
+        notifyApp(`梳理完成：${parts.join('，')}。`);
       }
       await loadAssistantState();
     } finally {
       runningCycle = false;
-      if (btn) { btn.disabled = false; btn.textContent = '立即深度思考'; }
+      if (btn) { btn.disabled = false; btn.textContent = '立即梳理待办'; }
+    }
+  }
+
+  async function refineActiveProposal(instructionText) {
+    const inst = String(instructionText || byId('inspectorRefineInput')?.value || '').trim();
+    if (refining || !selectedProposalId || !inst || !window.bridge?.assistantRefineProposal) return;
+    refining = true;
+    const btn = byId('inspectorRefineBtn');
+    if (btn) { btn.disabled = true; btn.textContent = '改写中…'; }
+    try {
+      const res = await window.bridge.assistantRefineProposal(selectedProposalId, {
+        instruction: inst,
+        modelId: byId('aiAskModel')?.value || undefined,
+      });
+      if (!res?.ok) {
+        if (typeof notifyApp === 'function') notifyApp(res?.error || 'AI 改写失败，请检查模型设置。', 'error');
+        return;
+      }
+      if (byId('inspectorRefineInput')) byId('inspectorRefineInput').value = '';
+      if (typeof notifyApp === 'function') notifyApp('已按你的要求更新事件草稿。');
+      await loadAssistantState();
+    } finally {
+      refining = false;
+      if (btn) { btn.disabled = false; btn.textContent = 'AI 改写'; }
     }
   }
 
@@ -512,8 +632,10 @@
     for (const btn of page.querySelectorAll('[data-proposal-tab]')) {
       btn.onclick = () => {
         activeTab = btn.dataset.proposalTab || 'pending';
+        if (activeTab === 'radar') inspectorMode = 'global_qa';
+        else inspectorMode = 'matter';
         syncTabButtons();
-        renderProposalFeed();
+        renderTriageList();
       };
     }
     for (const btn of page.querySelectorAll('[data-ai-preset-q]')) {
@@ -525,48 +647,74 @@
         }
       };
     }
+    for (const btn of page.querySelectorAll('[data-refine-inst]')) {
+      btn.onclick = () => void refineActiveProposal(btn.dataset.refineInst || '');
+    }
 
-    if (byId('btnOpenIntegrations')) {
-      byId('btnOpenIntegrations').onclick = () => window.openIntegrationsSettings?.();
+    if (byId('btnOpenIntegrations')) byId('btnOpenIntegrations').onclick = () => window.openIntegrationsSettings?.();
+    if (byId('btnOpenAgentSync')) byId('btnOpenAgentSync').onclick = () => { if (typeof switchPage === 'function') switchPage('api'); };
+    if (byId('assistantRunNow')) byId('assistantRunNow').onclick = () => void runCycleNow();
+    if (byId('assistantToggleGlobalQa')) {
+      byId('assistantToggleGlobalQa').onclick = () => {
+        inspectorMode = inspectorMode === 'global_qa' && selectedProposalId ? 'matter' : 'global_qa';
+        renderInspector();
+        if (inspectorMode === 'global_qa') byId('aiAskQuestion')?.focus();
+      };
     }
-    if (byId('btnOpenAgentSync')) {
-      byId('btnOpenAgentSync').onclick = () => { if (typeof switchPage === 'function') switchPage('api'); };
+    if (byId('inspectorSwitchQa')) {
+      byId('inspectorSwitchQa').onclick = () => {
+        inspectorMode = 'global_qa';
+        renderInspector();
+        byId('aiAskQuestion')?.focus();
+      };
     }
-    if (byId('assistantRunNow')) {
-      byId('assistantRunNow').onclick = () => void runCycleNow();
+    if (byId('inspectorBackToMatter')) {
+      byId('inspectorBackToMatter').onclick = () => {
+        inspectorMode = 'matter';
+        renderInspector();
+      };
+    }
+    if (byId('inspectorRefineBtn')) byId('inspectorRefineBtn').onclick = () => void refineActiveProposal();
+    if (byId('inspectorCopyDraft')) {
+      byId('inspectorCopyDraft').onclick = () => {
+        const text = byId('inspectorDraftInput')?.value || '';
+        if (!text.trim()) return;
+        void window.ChatsHubQuote?.copyQuoteText?.(text, (msg, kind) => {
+          if (typeof notifyApp === 'function') notifyApp(msg === '已复制引用内容。' ? '已复制回复草稿。' : msg, kind);
+        });
+      };
     }
     if (byId('assistantBriefingSelect')) {
       byId('assistantBriefingSelect').onchange = () => {
         selectedDayKey = byId('assistantBriefingSelect').value;
-        renderBriefingAndQa();
+        renderNarrativeStrip();
+        renderQaList();
       };
     }
     if (byId('assistantBriefingSave')) {
       byId('assistantBriefingSave').onclick = async () => {
         const res = await window.bridge?.assistantSaveBriefing?.(selectedDayKey, 'notes');
         if (!res?.ok) {
-          if (typeof notifyApp === 'function') notifyApp(res?.error || '写入备忘录失败，请先在「设置 → 外部联动」完成授权。', 'error');
+          if (typeof notifyApp === 'function') notifyApp(res?.error || '写入备忘录失败，请先在「外部联动」完成授权。', 'error');
           return;
         }
-        if (typeof notifyApp === 'function') notifyApp('已将今日跨平台简报写入苹果备忘录。');
+        if (typeof notifyApp === 'function') notifyApp('已将今日局势简报存入苹果备忘录。');
       };
     }
     if (byId('aiAskQuestion')) byId('aiAskQuestion').oninput = syncSubmitState;
     if (byId('aiAskModel')) byId('aiAskModel').onchange = syncSubmitState;
     if (byId('aiAskForm')) byId('aiAskForm').onsubmit = (e) => { e.preventDefault(); void askSubmit(); };
-    if (byId('aiAskOpenModels')) {
-      byId('aiAskOpenModels').onclick = () => window.openSummaryModelSettings?.();
-    }
+    if (byId('aiAskOpenModels')) byId('aiAskOpenModels').onclick = () => window.openSummaryModelSettings?.();
 
     window.bridge?.onAssistantUpdated?.(() => {
-      const assistantActive = byId('page-assistant')?.classList?.contains('active');
-      if (assistantActive) void loadAssistantState();
+      if (byId('page-assistant')?.classList?.contains('active')) void loadAssistantState();
     });
     syncTabButtons();
   }
 
   window.openAiAssistantDialog = function openAiAssistantDialog(options = {}) {
     bindHandlers();
+    inspectorMode = options.question ? 'global_qa' : 'matter';
     if (options.question && byId('aiAskQuestion')) byId('aiAskQuestion').value = options.question;
     syncSubmitState();
     if (typeof switchPage === 'function') switchPage('assistant');
@@ -585,7 +733,10 @@
       const active = document.activeElement?.tagName;
       if (['INPUT', 'TEXTAREA', 'SELECT'].includes(active)) return;
       e.preventDefault();
-      window.openAiAssistantDialog({});
+      window.openAiAssistantDialog({ question: '' });
+      inspectorMode = 'global_qa';
+      renderInspector();
+      byId('aiAskQuestion')?.focus();
     }
   });
 })();

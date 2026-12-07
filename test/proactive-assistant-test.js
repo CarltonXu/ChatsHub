@@ -183,6 +183,43 @@ test('Proactive engine detects open loops, meeting briefings, deduplicates propo
     await engine.undoProposal(autoProp.id);
     assert.equal(deletedCalls.includes(autoProp.externalRef.externalId), true);
 
+    // Event clustering: 3 mentions in same chat consolidate into 1 matter card
+    const clustered = engine.buildRuleProposals({
+      radarItems: [
+        { id: 'c1', provider: 'wechat', chatId: 'grp-cluster', chatName: '研发群', senderName: '张三', category: 'mentions', tag: '@我', timestamp: nowSec - 100, body: '请确认发布范围' },
+        { id: 'c2', provider: 'wechat', chatId: 'grp-cluster', chatName: '研发群', senderName: '李四', category: 'todos', tag: '待办', priority: 4, timestamp: nowSec - 80, body: '请帮忙看一下配置' },
+        { id: 'c3', provider: 'wechat', chatId: 'grp-cluster', chatName: '研发群', senderName: '王五', category: 'mentions', tag: '@我', timestamp: nowSec - 50, body: '收到没？' },
+      ],
+    });
+    const clusterCards = clustered.filter((p) => p.evidence?.[0]?.chatId === 'grp-cluster');
+    assert.equal(clusterCards.length, 1);
+    assert.equal(clusterCards[0].evidence.length, 3);
+
+    // Auto-resolution: outbound confirmation/document resolves matching pending proposal
+    await store.upsertProposals([{
+      dedupKey: 'pending-resolve-test',
+      kind: 'open_loop',
+      confidence: 0.85,
+      title: '发报价表给李总',
+      summary: '待发送',
+      payload: { title: '发报价表给李总', targetConnector: 'reminders' },
+      evidence: [{ id: 'x1', provider: 'wechat', chatId: 'g1', chatName: '核心客户合同群', timestamp: nowSec - 24 * 3600, text: '我明天把报价表发你' }],
+    }]);
+    const autoRes = await engine.autoResolveCompletedProposals([{
+      provider: 'wechat',
+      chatId: 'g1',
+      chatName: '核心客户合同群',
+      messages: [
+        { id: 'x-done', fromMe: true, timestamp: nowSec - 300, type: 'chat', body: '已发，请查收' },
+      ],
+    }]);
+    assert.ok(autoRes.some((p) => p.dedupKey === 'pending-resolve-test' && p.status === 'auto_resolved'));
+
+    // Inline proposal update
+    const updatedProp = await engine.updateProposalDetails(autoRes[0].id, { title: '已确认发送报价表', draftReply: '已发请查收。' });
+    assert.equal(updatedProp.proposal.title, '已确认发送报价表');
+    assert.equal(updatedProp.proposal.payload.draftReply, '已发请查收。');
+
     // Verify Q&A persistence across DB reopen
     await store.appendQaRecord('2026-12-07', {
       question: '核心客户合同定了什么？',

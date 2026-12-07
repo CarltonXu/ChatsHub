@@ -1166,82 +1166,135 @@
       <header class="workspace-header" data-window-drag>
         <div>
           <h2 id="assistantPageTitle">智能工作台</h2>
-          <p class="page-lede" id="assistantConnectorBar">主动幕僚：后台提炼日程、未闭环承诺与跨群冲突，并沉淀每日简报与追问历史。</p>
+          <p class="page-lede" id="assistantConnectorBar">主动幕僚：将跨平台消息聚类为可拍板事件，自动跟踪闭环并沉淀每日摘要。</p>
         </div>
         <div class="assistant-header-actions">
-          <button type="button" id="btnOpenIntegrations" class="quiet">⚙ 外部联动设置</button>
-          <button type="button" id="btnOpenAgentSync" class="quiet">外部 Agent / MCP →</button>
-          <button type="button" id="assistantRunNow" class="primary">立即深度思考</button>
+          <button type="button" id="btnOpenIntegrations" class="quiet">⚙ 外部联动</button>
+          <button type="button" id="btnOpenAgentSync" class="quiet">Agent / MCP →</button>
+          <button type="button" id="assistantRunNow" class="primary">立即梳理待办</button>
         </div>
       </header>
-      <div class="workspace-body assistant-layout" data-workspace-scroll>
-        <section class="card assistant-proposals-pane" aria-labelledby="proposalsTitle">
-          <div class="assistant-pane-head">
-            <div><h3 id="proposalsTitle">行动提案与执行动态</h3><p id="proposalsSummary" class="hint" role="status">正在加载本地提案库…</p></div>
-            <div class="radar-pills" role="group" aria-label="提案视图筛选">
-              <button type="button" data-proposal-tab="pending" aria-pressed="true">待审批</button>
-              <button type="button" data-proposal-tab="executed" aria-pressed="false">已写入 / 自动已办</button>
-              <button type="button" data-proposal-tab="all" aria-pressed="false">全部</button>
-              <button type="button" data-proposal-tab="radar" aria-pressed="false">雷达原讯</button>
+      <div class="workspace-body assistant-shell" data-workspace-scroll>
+        <section class="card assistant-narrative-strip" aria-labelledby="briefingTitle">
+          <div class="narrative-main">
+            <div class="narrative-meta">
+              <strong id="briefingTitle">今日局势概览</strong>
+              <select id="assistantBriefingSelect" aria-label="选择简报日期"></select>
+              <span id="assistantProgressBadge" class="narrative-progress">准备就绪</span>
             </div>
+            <p id="assistantNarrativeText" class="narrative-text">点击「立即梳理待办」或等待后台增量思考后，此处将浓缩展示跨微信与 WhatsApp 的核心待办局势。</p>
           </div>
-          <div id="assistantProposalsList" class="proposal-feed"></div>
-          <div id="assistantRadarSubpane" class="assistant-radar-subpane" hidden>
-            <div class="radar-toolbar assistant-radar-toolbar">
-              <div class="radar-pills" role="group" aria-label="时间范围">
-                <button type="button" data-radar-days="1" aria-pressed="false">近 24 小时</button>
-                <button type="button" data-radar-days="3" aria-pressed="true">近 3 天</button>
-                <button type="button" data-radar-days="7" aria-pressed="false">近 7 天</button>
-              </div>
-              <div class="radar-pills" role="group" aria-label="动态分类">
-                <button type="button" data-radar-cat="all" aria-pressed="true">全部</button>
-                <button type="button" data-radar-cat="mentions" aria-pressed="false">@我</button>
-                <button type="button" data-radar-cat="todos" aria-pressed="false">待办跟进</button>
-                <button type="button" data-radar-cat="documents" aria-pressed="false">文件附件</button>
-                <button type="button" data-radar-cat="quotes" aria-pressed="false">回复与撤回</button>
-              </div>
-              <div class="assistant-pane-actions">
-                <button type="button" id="radarRefresh" class="quiet">扫描动态</button>
-                <button type="button" id="radarAskAi" class="primary" disabled>AI 梳理清单</button>
-              </div>
-            </div>
-            <p id="radarSummary" class="hint" role="status">点击「扫描动态」查看近期原始规则命中条目。</p>
-            <div id="radarList" class="radar-list assistant-radar-list"></div>
+          <div class="narrative-actions">
+            <button type="button" id="assistantBriefingSave" class="quiet" disabled>归档到备忘录</button>
+            <button type="button" id="assistantToggleGlobalQa" class="quiet">全局追问 <kbd class="kbd-hint">⌘J</kbd></button>
           </div>
         </section>
 
-        <section class="card assistant-ai-pane" aria-labelledby="briefingTitle">
-          <div class="assistant-pane-head">
-            <div><h3 id="briefingTitle">每日简报与持久追问</h3><p id="aiAskScopeNote" class="hint">按天归档跨平台重点、会议准备与问答记录，切页与重启均保留。</p></div>
-            <div class="assistant-pane-actions">
-              <select id="assistantBriefingSelect" aria-label="选择简报日期"></select>
-              <button type="button" id="assistantBriefingSave" class="quiet">存入备忘录</button>
-            </div>
-          </div>
-          <article id="assistantBriefingCard" class="assistant-briefing-card">
-            <p class="hint">点击「立即深度思考」或等待后台自动完成增量分析后，此处将显示今日跨平台简报。</p>
-          </article>
-          <form id="aiAskForm" class="ai-assistant-body">
-            <div class="ai-ask-controls">
-              <span class="hint">基于全部跨平台历史与当前简报追问 <kbd class="kbd-hint">⌘J</kbd></span>
-              <div class="ai-ask-quick">
-                <button type="button" class="quiet" data-ai-preset-q="整理今天所有我欠别人或别人待我确认的未闭环事项">查漏补缺</button>
-                <button type="button" class="quiet" data-ai-preset-q="梳理本周跨群提到价格、报价或合同条款的变化和差异">跨群报价核对</button>
-                <button type="button" class="quiet" data-ai-preset-q="列出本周新收到的发票、合同和重要文档附件">文件发票汇总</button>
+        <div class="assistant-master-detail">
+          <section class="card assistant-proposals-pane" aria-labelledby="proposalsTitle">
+            <div class="assistant-pane-head">
+              <div><h3 id="proposalsTitle">待办与事件流</h3><p id="proposalsSummary" class="hint" role="status">正在加载本地待办事件库…</p></div>
+              <div class="radar-pills" role="group" aria-label="事件筛选">
+                <button type="button" data-proposal-tab="pending" aria-pressed="true">需处理</button>
+                <button type="button" data-proposal-tab="executed" aria-pressed="false">已闭环 / 已写入</button>
+                <button type="button" data-proposal-tab="all" aria-pressed="false">全部</button>
+                <button type="button" data-proposal-tab="radar" aria-pressed="false">雷达原讯</button>
               </div>
             </div>
-            <textarea id="aiAskQuestion" rows="2" maxlength="800" placeholder="输入跨会话追问（结果将持久化保存在右侧历史列表中）…"></textarea>
-            <div class="ai-ask-footer">
-              <label>模型 <select id="aiAskModel"></select></label>
-              <div class="ai-ask-buttons">
-                <button type="button" id="aiAskOpenModels" class="quiet">配置模型</button>
-                <button type="submit" id="aiAskSubmit" class="primary" disabled>追问并保存</button>
+            <div id="assistantProposalsList" class="triage-list"></div>
+            <div id="assistantRadarSubpane" class="assistant-radar-subpane" hidden>
+              <div class="radar-toolbar assistant-radar-toolbar">
+                <div class="radar-pills" role="group" aria-label="时间范围">
+                  <button type="button" data-radar-days="1" aria-pressed="false">近 24 小时</button>
+                  <button type="button" data-radar-days="3" aria-pressed="true">近 3 天</button>
+                  <button type="button" data-radar-days="7" aria-pressed="false">近 7 天</button>
+                </div>
+                <div class="radar-pills" role="group" aria-label="动态分类">
+                  <button type="button" data-radar-cat="all" aria-pressed="true">全部</button>
+                  <button type="button" data-radar-cat="mentions" aria-pressed="false">@我</button>
+                  <button type="button" data-radar-cat="todos" aria-pressed="false">待办跟进</button>
+                  <button type="button" data-radar-cat="documents" aria-pressed="false">文件附件</button>
+                  <button type="button" data-radar-cat="quotes" aria-pressed="false">回复与撤回</button>
+                </div>
+                <div class="assistant-pane-actions">
+                  <button type="button" id="radarRefresh" class="quiet">扫描动态</button>
+                  <button type="button" id="radarAskAi" class="primary" disabled>AI 梳理清单</button>
+                </div>
               </div>
+              <p id="radarSummary" class="hint" role="status">点击「扫描动态」查看近期原始规则命中条目。</p>
+              <div id="radarList" class="radar-list assistant-radar-list"></div>
             </div>
-            <p id="aiAskStatus" class="hint" role="status"></p>
-          </form>
-          <section id="assistantQaList" class="qa-history-list" aria-label="持久追问历史"></section>
-        </section>
+          </section>
+
+          <section class="card assistant-inspector-pane" aria-labelledby="inspectorPaneTitle">
+            <div id="assistantMatterInspector" class="matter-inspector" hidden>
+              <div class="assistant-pane-head">
+                <div class="inspector-badges"><span id="inspectorKindBadge" class="proposal-kind">事件</span><span id="inspectorStatusTag" class="proposal-status-tag">待确认</span></div>
+                <button type="button" id="inspectorSwitchQa" class="quiet">全局追问 →</button>
+              </div>
+
+              <div class="inspector-edit-grid">
+                <label>待办 / 日程标题<input type="text" id="inspectorTitleInput" maxlength="200"></label>
+                <div class="inspector-edit-row">
+                  <label id="inspectorTimeWrap">约定 / 截止时间<input type="datetime-local" id="inspectorTimeInput"></label>
+                  <label>写入目标应用<select id="inspectorTargetSelect"></select></label>
+                </div>
+              </div>
+
+              <div id="inspectorResolutionNotice" class="inspector-resolution-banner" hidden></div>
+              <div id="inspectorConflictBox" class="proposal-conflict-box" hidden></div>
+
+              <section class="inspector-section">
+                <h4>来龙去脉</h4>
+                <p id="inspectorSummaryText" class="inspector-summary-text"></p>
+                <div id="inspectorEvidenceList" class="inspector-timeline"></div>
+              </section>
+
+              <section class="inspector-section inspector-draft-section">
+                <div class="inspector-draft-head">
+                  <h4>回复草稿与 AI 微调</h4>
+                  <div class="inspector-quick-refine">
+                    <button type="button" class="quiet" data-refine-inst="语气改得更委婉客气一些">更委婉</button>
+                    <button type="button" class="quiet" data-refine-inst="精简到一两句话，直奔重点">更简短</button>
+                    <button type="button" class="quiet" data-refine-inst="帮我结合历史聊天记录查证细节后再重写回复草稿">查历史补全</button>
+                  </div>
+                </div>
+                <textarea id="inspectorDraftInput" rows="3" maxlength="2000" placeholder="此处为拟好的微信 / WhatsApp 回复草稿，可直接修改或让 AI 改写…"></textarea>
+                <div class="inspector-refine-bar">
+                  <input type="text" id="inspectorRefineInput" maxlength="260" placeholder="告诉 AI 如何调整这条事件或草稿（例如：改到周五下午四点并客气确认）">
+                  <button type="button" id="inspectorRefineBtn" class="quiet">AI 改写</button>
+                  <button type="button" id="inspectorCopyDraft" class="quiet">复制回复</button>
+                </div>
+              </section>
+
+              <footer class="inspector-footer" id="inspectorFooterActions"></footer>
+            </div>
+
+            <div id="assistantGlobalQaPane" class="global-qa-pane">
+              <div class="assistant-pane-head">
+                <div><h3 id="inspectorPaneTitle">跨会话幕僚追问 <kbd class="kbd-hint">⌘J</kbd></h3><p id="aiAskScopeNote" class="hint">可随时追问全平台历史细节，问答永久保存在当前日期档案中。</p></div>
+                <button type="button" id="inspectorBackToMatter" class="quiet" hidden>← 返回事件详情</button>
+              </div>
+              <form id="aiAskForm" class="ai-assistant-body">
+                <div class="ai-ask-quick">
+                  <button type="button" class="quiet" data-ai-preset-q="整理今天所有我欠别人或别人待我确认的未闭环事项">查漏补缺</button>
+                  <button type="button" class="quiet" data-ai-preset-q="梳理本周跨群提到价格、报价或合同条款的变化和差异">跨群报价核对</button>
+                  <button type="button" class="quiet" data-ai-preset-q="列出本周新收到的发票、合同和重要文档附件">文件发票汇总</button>
+                </div>
+                <textarea id="aiAskQuestion" rows="3" maxlength="800" placeholder="直接提问，例如：上周研发群最后定的是周几上线？或总结今天需要我拍板的 3 件事…"></textarea>
+                <div class="ai-ask-footer">
+                  <label>模型 <select id="aiAskModel"></select></label>
+                  <div class="ai-ask-buttons">
+                    <button type="button" id="aiAskOpenModels" class="quiet">配置模型</button>
+                    <button type="submit" id="aiAskSubmit" class="primary" disabled>追问并保存</button>
+                  </div>
+                </div>
+                <p id="aiAskStatus" class="hint" role="status"></p>
+              </form>
+              <section id="assistantQaList" class="qa-history-list" aria-label="持久追问历史"></section>
+            </div>
+          </section>
+        </div>
       </div>
     </section>
 
