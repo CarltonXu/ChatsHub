@@ -17,16 +17,26 @@ const MATTER_STOP_WORDS = new Set([
   '跟进', '处理', '确认', '回复', '待办', '事项', '事件', '聊天', '对话', '讨论',
   '微信', 'whatsapp', '客户', '群聊', '消息', '记录', '问题', '安排', '计划', '一下',
   '这个', '那个', '我们', '对方', '承诺', '交付', '文件', '附件', '相关',
+  '今天', '明天', '后天', '昨天', '今晚', '明早', '昨晚', '上午', '早上', '中午', '下午', '晚上', '凌晨',
+  '本周', '下周', '上周', '周一', '周二', '周三', '周四', '周五', '周六', '周日', '周天', '星期', '时间', '日期',
+  '今年', '明年', '月份', '需要', '可以', '已经', '发你', '发群', '发我', '给你', '看看', '看下', '同步', '群里',
+  '大家', '通知', '联系', '沟通', '咨询', '情况', '东西', '事情', '麻烦', '感谢', '谢谢', '收到', '好的', '没有',
+  '不是', '还是', '就是', '目前', '现在', '之后', '之前', '这边', '那边', '咱们', '推进', '成员', '完成', '准备',
 ]);
 
+const GENERIC_TIME_STRIP_RE = /(?:\d{4}[-/年]\d{1,2}[-/月]\d{1,2}日?|\d{1,2}月\d{1,2}[日号]?|\d{1,2}[:：点]\d{0,2}|今天内?|明天|后天|昨天|今晚|明早|昨晚|上午|早上|中午|下午|晚上|凌晨|本周[一二三四五六日天]?|下周[一二三四五六日天]?|上周[一二三四五六日天]?|周[一二三四五六日天]|星期[一二三四五六日天])/g;
+
 function extractMatterTokens(text) {
-  const clean = String(text || '').toLowerCase();
+  const clean = String(text || '').toLowerCase().replace(GENERIC_TIME_STRIP_RE, ' ');
   const tokens = new Set();
   for (const m of clean.matchAll(/[a-z0-9][a-z0-9._-]{1,23}/g)) {
     const tok = m[0].replace(/[._-]+$/, '');
-    if (tok.length >= 2 && !MATTER_STOP_WORDS.has(tok)) tokens.add(tok);
+    if (tok.length < 2 || MATTER_STOP_WORDS.has(tok)) continue;
+    // Ignore bare small numbers like "10" / "15" / "2026" unless version-like or alphabetic
+    if (/^\d+$/.test(tok) && tok.length < 5) continue;
+    tokens.add(tok);
   }
-  for (const m of clean.matchAll(/[\u4e00-\u9fff]{2,12}/g)) {
+  for (const m of clean.matchAll(/[\u4e00-\u9fff]{2,14}/g)) {
     const phrase = m[0];
     if (phrase.length <= 3 && !MATTER_STOP_WORDS.has(phrase)) {
       tokens.add(phrase);
@@ -40,43 +50,64 @@ function extractMatterTokens(text) {
   return tokens;
 }
 
+function shareExactEvidence(a, b) {
+  const idsA = new Set((a?.evidence || []).map((e) => `${e.provider || ''}:${e.chatId || ''}:${e.id}`).filter((k) => !k.endsWith(':')));
+  return (b?.evidence || []).some((e) => e?.id && idsA.has(`${e.provider || ''}:${e.chatId || ''}:${e.id}`));
+}
+
 function areMattersSimilar(a, b) {
   if (!a || !b) return false;
   if (a.dedupKey && b.dedupKey && a.dedupKey === b.dedupKey) return true;
+  if (shareExactEvidence(a, b)) return true;
 
-  const idsA = new Set((a.evidence || []).map((e) => `${e.provider || ''}:${e.chatId || ''}:${e.id}`).filter(Boolean));
-  const idsB = (b.evidence || []).map((e) => `${e.provider || ''}:${e.chatId || ''}:${e.id}`).filter(Boolean);
-  if (idsB.some((id) => idsA.has(id))) return true;
-
-  const chatsA = new Set((a.evidence || []).map((e) => `${e.provider || ''}:${e.chatId || ''}`));
-  const sameChat = (b.evidence || []).some((e) => chatsA.has(`${e.provider || ''}:${e.chatId || ''}`));
+  // Never merge two calendar events scheduled more than 2 hours apart
+  const timeA = Date.parse(a.payload?.startIso || '');
+  const timeB = Date.parse(b.payload?.startIso || '');
+  if (Number.isFinite(timeA) && Number.isFinite(timeB) && Math.abs(timeA - timeB) > 2 * 3600_000) {
+    return false;
+  }
 
   const titleTokA = extractMatterTokens(a.title || '');
   const titleTokB = extractMatterTokens(b.title || '');
   let titleInter = 0;
-  for (const t of titleTokA) if (titleTokB.has(t)) titleInter++;
+  let strongEntityMatch = false;
+  for (const t of titleTokA) {
+    if (titleTokB.has(t)) {
+      titleInter++;
+      if (/[a-z]/.test(t)) strongEntityMatch = true;
+    }
+  }
   const minTitle = Math.min(titleTokA.size, titleTokB.size);
-  if (minTitle > 0 && titleInter >= 2 && (titleInter / minTitle) >= 0.45) return true;
+  if (minTitle > 0 && ((strongEntityMatch && titleInter >= 2) || (titleInter >= 3 && (titleInter / minTitle) >= 0.55))) {
+    return true;
+  }
 
   const tokA = extractMatterTokens(`${a.title || ''} ${a.summary || ''}`);
   const tokB = extractMatterTokens(`${b.title || ''} ${b.summary || ''}`);
   if (!tokA.size || !tokB.size) return false;
 
   let inter = 0;
-  for (const t of tokA) if (tokB.has(t)) inter++;
+  let strongBodyEntity = false;
+  for (const t of tokA) {
+    if (tokB.has(t)) {
+      inter++;
+      if (/[a-z]/.test(t)) strongBodyEntity = true;
+    }
+  }
   const overlapCoeff = inter / Math.min(tokA.size, tokB.size);
-
-  if (sameChat && inter >= 2 && overlapCoeff >= 0.35) return true;
-  return inter >= 4 && overlapCoeff >= 0.45;
+  if (strongBodyEntity && inter >= 3 && overlapCoeff >= 0.5) return true;
+  return inter >= 5 && overlapCoeff >= 0.62;
 }
 
 function mergeTwoMatters(base, incoming) {
   const timeline = normalizeTimeline([...(base.evidence || []), ...(incoming.evidence || [])]);
   const preferIncomingSummary = String(incoming.summary || '').length > String(base.summary || '').length + 12;
+  const preferIncomingTitle = incoming.title && incoming.payload?.aiSynthesized && !base.payload?.aiSynthesized;
   const basePayload = base.payload && typeof base.payload === 'object' ? base.payload : {};
   const inPayload = incoming.payload && typeof incoming.payload === 'object' ? incoming.payload : {};
   return {
     ...base,
+    title: preferIncomingTitle ? incoming.title : base.title,
     confidence: Math.max(Number(base.confidence || 0.75), Number(incoming.confidence || 0.75)),
     summary: preferIncomingSummary ? incoming.summary : base.summary,
     payload: {
@@ -86,6 +117,7 @@ function mergeTwoMatters(base, incoming) {
       analysisReason: String(inPayload.analysisReason || '').length > String(basePayload.analysisReason || '').length
         ? inPayload.analysisReason
         : basePayload.analysisReason,
+      ...(inPayload.resolutionNote ? { resolutionNote: inPayload.resolutionNote } : {}),
     },
     evidence: timeline,
   };
@@ -250,34 +282,57 @@ function detectOpenLoopsFromThreads(threads = [], nowSec = Math.floor(Date.now()
   return loops.slice(0, 12);
 }
 
+function synthesizeTopicPhrase(text, fallbackLabel = '待办跟进') {
+  const cleaned = String(text || '')
+    .replace(/@[^\s\u3000]+/g, ' ')
+    .replace(/^(?:你好|您好|在吗|麻烦|辛苦|请|请问|那个|这个|哈喽|hi|hello)[，,、\s]*/i, '')
+    .replace(/[！!？?。.…\s]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return fallbackLabel;
+  return cleaned.length > 26 ? `${cleaned.slice(0, 26)}…` : cleaned;
+}
+
 function buildRuleProposals({ radarItems = [], openLoops = [], upcomingEvents = [], threads = [] }) {
   const out = [];
   const threadByChat = new Map(threads.map((t) => [`${t.provider}:${t.chatId}`, t]));
 
-  const contextSlice = (provider, chatId, anchorTs) => {
+  // Tight ±15-minute non-banter slice to avoid sweeping unrelated group chatter into the timeline
+  const tightContextSlice = (provider, chatId, anchorTs, anchorId) => {
     const t = threadByChat.get(`${provider}:${chatId}`);
     if (!t?.messages?.length) return [];
     const sorted = [...t.messages].sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
-    const around = sorted.filter((m) => !anchorTs || Math.abs((m.timestamp || 0) - anchorTs) <= 6 * 3600);
-    return (around.length ? around : sorted.slice(-6)).slice(-8).map((m) => ({
-      id: m.id,
-      provider,
-      connection: t.connection,
-      chatId,
-      chatName: t.chatName,
-      sender: m.fromMe ? '我' : (m.senderName || '成员'),
-      fromMe: !!m.fromMe,
-      timestamp: m.timestamp,
-      text: m.body || m.attachment?.name || m.filename || '',
-    }));
+    const idx = anchorId ? sorted.findIndex((m) => String(m.id) === String(anchorId)) : -1;
+    const picked = [];
+    for (let i = 0; i < sorted.length; i++) {
+      const m = sorted[i];
+      const text = String(m.body || m.attachment?.name || m.filename || '').trim();
+      if (!text || isBanterNoise(text)) continue;
+      const closeTime = anchorTs && m.timestamp && Math.abs(m.timestamp - anchorTs) <= 15 * 60;
+      const adjacent = idx >= 0 && Math.abs(i - idx) <= 1;
+      if (closeTime || adjacent || String(m.id) === String(anchorId)) {
+        picked.push({
+          id: m.id,
+          provider,
+          connection: t.connection,
+          chatId,
+          chatName: t.chatName,
+          sender: m.fromMe ? '我' : (m.senderName || '成员'),
+          fromMe: !!m.fromMe,
+          timestamp: m.timestamp,
+          text,
+        });
+      }
+    }
+    return picked.slice(-4);
   };
 
   for (const loop of openLoops) {
     const m = loop.message;
     const isMe = loop.loopOwner === 'me';
-    const snippet = String(m.body || '').slice(0, 80);
+    const topic = synthesizeTopicPhrase(m.body || '', isMe ? '响应交付' : '等待反馈');
     const tl = normalizeTimeline(
-      (loop.timeline || [m]).map((x) => ({
+      (loop.timeline || [m]).filter((x) => String(x.body || x.attachment?.name || '').trim()).map((x) => ({
         id: x.id,
         provider: loop.provider,
         connection: loop.connection,
@@ -289,16 +344,19 @@ function buildRuleProposals({ radarItems = [], openLoops = [], upcomingEvents = 
         text: x.body || x.attachment?.name || '',
       })),
     );
+    const platName = loop.provider === 'wechat' ? '微信' : 'WhatsApp';
     out.push({
       dedupKey: `openloop:${loop.provider}:${loop.chatId}:${m.id}`,
       kind: 'open_loop',
       confidence: isMe ? 0.86 : 0.78,
-      title: isMe ? `兑现承诺：在「${loop.chatName}」跟进交付` : `跟进催办：等待 ${m.senderName || '对方'} 在「${loop.chatName}」回复`,
-      summary: `${loop.reason}。触发原话：「${snippet}」`,
+      title: isMe ? `兑现承诺：${topic}` : `跟进反馈：${topic}`,
+      summary: isMe
+        ? `你在${platName}「${loop.chatName}」中曾作出交付或确认承诺，当前时间线共追踪 ${tl.length} 条对话但尚无最终交付回执。建议尽快完成对应事项并在会话中同步结果。`
+        : `${m.senderName || '对方'} 在${platName}「${loop.chatName}」中表示稍后给出答复或交付结果，当前仍未收到闭环更新，建议视情况发起跟进提醒。`,
       payload: {
-        title: isMe ? `回复 ${loop.chatName}：${snippet.slice(0, 32)}` : `跟进 ${loop.chatName}（${m.senderName || '对方'}）`,
+        title: isMe ? `回复「${loop.chatName}」：${topic}` : `催办「${loop.chatName}」：${topic}`,
         loopOwner: loop.loopOwner,
-        analysisReason: loop.reason,
+        analysisReason: `${loop.reason}（来源：${platName}「${loop.chatName}」，未启用大模型时仅做同会话紧邻上下文关联）。`,
         dueIso: new Date(Date.now() + 3 * 3600_000).toISOString(),
         targetConnector: 'reminders',
       },
@@ -306,42 +364,64 @@ function buildRuleProposals({ radarItems = [], openLoops = [], upcomingEvents = 
     });
   }
 
-  const calByHour = new Map();
-  const todoGroups = new Map();
+  const calBuckets = [];
+  const todoClusters = [];
   for (const item of radarItems.slice(0, 60)) {
     const text = String(item.body || '').trim();
     if (!text || isBanterNoise(text)) continue;
     const sched = !item.fromMe && (item.category === 'mentions' || item.category === 'todos') ? parseRelativeSchedule(text) : null;
     if (sched) {
-      const hourKey = `${item.provider}:${item.chatId}:${sched.startIso.slice(0, 13)}`;
-      if (!calByHour.has(hourKey)) calByHour.set(hourKey, { item, sched, evs: [item] });
-      else calByHour.get(hourKey).evs.push(item);
+      const hourPrefix = sched.startIso.slice(0, 13);
+      const tok = extractMatterTokens(text);
+      const match = calBuckets.find((b) =>
+        b.hourPrefix === hourPrefix && b.item.provider === item.provider && b.item.chatId === item.chatId,
+      );
+      if (match) {
+        match.evs.push(item);
+      } else {
+        calBuckets.push({ hourPrefix, item, sched, evs: [item], tok });
+      }
       continue;
     }
     if (item.category === 'mentions' || (item.category === 'todos' && item.priority >= 4)) {
-      const key = `${item.provider}:${item.chatId}`;
-      if (!todoGroups.has(key)) todoGroups.set(key, []);
-      todoGroups.get(key).push(item);
+      const tok = extractMatterTokens(text);
+      // Only cluster within the SAME chat + within 90 minutes when sharing >= 2 real domain tokens
+      const match = todoClusters.find((c) => {
+        if (c.head.provider !== item.provider || c.head.chatId !== item.chatId) return false;
+        if (Math.abs((item.timestamp || 0) - (c.head.timestamp || 0)) > 90 * 60) return false;
+        let shared = 0;
+        for (const t of tok) if (c.tokens.has(t)) shared++;
+        return shared >= 2;
+      });
+      if (match) {
+        match.items.push(item);
+        for (const t of tok) match.tokens.add(t);
+      } else {
+        todoClusters.push({ head: item, items: [item], tokens: new Set(tok) });
+      }
     }
   }
 
-  for (const g of calByHour.values()) {
+  for (const g of calBuckets) {
     const { item, sched, evs } = g;
-    const lead = String(item.body || '').trim();
-    const fullContext = contextSlice(item.provider, item.chatId, item.timestamp);
+    const fullContext = tightContextSlice(item.provider, item.chatId, item.timestamp, item.id);
     const tl = normalizeTimeline([
       ...fullContext,
       ...evs.map((e) => ({ ...e, text: e.body })),
     ]);
+    const topic = synthesizeTopicPhrase(item.body || '', '日程安排');
+    const platName = item.provider === 'wechat' ? '微信' : 'WhatsApp';
+    const schedText = new Date(sched.startIso).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
+    const senders = [...new Set(tl.map((x) => x.sender))].slice(0, 4).join('、');
     out.push({
-      dedupKey: `cal:${item.provider}:${item.chatId}:${sched.startIso.slice(0, 13)}`,
+      dedupKey: `cal:${item.provider}:${item.chatId}:${sched.startIso.slice(0, 13)}:${stableHash(topic)}`,
       kind: 'calendar_event',
       confidence: 0.87,
-      title: `${item.chatName} · ${lead.slice(0, 36)}`,
-      summary: `「${item.chatName}」围绕该时段有 ${tl.length} 条上下文讨论，核心排期：${lead.slice(0, 120)}`,
+      title: `日程：${topic}（${schedText}）`,
+      summary: `基于${platName}「${item.chatName}」的 ${tl.length} 条紧邻上下文消息识别（参与人：${senders || item.senderName}），约定时间为 ${schedText} 左右。核心待协调事项围绕「${topic}」，建议确认参与时间并同步至日程应用。`,
       payload: {
-        title: `${item.chatName}：${lead.slice(0, 42)}`,
-        analysisReason: '对话中提及具体日期时间及参会/截止要求，已合并该会话相关上下文',
+        title: `${topic}（${item.chatName}）`,
+        analysisReason: `识别到明确日程时间表达式（${schedText}）与行动诉求；为防止无关内容混入，仅收录该消息前后 15 分钟紧邻上下文。建议配置默认 AI 模型以获得跨平台语义融合。`,
         startIso: sched.startIso,
         endIso: sched.endIso,
         targetConnector: 'calendar',
@@ -350,24 +430,29 @@ function buildRuleProposals({ radarItems = [], openLoops = [], upcomingEvents = 
     });
   }
 
-  for (const [, group] of todoGroups) {
-    const sorted = [...group].sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
+  for (const cluster of todoClusters) {
+    const sorted = [...cluster.items].sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
     const head = sorted[sorted.length - 1];
     const hasMention = sorted.some((x) => x.category === 'mentions');
-    const fullContext = contextSlice(head.provider, head.chatId, head.timestamp);
+    const fullContext = sorted.length === 1 ? tightContextSlice(head.provider, head.chatId, head.timestamp, head.id) : [];
     const tl = normalizeTimeline([
       ...fullContext,
       ...sorted.map((e) => ({ ...e, text: e.body })),
     ]);
+    const topic = synthesizeTopicPhrase(head.body || '', '确认跟进');
+    const platName = head.provider === 'wechat' ? '微信' : 'WhatsApp';
+    const senders = [...new Set(tl.map((x) => x.sender))].slice(0, 4).join('、');
     out.push({
-      dedupKey: `todogrp:${head.provider}:${head.chatId}:${localDayKey(new Date((head.timestamp || Date.now() / 1000) * 1000))}`,
+      dedupKey: `todogrp:${head.provider}:${head.chatId}:${head.id}`,
       kind: 'reminder_todo',
-      confidence: hasMention ? 0.86 : 0.77,
-      title: sorted.length > 1 ? `处理「${head.chatName}」的 ${sorted.length} 项待确认讨论` : `跟进「${head.chatName}」：${String(head.body || '').slice(0, 36)}`,
-      summary: sorted.map((x) => `${x.senderName}：${String(x.body || '').slice(0, 72)}`).join('；'),
+      confidence: hasMention ? 0.85 : 0.77,
+      title: sorted.length > 1 ? `协调跟进「${head.chatName}」：${topic}` : `待办确认：${topic}`,
+      summary: `${senders || head.senderName} 在${platName}「${head.chatName}」发起与「${topic}」相关的确认/协作需求（关联 ${tl.length} 条原文见下方时间线）。建议查阅原文后确认责任人与交付节点，或写入本地提醒事项。`,
       payload: {
-        title: sorted.length > 1 ? `[${head.chatName}] 跟进 ${sorted.length} 项待确认` : `[${head.chatName}] ${String(head.body || '').slice(0, 46)}`,
-        analysisReason: hasMention ? '对话直接提及你并包含有效动作诉求（已过滤寒暄噪点）' : '规则识别为待确认事项（建议配置默认 AI 模型以获得更精准的跨源研判）',
+        title: `[${head.chatName}] ${topic}`,
+        analysisReason: hasMention
+          ? `对话直接提及你并触发真实动作需求（已过滤寒暄，并采用严格单主题隔离策略，未与同群其他话题混并）。`
+          : `命中高优先级待办特征（单主题独立拆分；建议开启 AI 模型获得跨微信/WhatsApp 自动融合研判）。`,
         dueIso: new Date(Date.now() + 4 * 3600_000).toISOString(),
         targetConnector: 'reminders',
       },
@@ -375,19 +460,28 @@ function buildRuleProposals({ radarItems = [], openLoops = [], upcomingEvents = 
     });
   }
 
+  // Group documents per chat only so files from unrelated groups are never mixed
   const docs = radarItems.filter((i) => i.category === 'documents' || DOC_INVOICE_RE.test(i.body || ''));
-  if (docs.length >= 2) {
+  const docsByChat = new Map();
+  for (const d of docs) {
+    const k = `${d.provider}:${d.chatId}`;
+    if (!docsByChat.has(k)) docsByChat.set(k, []);
+    docsByChat.get(k).push(d);
+  }
+  for (const [, groupDocs] of docsByChat) {
+    if (groupDocs.length < 2) continue;
+    const first = groupDocs[0];
     const dayKey = localDayKey();
-    const tl = normalizeTimeline(docs.slice(0, 8).map((d) => ({ ...d, text: d.body })));
+    const tl = normalizeTimeline(groupDocs.slice(0, 8).map((d) => ({ ...d, text: d.body })));
     out.push({
-      dedupKey: `docpack:${dayKey}:${stableHash(docs.slice(0, 6).map((d) => d.id).join('|'))}`,
+      dedupKey: `docpack:${first.provider}:${first.chatId}:${dayKey}:${stableHash(groupDocs.slice(0, 6).map((d) => d.id).join('|'))}`,
       kind: 'note_digest',
-      confidence: 0.85,
-      title: `资料归档：近期收到 ${docs.length} 份文件/发票附件`,
-      summary: `已自动整理近期群聊和私聊里的合同、发票及附件清单。`,
+      confidence: 0.84,
+      title: `资料归档：整理「${first.chatName}」的 ${groupDocs.length} 份文件记录`,
+      summary: `「${first.chatName}」近期连续收发 ${groupDocs.length} 份合同、发票或文档资料，建议汇总归档至备忘录或 Markdown 笔记目录以便后续核查。`,
       payload: {
-        title: `${dayKey} 聊天收件文件与发票汇总`,
-        analysisReason: '多条会话连续出现合同/发票/文档附件，适合统一归档备查',
+        title: `${first.chatName} 文件与发票汇总（${dayKey}）`,
+        analysisReason: `同一会话连续出现多条文件/发票相关消息，按单一会话维度聚合成归档清单，未混入其他无关会话文件。`,
         body: tl.map((d) => `- [${d.chatName}] ${d.sender}：${d.text}`).join('\n'),
         targetConnector: 'notes',
       },
@@ -445,26 +539,30 @@ function buildRuleProposals({ radarItems = [], openLoops = [], upcomingEvents = 
 
 const GATEKEEPER_INSTRUCTION = [
   '你是 ChatsHub 的高级个人事件分析引擎（严苛守门员 + 跨平台关联大脑）。',
-  '你会收到：【用户的自定义关注范围与要求】、【近期用户曾手动忽略的噪音案例】、【未来24小时日历】以及【按时间线整理的微信+WhatsApp跨源消息池（均带唯一 ref 编号）】。',
+  '你会收到：【用户的自定义关注范围与要求】、【当前已存在的开放事件轻量目录 existingOpenEvents】、【近期用户曾手动忽略的噪音案例】、【未来24小时日历】以及【按时间线整理的微信+WhatsApp跨源消息池（均带唯一 ref 编号）】。',
   '你的核心职责：',
   '1. **噪音零容忍（Gatekeeper 判定）**：任何群内打趣、起哄、@我开玩笑、抢红包、外卖拼单、日常问候、无明确动作要求的闲聊，必须直接丢弃！绝对不要为了凑数而把玩笑话当待办！',
-  '2. **跨数据源全局聚合**：如果微信某个群与 WhatsApp 某个会话、或私聊都在推进同一件事，请务必把它们合并为**同一条**事件，在 refs 里把微信与 WhatsApp 相关消息的 ref 全列出来组成完整时间线。',
-  '3. **给出清晰可信的分析理由**：每条事件必须提供 analysisReason（解释为何判定为真实待办/事件，涉及哪些跨源关联依据）以及综合建议 summary。',
-  '4. 只依据提供的真实 refs 编号提炼事实，绝不编造对话或时间。',
-  '5. 支持 kind：calendar_event（日程）、reminder_todo（待办跟进）、open_loop（未闭环承诺）、conflict_alert（跨群/跨平台结论或排期冲突）、meeting_briefing（会前准备）、note_digest（重要文件发票或方案拍板归档）。',
-  '6. 只返回合法 JSON（无 markdown 代码块）：',
-  '{"ignoredNoiseCount":0,"digestTitle":"今日跨平台事件概览","digestMarkdown":"两三句精准客观的今日核心局势汇报","events":[{"kind":"reminder_todo","topicKey":"project-v2-release","confidence":0.9,"status":"pending","title":"简明核心事件标题","analysisReason":"为什么判定这是需要关注的事件及其跨源关联依据","summary":"完整背景分析、目前卡点与建议处理方式","outcomeNote":"当前最新进展备注（如有）","refs":[1,2,3],"payload":{"title":"写入外部应用的精简标题","startIso":"","dueIso":"","conflictA":"","conflictB":"","targetConnector":"reminders"}}]}',
+  '2. **严格单主题隔离，严禁把不相关的事混并**：每条事件只能对应同一件真实具体的事项。若微信/WhatsApp 中存在多个不同主题的待办或日程，必须分别拆开；绝不允许仅仅因为"同一天"、"同一个群"、"都说今天下午"就把两件无关事情塞进同一条事件的 refs！每一条填入 refs 的消息都必须与该事件直接相关。',
+  '3. **跨周期 & 跨数据源智能合并（结合 existingOpenEvents）**：请先检查 existingOpenEvents 目录。如果本轮新消息与某个已有事件推进的是**完全同一件事**（哪怕沟通从微信转到了 WhatsApp 另一个群），请把 `"mergeIntoId"` 设为对应已有事件的 `id`（不要新开重复事件），并在 `refs` 里列出相关新消息 ref，同时重写融合后的完整标题、研判结论、最新进展备注 `outcomeNote` 与状态（若已完成可设为 `"resolved"`）。若属于全新事项，则设 `"mergeIntoId": null`。',
+  '4. **标题与描述必须是提炼总结，不能堆砌原话片段**：',
+  '   - `title` 必须是 AI 提炼后的明确动作/事项标题（例如："完成客户 A 合同盖章并确认周五复核会议"），严禁直接截取原话或使用"[群名] 张三：明天..."这类原文拼接。',
+  '   - `analysisReason` 完整写明为何认定为有效待办/日程以及具体的跨源证据脉络（不截取省略）。',
+  '   - `summary` 是结合下方时间线所有原始信息后形成的完整研判概述、当前卡点与可执行建议（下方时间线才是原始聊天，上方不要再重复粘贴碎片原话）。',
+  '5. 只依据真实存在的 refs 编号提炼事实，绝不编造对话或时间。',
+  '6. 支持 kind：calendar_event（日程）、reminder_todo（待办跟进）、open_loop（未闭环承诺）、conflict_alert（跨群/跨平台结论或排期冲突）、meeting_briefing（会前准备）、note_digest（重要文件发票或方案拍板归档）。',
+  '7. 只返回合法 JSON（无 markdown 代码块）：',
+  '{"ignoredNoiseCount":0,"digestTitle":"今日跨平台事件概览","digestMarkdown":"两三句精准客观的今日核心局势汇报","events":[{"mergeIntoId":null,"kind":"reminder_todo","topicKey":"project-v2-release","confidence":0.9,"status":"pending","title":"提炼后的明确事项标题","analysisReason":"完整研判依据与跨源证据说明","summary":"综合提炼后的完整事件描述、当前卡点与建议下一步动作","outcomeNote":"当前最新进展备注（如有）","refs":[1,2,3],"payload":{"title":"写入外部应用的精简标题","startIso":"","dueIso":"","conflictA":"","conflictB":"","targetConnector":"reminders"}}]}',
 ].join('\n');
 
 const EVOLUTION_INSTRUCTION = [
   '你是 ChatsHub 的事件状态追踪器。请基于【既有事件记录（含旧摘要与历史时间线）】以及【刚刚新增的相关消息】重新评估该事件的最新状态。',
-  '请输出更新后的真实进展：',
-  '- 若新消息表明此事仍在讨论推进（如改了时间、补充了资料、指定了新负责人），将 status 设为 "progressing"（或保持 "pending"），更新 summary 和 outcomeNote（例如："15:20 李总确认改到周五下午3点"）。',
+  '请输出提炼更新后的完整真实进展（不要截断原话拼凑，直接给出综合结论）：',
+  '- 若新消息表明此事仍在讨论推进（如改了时间、补充了资料、指定了新负责人），将 status 设为 "progressing"（或保持 "pending"），更新完整 summary 和 outcomeNote（例如："15:20 李总确认改到周五下午3点"）。',
   '- 若新消息表明此事已经完成或双方达成完结共识（例如已发送文件、回复确认收到并结束讨论），将 status 设为 "resolved"，并在 outcomeNote 写明最终结果结论（例如："你已于 16:05 发送报价文件并获对方确认，事件已完结"）。',
-  '只返回合法 JSON：{"status":"pending|progressing|resolved","title":"更新后的标题(可不变)","analysisReason":"更新后的判断理由","summary":"整合新进展后的全局结论","outcomeNote":"简明进展/结果备注","startIso":"","dueIso":""}',
+  '只返回合法 JSON：{"status":"pending|progressing|resolved","title":"更新后的提炼标题(可不变)","analysisReason":"更新后的完整判断理由与依据","summary":"整合新进展后的完整全局结论与建议","outcomeNote":"简明进展/结果备注","startIso":"","dueIso":""}',
 ].join('\n');
 
-function decodeGatekeeperResponse(raw, evidence) {
+function decodeGatekeeperResponse(raw, evidence, existingIds = new Set()) {
   let parsed;
   const cleaned = String(raw || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
   try {
@@ -486,15 +584,19 @@ function decodeGatekeeperResponse(raw, evidence) {
       ? stableHash(ev.topicKey.trim().toLowerCase())
       : stableHash(ev.title);
     const payload = ev.payload && typeof ev.payload === 'object' ? { ...ev.payload } : {};
-    payload.analysisReason = String(ev.analysisReason || payload.analysisReason || '').trim().slice(0, 500);
-    if (ev.outcomeNote) payload.resolutionNote = String(ev.outcomeNote).trim().slice(0, 300);
+    payload.aiSynthesized = true;
+    payload.analysisReason = String(ev.analysisReason || payload.analysisReason || '').trim().slice(0, 1200);
+    if (ev.outcomeNote) payload.resolutionNote = String(ev.outcomeNote).trim().slice(0, 600);
+    const rawMergeId = typeof ev.mergeIntoId === 'string' ? ev.mergeIntoId.trim() : '';
+    const mergeIntoId = rawMergeId && existingIds.has(rawMergeId) ? rawMergeId : null;
     events.push({
+      mergeIntoId,
       dedupKey: `ai:${ev.kind}:${anchor.provider}:${anchor.chatId}:${topicSlug}`,
       kind: ev.kind,
-      status: ev.status === 'progressing' ? 'progressing' : 'pending',
+      status: ev.status === 'resolved' ? 'auto_resolved' : (ev.status === 'progressing' ? 'progressing' : 'pending'),
       confidence: Math.max(0.45, Math.min(0.99, Number(ev.confidence || 0.85))),
       title: ev.title.trim().slice(0, 200),
-      summary: String(ev.summary || '').trim().slice(0, 800),
+      summary: String(ev.summary || '').trim().slice(0, 2400),
       payload,
       evidence: timeline,
     });
@@ -632,19 +734,20 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
         const thread = byChat.get(key);
         if (!thread) continue;
         for (const m of thread.messages || []) {
-          if (Number(m.timestamp || 0) > maxTs && String(m.body || m.attachment?.name || '').trim()) {
-            newMessages.push({
-              id: m.id,
-              provider: thread.provider,
-              connection: thread.connection,
-              chatId: thread.chatId,
-              chatName: thread.chatName,
-              sender: m.fromMe ? '我' : (m.senderName || '成员'),
-              fromMe: !!m.fromMe,
-              timestamp: m.timestamp,
-              text: m.body || m.attachment?.name || '',
-            });
-          }
+          const txt = String(m.body || m.attachment?.name || '').trim();
+          if (Number(m.timestamp || 0) <= maxTs || !txt) continue;
+          if (isBanterNoise(txt) && !m.fromMe) continue;
+          newMessages.push({
+            id: m.id,
+            provider: thread.provider,
+            connection: thread.connection,
+            chatId: thread.chatId,
+            chatName: thread.chatName,
+            sender: m.fromMe ? '我' : (m.senderName || '成员'),
+            fromMe: !!m.fromMe,
+            timestamp: m.timestamp,
+            text: txt,
+          });
         }
       }
       if (!newMessages.length) continue;
@@ -671,9 +774,9 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
               nextStatus = parsed.status === 'resolved' ? 'auto_resolved' : parsed.status;
             }
             if (typeof parsed.title === 'string' && parsed.title.trim()) nextTitle = parsed.title.trim().slice(0, 200);
-            if (typeof parsed.summary === 'string' && parsed.summary.trim()) nextSummary = parsed.summary.trim().slice(0, 800);
-            if (typeof parsed.analysisReason === 'string' && parsed.analysisReason.trim()) nextPayload.analysisReason = parsed.analysisReason.trim().slice(0, 500);
-            if (typeof parsed.outcomeNote === 'string' && parsed.outcomeNote.trim()) nextPayload.resolutionNote = parsed.outcomeNote.trim().slice(0, 300);
+            if (typeof parsed.summary === 'string' && parsed.summary.trim()) nextSummary = parsed.summary.trim().slice(0, 2400);
+            if (typeof parsed.analysisReason === 'string' && parsed.analysisReason.trim()) nextPayload.analysisReason = parsed.analysisReason.trim().slice(0, 1200);
+            if (typeof parsed.outcomeNote === 'string' && parsed.outcomeNote.trim()) nextPayload.resolutionNote = parsed.outcomeNote.trim().slice(0, 600);
             if (parsed.startIso) nextPayload.startIso = parsed.startIso;
             if (parsed.dueIso) nextPayload.dueIso = parsed.dueIso;
           }
@@ -759,6 +862,14 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
       const latestItemTs = Math.max(0, ...radarItems.map((i) => i.timestamp || 0), ...threads.flatMap((t) => (t.messages || []).map((m) => m.timestamp || 0)));
       const hasNewSignals = force || latestItemTs > watermark || !await assistantStore.getBriefing(dayKey);
 
+      const existingOpen = [
+        ...await assistantStore.listProposals({ status: 'pending', limit: 100 }),
+        ...await assistantStore.listProposals({ status: 'progressing', limit: 100 }),
+        ...await assistantStore.listProposals({ status: 'approved', limit: 60 }),
+        ...await assistantStore.listProposals({ status: 'auto_executed', limit: 60 }),
+      ];
+      const existingIdSet = new Set(existingOpen.map((p) => p.id));
+
       let proposalsToSave = [];
       let digestTitle = `${dayKey} 跨平台事件概览`;
       let digestMarkdown = '';
@@ -768,9 +879,18 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
         try {
           const pool = await buildCrossSourcePool(threads, radarItems);
           if (pool.length) {
+            const existingCatalog = existingOpen.slice(0, 24).map((p) => ({
+              id: p.id,
+              kind: p.kind,
+              status: p.status,
+              title: p.title,
+              summary: String(p.summary || '').slice(0, 140),
+              chats: [...new Set((p.evidence || []).map((e) => `${e.provider === 'wechat' ? '微信' : 'WA'}:${e.chatName}`))],
+            }));
             const raw = await askModel(chosen, modelStore.credentials(chosen), GATEKEEPER_INSTRUCTION, {
               today: dayKey,
               userDirectives: connectors?.status?.()?.customPrompt || '',
+              existingOpenEvents: existingCatalog,
               recentlyIgnoredByUser: ignoredPatterns.map((x) => `${x.title}${x.reason ? ` (${x.reason})` : ''}`),
               upcomingCalendarEvents: upcomingEvents.slice(0, 6),
               openLoopHints: openLoops.slice(0, 6).map((l) => ({ owner: l.loopOwner, chat: l.chatName, reason: l.reason, body: l.message.body })),
@@ -783,7 +903,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
                 text: e.text,
               })),
             });
-            const aiOut = decodeGatekeeperResponse(raw, pool);
+            const aiOut = decodeGatekeeperResponse(raw, pool, existingIdSet);
             if (aiOut) {
               usedModel = true;
               digestTitle = aiOut.digestTitle;
@@ -807,27 +927,35 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
           : `已扫描 ${threads.length} 个活跃会话，建议在「设置 → AI 能力」配置模型以开启语义噪点过滤与跨平台深度关联。`;
       }
 
-      const dedupedCandidates = consolidateSimilarMatters(proposalsToSave);
-      const existingOpen = [
-        ...await assistantStore.listProposals({ status: 'pending', limit: 100 }),
-        ...await assistantStore.listProposals({ status: 'progressing', limit: 100 }),
-        ...await assistantStore.listProposals({ status: 'approved', limit: 60 }),
-        ...await assistantStore.listProposals({ status: 'auto_executed', limit: 60 }),
-      ];
+      // Only run heuristic text clustering on rule fallback; respect AI separation boundaries!
+      const dedupedCandidates = usedModel ? proposalsToSave : consolidateSimilarMatters(proposalsToSave);
 
       const trulyNew = [];
       let mergedIntoExisting = 0;
       for (const cand of dedupedCandidates) {
-        const match = existingOpen.find((ex) => areMattersSimilar(ex, cand));
+        let match = null;
+        if (cand.mergeIntoId) {
+          match = existingOpen.find((ex) => ex.id === cand.mergeIntoId) || null;
+        } else if (usedModel) {
+          // Strict dedup only when AI explicitly decided this is a separate event
+          match = existingOpen.find((ex) => (cand.dedupKey && ex.dedupKey === cand.dedupKey) || shareExactEvidence(ex, cand)) || null;
+        } else {
+          match = existingOpen.find((ex) => areMattersSimilar(ex, cand)) || null;
+        }
         if (match) {
           const merged = mergeTwoMatters(match, cand);
           const grewTimeline = (merged.evidence?.length || 0) > (match.evidence?.length || 0);
-          if (grewTimeline || merged.summary !== match.summary) {
+          const nextStatus = cand.status === 'auto_resolved' && ['pending', 'progressing'].includes(match.status)
+            ? 'auto_resolved'
+            : (cand.status === 'progressing' && match.status === 'pending' ? 'progressing' : match.status);
+          if (grewTimeline || merged.summary !== match.summary || merged.title !== match.title || nextStatus !== match.status) {
             const nextPayload = { ...(merged.payload || {}) };
             if (grewTimeline && !nextPayload.resolutionNote) {
-              nextPayload.resolutionNote = `已自动合并 ${merged.evidence.length - (match.evidence?.length || 0)} 条相似关联对话`;
+              nextPayload.resolutionNote = `已关联补充 ${merged.evidence.length - (match.evidence?.length || 0)} 条新上下文对话`;
             }
             const updated = await assistantStore.updateProposal(match.id, {
+              status: nextStatus,
+              title: merged.title,
               summary: merged.summary,
               payload: nextPayload,
               evidence: merged.evidence,
@@ -835,8 +963,8 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
             if (updated) {
               mergedIntoExisting++;
               Object.assign(match, updated);
-              if (updated.externalRef && grewTimeline) {
-                await connectors?.appendOutcomeNote?.(updated.externalRef, `[ChatsHub 关联合并] ${updated.summary.slice(0, 120)}`).catch(() => {});
+              if (updated.externalRef && (grewTimeline || nextPayload.resolutionNote)) {
+                await connectors?.appendOutcomeNote?.(updated.externalRef, `[ChatsHub 更新] ${nextPayload.resolutionNote || updated.summary.slice(0, 120)}`).catch(() => {});
               }
             }
           }
@@ -923,9 +1051,9 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
         nextTitle = parsed.title.trim().slice(0, 200);
         nextPayload.title = nextTitle;
       }
-      if (typeof parsed.summary === 'string' && parsed.summary.trim()) nextSummary = parsed.summary.trim().slice(0, 800);
-      if (typeof parsed.analysisReason === 'string' && parsed.analysisReason.trim()) nextPayload.analysisReason = parsed.analysisReason.trim().slice(0, 500);
-      if (typeof parsed.outcomeNote === 'string' && parsed.outcomeNote.trim()) nextPayload.resolutionNote = parsed.outcomeNote.trim().slice(0, 300);
+      if (typeof parsed.summary === 'string' && parsed.summary.trim()) nextSummary = parsed.summary.trim().slice(0, 2400);
+      if (typeof parsed.analysisReason === 'string' && parsed.analysisReason.trim()) nextPayload.analysisReason = parsed.analysisReason.trim().slice(0, 1200);
+      if (typeof parsed.outcomeNote === 'string' && parsed.outcomeNote.trim()) nextPayload.resolutionNote = parsed.outcomeNote.trim().slice(0, 600);
       if (['pending', 'progressing', 'resolved'].includes(parsed.status)) {
         nextStatus = parsed.status === 'resolved' ? 'auto_resolved' : parsed.status;
       }
@@ -1017,6 +1145,48 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
     }
   }
 
+  async function detachEvidenceItem(id, { itemId, provider = '', chatId = '', splitToNew = false } = {}) {
+    const prop = await assistantStore.getProposal(id);
+    if (!prop) throw new Error('找不到该事件。');
+    const evidence = Array.isArray(prop.evidence) ? prop.evidence : [];
+    const targetIdx = evidence.findIndex((e) =>
+      String(e.id) === String(itemId)
+      && (!provider || e.provider === provider)
+      && (!chatId || String(e.chatId) === String(chatId)),
+    );
+    if (targetIdx < 0) throw new Error('未找到要移出的时间线消息。');
+    if (evidence.length <= 1) {
+      throw new Error('当前事件仅剩 1 条原始消息，若不相关请直接使用“忽略”或“删除”。');
+    }
+    const [removed] = evidence.slice(targetIdx, targetIdx + 1);
+    const remaining = normalizeTimeline([...evidence.slice(0, targetIdx), ...evidence.slice(targetIdx + 1)]);
+    const updated = await assistantStore.updateProposal(id, { evidence: remaining });
+
+    let created = null;
+    if (splitToNew && removed) {
+      const topic = synthesizeTopicPhrase(removed.text || '', '独立待办事项');
+      const platName = removed.provider === 'wechat' ? '微信' : 'WhatsApp';
+      const { inserted } = await assistantStore.upsertProposals([{
+        dedupKey: `split:${removed.provider}:${removed.chatId}:${removed.id}:${Date.now()}`,
+        kind: 'reminder_todo',
+        confidence: 0.8,
+        title: `跟进「${removed.chatName || '会话'}」：${topic}`,
+        summary: `从原事件中独立拆分出来的关注条目，来源${platName}「${removed.chatName}」（${removed.sender}）。请结合下方原始消息确认具体处理方式。`,
+        payload: {
+          title: `[${removed.chatName || platName}] ${topic}`,
+          analysisReason: '由你手动从关联时间线中拆出为独立待办事项。',
+          dueIso: new Date(Date.now() + 4 * 3600_000).toISOString(),
+          targetConnector: 'reminders',
+        },
+        evidence: normalizeTimeline([removed]),
+      }]);
+      created = inserted[0] || null;
+    }
+
+    notify?.({ type: 'proposal-updated', proposal: updated, splitProposal: created });
+    return { ok: true, proposal: updated, created };
+  }
+
   async function deleteProposal(id) {
     const prop = await assistantStore.getProposal(id);
     if (!prop) throw new Error('找不到该事件。');
@@ -1086,6 +1256,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
     resolveProposal,
     undoProposal,
     dismissProposal,
+    detachEvidenceItem,
     deleteProposal,
     getWorkspaceState,
     scheduleLiveCheck,
@@ -1104,6 +1275,7 @@ module.exports = {
   areMattersSimilar,
   consolidateSimilarMatters,
   normalizeTimeline,
+  decodeGatekeeperResponse,
   detectOpenLoopsFromThreads,
   buildRuleProposals,
   createProactiveEngine,

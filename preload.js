@@ -149,6 +149,7 @@ contextBridge.exposeInMainWorld('bridge', {
   assistantUndo: (id) => invoke('bridge:assistant-undo', id),
   assistantDismiss: (id, opts) => invoke('bridge:assistant-dismiss', id, opts),
   assistantDelete: (id) => invoke('bridge:assistant-delete', id),
+  assistantDetachEvidence: (id, opts) => invoke('bridge:assistant-detach-evidence', id, opts),
   assistantReanalyze: (id, opts) => invoke('bridge:assistant-reanalyze', id, opts),
   onAssistantUpdated: subscribe('bridge:assistant-updated', (cb, ev) => cb(ev)),
   onSummaryProgress: subscribe('bridge:summary-progress', (cb, event) => cb(event)),

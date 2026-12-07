@@ -133,9 +133,9 @@ async function openAssistantStore(file, { execute: customExecute } = {}) {
         status: String(item.status || 'pending').slice(0, 32),
         confidence,
         title: String(item.title || '待办事项').slice(0, 220),
-        summary: String(item.summary || '').slice(0, 1000),
+        summary: String(item.summary || '').slice(0, 2400),
         payload: item.payload && typeof item.payload === 'object' ? item.payload : {},
-        evidence: Array.isArray(item.evidence) ? item.evidence.slice(0, 8) : [],
+        evidence: Array.isArray(item.evidence) ? item.evidence.slice(0, 30) : [],
         externalRef: item.externalRef || null,
         createdAt: Number(item.createdAt || now),
         updatedAt: now,
@@ -181,9 +181,9 @@ async function openAssistantStore(file, { execute: customExecute } = {}) {
     const next = {
       status: patch.status !== undefined ? String(patch.status) : current.status,
       title: patch.title !== undefined ? String(patch.title).slice(0, 220) : current.title,
-      summary: patch.summary !== undefined ? String(patch.summary).slice(0, 1000) : current.summary,
+      summary: patch.summary !== undefined ? String(patch.summary).slice(0, 2400) : current.summary,
       payload: patch.payload !== undefined ? patch.payload : current.payload,
-      evidence: patch.evidence !== undefined ? (Array.isArray(patch.evidence) ? patch.evidence.slice(0, 24) : current.evidence) : current.evidence,
+      evidence: patch.evidence !== undefined ? (Array.isArray(patch.evidence) ? patch.evidence.slice(0, 30) : current.evidence) : current.evidence,
       externalRef: patch.externalRef !== undefined ? patch.externalRef : current.externalRef,
       updatedAt: Date.now(),
     };

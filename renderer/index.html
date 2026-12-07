@@ -1253,6 +1253,35 @@
                 <button type="button" data-proposal-tab="done" aria-pressed="false">已完结 / 已忽略</button>
               </div>
             </div>
+            <div class="triage-filter-bar" aria-label="事件日期与维度筛选">
+              <div class="triage-date-row">
+                <div class="triage-date-pills" role="group" aria-label="按日期筛选">
+                  <button type="button" data-date-filter="all" aria-pressed="true">全部</button>
+                  <button type="button" data-date-filter="today" aria-pressed="false">今天</button>
+                  <button type="button" data-date-filter="yesterday" aria-pressed="false">昨天</button>
+                  <button type="button" data-date-filter="3d" aria-pressed="false">近3天</button>
+                  <button type="button" data-date-filter="7d" aria-pressed="false">近7天</button>
+                </div>
+                <input type="date" id="assistantDatePicker" aria-label="按指定日期筛选" title="选择指定日期筛选">
+              </div>
+              <div class="triage-search-row">
+                <input type="search" id="assistantSearchInput" placeholder="搜索事件标题、摘要或会话…">
+                <select id="assistantSourceFilter" aria-label="按数据源筛选">
+                  <option value="all">全部来源</option>
+                  <option value="wechat">微信</option>
+                  <option value="whatsapp">WhatsApp</option>
+                </select>
+                <select id="assistantKindFilter" aria-label="按事件类型筛选">
+                  <option value="all">全部类型</option>
+                  <option value="calendar_event">日程事件</option>
+                  <option value="reminder_todo">待办跟进</option>
+                  <option value="open_loop">未闭环承诺</option>
+                  <option value="conflict_alert">冲突预警</option>
+                  <option value="meeting_briefing">会前准备</option>
+                  <option value="note_digest">资料沉淀</option>
+                </select>
+              </div>
+            </div>
             <div id="assistantProposalsList" class="triage-list"></div>
           </section>
 
@@ -1283,13 +1312,13 @@
               <div id="inspectorConflictBox" class="proposal-conflict-box" hidden></div>
 
               <section class="inspector-analysis-card">
-                <div class="inspector-card-label">AI 研判结论与依据</div>
-                <p id="inspectorReasonText" class="inspector-reason-text"></p>
+                <div class="inspector-card-label">AI 研判结论与依据 <span class="hint">基于下方原始消息汇总提炼</span></div>
                 <p id="inspectorSummaryText" class="inspector-summary-text"></p>
+                <p id="inspectorReasonText" class="inspector-reason-text"></p>
               </section>
 
               <section class="inspector-section inspector-timeline-section">
-                <div class="inspector-card-label">跨数据源关联时间线 <span id="inspectorTimelineCount" class="hint"></span></div>
+                <div class="inspector-card-label">跨数据源关联时间线 · 原始聊天溯源 <span id="inspectorTimelineCount" class="hint"></span></div>
                 <div id="inspectorEvidenceList" class="timeline-rail"></div>
               </section>
 

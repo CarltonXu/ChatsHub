@@ -3,10 +3,40 @@
 
   const byId = (id) => typeof document !== 'undefined' ? document.getElementById(id) : null;
   let activeTab = 'pending';
+  let dateFilter = 'all';
+  let customDate = '';
+  let searchQuery = '';
+  let sourceFilter = 'all';
+  let kindFilter = 'all';
   let selectedProposalId = '';
   let updating = false;
   let initialized = false;
   let latestState = null;
+
+  function toLocalDayKey(ms) {
+    const d = new Date(ms);
+    if (!Number.isFinite(d.valueOf())) return '';
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
+
+  function eventTimestampMs(prop) {
+    const lastEv = prop?.evidence?.length
+      ? Math.max(...prop.evidence.map((e) => Number(e.timestamp || 0)))
+      : 0;
+    return (lastEv > 0 ? lastEv * 1000 : 0) || Number(prop?.updatedAt || prop?.createdAt || Date.now());
+  }
+
+  function formatDayGroupTitle(dayKey, count) {
+    if (!dayKey) return `未知日期 (${count})`;
+    const todayKey = toLocalDayKey(Date.now());
+    const yestKey = toLocalDayKey(Date.now() - 86400_000);
+    const [y, m, d] = dayKey.split('-').map(Number);
+    const dt = new Date(y, (m || 1) - 1, d || 1);
+    const wd = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][dt.getDay()] || '';
+    if (dayKey === todayKey) return `今天 · ${m}月${d}日 (${count})`;
+    if (dayKey === yestKey) return `昨天 · ${m}月${d}日 (${count})`;
+    return `${m}月${d}日 ${wd} (${count})`;
+  }
 
   const KIND_META = {
     open_loop: { label: '未闭环承诺', tone: 'is-open-loop', defaultConnector: 'reminders' },
@@ -94,13 +124,84 @@
     return ['calendar', 'reminders', 'notes', 'markdown'].find((id) => conn[id]?.authorized && conn[id]?.enabled) || wanted;
   }
 
-  function filteredProposals() {
+  function tabProposals() {
     const all = latestState?.proposals || [];
     return all.filter((p) => {
       if (activeTab === 'pending') return p.status === 'pending';
       if (activeTab === 'progressing') return p.status === 'progressing' || p.status === 'approved' || p.status === 'auto_executed';
       return p.status === 'auto_resolved' || p.status === 'dismissed';
     });
+  }
+
+  function matchesDateCriteria(prop) {
+    if (dateFilter === 'all' && !customDate) return true;
+    const ms = eventTimestampMs(prop);
+    const evDay = toLocalDayKey(ms);
+    const schedDay = toLocalDayKey(Date.parse(prop.payload?.startIso || prop.payload?.dueIso || ''));
+    if (dateFilter === 'custom' && customDate) {
+      return evDay === customDate || schedDay === customDate;
+    }
+    const todayStart = new Date();
+    todayStart.setHours(0, 0, 0, 0);
+    const todayMs = todayStart.getTime();
+    if (dateFilter === 'today') {
+      const todayKey = toLocalDayKey(todayMs);
+      return evDay === todayKey || schedDay === todayKey;
+    }
+    if (dateFilter === 'yesterday') {
+      const yKey = toLocalDayKey(todayMs - 86400_000);
+      return evDay === yKey || schedDay === yKey;
+    }
+    if (dateFilter === '3d') return ms >= todayMs - 2 * 86400_000;
+    if (dateFilter === '7d') return ms >= todayMs - 6 * 86400_000;
+    return true;
+  }
+
+  function filteredProposals() {
+    const q = searchQuery.trim().toLowerCase();
+    return tabProposals()
+      .filter((p) => {
+        if (!matchesDateCriteria(p)) return false;
+        if (sourceFilter !== 'all') {
+          const hasSrc = (p.evidence || []).some((e) => e.provider === sourceFilter);
+          if (!hasSrc) return false;
+        }
+        if (kindFilter !== 'all' && p.kind !== kindFilter) return false;
+        if (q) {
+          const hay = [
+            p.title,
+            p.summary,
+            p.payload?.analysisReason,
+            p.payload?.resolutionNote,
+            ...(p.evidence || []).map((e) => `${e.chatName || ''} ${e.sender || ''} ${e.text || ''}`),
+          ].join(' ').toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => eventTimestampMs(b) - eventTimestampMs(a));
+  }
+
+  function hasActiveSecondaryFilter() {
+    return dateFilter !== 'all' || !!customDate || !!searchQuery.trim() || sourceFilter !== 'all' || kindFilter !== 'all';
+  }
+
+  function resetSecondaryFilters() {
+    dateFilter = 'all';
+    customDate = '';
+    searchQuery = '';
+    sourceFilter = 'all';
+    kindFilter = 'all';
+    const page = byId('page-assistant');
+    if (page) {
+      for (const b of page.querySelectorAll('[data-date-filter]')) {
+        b.setAttribute('aria-pressed', String(b.dataset.dateFilter === 'all'));
+      }
+    }
+    if (byId('assistantDatePicker')) byId('assistantDatePicker').value = '';
+    if (byId('assistantSearchInput')) byId('assistantSearchInput').value = '';
+    if (byId('assistantSourceFilter')) byId('assistantSourceFilter').value = 'all';
+    if (byId('assistantKindFilter')) byId('assistantKindFilter').value = 'all';
   }
 
   function renderTriageList() {
@@ -135,56 +236,91 @@
       const empty = document.createElement('div');
       empty.className = 'proposal-empty';
       const title = document.createElement('strong');
-      title.textContent = activeTab === 'pending' ? '当前没有待拍板的事件或待办' : '此分类下暂无记录';
+      const filteredOut = hasActiveSecondaryFilter() && tabProposals().length > 0;
+      title.textContent = filteredOut
+        ? '当前筛选条件下暂无匹配事件'
+        : (activeTab === 'pending' ? '当前没有待拍板的事件或待办' : '此分类下暂无记录');
       const desc = document.createElement('p');
       desc.className = 'hint';
-      desc.textContent = '后台会持续监听微信与 WhatsApp 新消息，只保留经 AI 研判确有价值的事件并持续更新进度。';
+      desc.textContent = filteredOut
+        ? '可切换上方日期范围、来源或清空搜索词查看其他日期的事件。'
+        : '后台会持续监听微信与 WhatsApp 新消息，只保留经 AI 研判确有价值的事件并持续更新进度。';
       empty.append(title, desc);
+      if (filteredOut) {
+        const resetBtn = document.createElement('button');
+        resetBtn.type = 'button';
+        resetBtn.className = 'quiet';
+        resetBtn.textContent = '重置筛选条件';
+        resetBtn.onclick = () => {
+          resetSecondaryFilters();
+          renderTriageList();
+        };
+        empty.append(resetBtn);
+      }
       listEl.replaceChildren(empty);
       renderInspector();
       return;
     }
 
-    const frag = document.createDocumentFragment();
+    // Group chronologically by local calendar date
+    const groups = [];
+    const byDay = new Map();
     for (const prop of rows) {
-      const meta = KIND_META[prop.kind] || { label: prop.kind, tone: '' };
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = `quiet triage-card status-${prop.status}${prop.id === selectedProposalId ? ' is-selected' : ''}`;
-      btn.onclick = () => {
-        selectedProposalId = prop.id;
-        renderTriageList();
-      };
-
-      const top = document.createElement('div');
-      top.className = 'triage-card-head';
-      const badge = document.createElement('span');
-      badge.className = `proposal-kind ${meta.tone}`;
-      badge.textContent = meta.label;
-      top.append(badge);
-
-      for (const pName of uniquePlatforms(prop.evidence)) {
-        const pTag = document.createElement('span');
-        pTag.className = `platform-pill is-${pName === '微信' ? 'wx' : 'wa'}`;
-        pTag.textContent = pName;
-        top.append(pTag);
+      const dk = toLocalDayKey(eventTimestampMs(prop));
+      if (!byDay.has(dk)) {
+        const g = { dayKey: dk, items: [] };
+        byDay.set(dk, g);
+        groups.push(g);
       }
+      byDay.get(dk).items.push(prop);
+    }
 
-      const timeTag = document.createElement('time');
-      const lastTs = prop.evidence?.at(-1)?.timestamp || Math.floor((prop.updatedAt || Date.now()) / 1000);
-      timeTag.textContent = formatShortTime(lastTs);
-      top.append(timeTag);
+    const frag = document.createDocumentFragment();
+    for (const group of groups) {
+      const dayHead = document.createElement('div');
+      dayHead.className = 'triage-day-group-head';
+      dayHead.textContent = formatDayGroupTitle(group.dayKey, group.items.length);
+      frag.append(dayHead);
 
-      const title = document.createElement('strong');
-      title.className = 'triage-card-title';
-      title.textContent = prop.title;
+      for (const prop of group.items) {
+        const meta = KIND_META[prop.kind] || { label: prop.kind, tone: '' };
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `quiet triage-card status-${prop.status}${prop.id === selectedProposalId ? ' is-selected' : ''}`;
+        btn.onclick = () => {
+          selectedProposalId = prop.id;
+          renderTriageList();
+        };
 
-      const sub = document.createElement('p');
-      sub.className = 'triage-card-sub';
-      sub.textContent = prop.payload?.resolutionNote || prop.summary || prop.payload?.analysisReason || '';
+        const top = document.createElement('div');
+        top.className = 'triage-card-head';
+        const badge = document.createElement('span');
+        badge.className = `proposal-kind ${meta.tone}`;
+        badge.textContent = meta.label;
+        top.append(badge);
 
-      btn.append(top, title, sub);
-      frag.append(btn);
+        for (const pName of uniquePlatforms(prop.evidence)) {
+          const pTag = document.createElement('span');
+          pTag.className = `platform-pill is-${pName === '微信' ? 'wx' : 'wa'}`;
+          pTag.textContent = pName;
+          top.append(pTag);
+        }
+
+        const timeTag = document.createElement('time');
+        timeTag.textContent = formatShortTime(Math.floor(eventTimestampMs(prop) / 1000));
+        top.append(timeTag);
+
+        const title = document.createElement('strong');
+        title.className = 'triage-card-title';
+        title.textContent = prop.title;
+
+        const sub = document.createElement('p');
+        sub.className = 'triage-card-sub';
+        sub.textContent = prop.payload?.resolutionNote || prop.summary || prop.payload?.analysisReason || '';
+
+        btn.append(top, title, sub);
+        frag.append(btn);
+      }
     }
     listEl.replaceChildren(frag);
     renderInspector();
@@ -236,7 +372,7 @@
     const updateBtn = byId('inspectorUpdateBtn');
     const footer = byId('inspectorFooterActions');
 
-    if (titleInput) titleInput.value = prop.payload?.title || prop.title || '';
+    if (titleInput) titleInput.value = prop.title || prop.payload?.title || '';
 
     const rawIso = prop.payload?.startIso || prop.payload?.dueIso || '';
     if (timeWrap && timeInput) {
@@ -269,18 +405,18 @@
     if (reasonText) {
       const reason = prop.payload?.analysisReason || '';
       reasonText.hidden = !reason;
-      if (reason) reasonText.textContent = `认定依据：${reason}`;
+      if (reason) reasonText.textContent = `研判依据：${reason}`;
     }
     if (summaryText) summaryText.textContent = prop.summary || '';
 
     const timeline = [...(prop.evidence || [])].sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
-    if (timelineCount) timelineCount.textContent = `共 ${timeline.length} 条关联消息`;
+    if (timelineCount) timelineCount.textContent = `共 ${timeline.length} 条原始对话`;
     if (timelineEl) {
       const frag = document.createDocumentFragment();
       for (const ev of timeline) {
-        const row = document.createElement('button');
-        row.type = 'button';
-        row.className = `quiet timeline-node is-${ev.provider === 'wechat' ? 'wx' : 'wa'}`;
+        const row = document.createElement('div');
+        row.className = `timeline-node is-${ev.provider === 'wechat' ? 'wx' : 'wa'}`;
+
         const metaLine = document.createElement('div');
         metaLine.className = 'timeline-node-meta';
         const srcBadge = document.createElement('span');
@@ -292,10 +428,73 @@
         tsEl.textContent = formatShortTime(ev.timestamp);
         metaLine.append(srcBadge, chatLabel, tsEl);
 
+        if (timeline.length > 1) {
+          const actionsWrap = document.createElement('span');
+          actionsWrap.className = 'timeline-node-actions';
+
+          const splitBtn = document.createElement('button');
+          splitBtn.type = 'button';
+          splitBtn.className = 'quiet timeline-node-action';
+          splitBtn.textContent = '独立';
+          splitBtn.title = '将该条消息从本事件移出，并单独生成一条独立待办';
+          splitBtn.onclick = async (e) => {
+            e.stopPropagation();
+            const res = await window.bridge?.assistantDetachEvidence?.(prop.id, {
+              itemId: ev.id,
+              provider: ev.provider,
+              chatId: ev.chatId,
+              splitToNew: true,
+            });
+            if (!res?.ok) {
+              if (typeof notifyApp === 'function') notifyApp(res?.error || '拆分失败。', 'error');
+              return;
+            }
+            if (typeof notifyApp === 'function') notifyApp('已拆出为独立事件。');
+            await loadAssistantState();
+          };
+
+          const detachBtn = document.createElement('button');
+          detachBtn.type = 'button';
+          detachBtn.className = 'quiet timeline-node-action';
+          detachBtn.textContent = '移出';
+          detachBtn.title = '将不相关的消息从当前事件时间线移除';
+          detachBtn.onclick = async (e) => {
+            e.stopPropagation();
+            const res = await window.bridge?.assistantDetachEvidence?.(prop.id, {
+              itemId: ev.id,
+              provider: ev.provider,
+              chatId: ev.chatId,
+              splitToNew: false,
+            });
+            if (!res?.ok) {
+              if (typeof notifyApp === 'function') notifyApp(res?.error || '移出失败。', 'error');
+              return;
+            }
+            if (typeof notifyApp === 'function') notifyApp('已从该事件时间线移出。');
+            await loadAssistantState();
+          };
+
+          actionsWrap.append(splitBtn, detachBtn);
+          metaLine.append(actionsWrap);
+        }
+
+        const bodyWrap = document.createElement('div');
+        bodyWrap.className = 'timeline-node-body';
+        bodyWrap.setAttribute('role', 'button');
+        bodyWrap.tabIndex = 0;
+        bodyWrap.title = '点击定位到原聊天消息';
         const bodyEl = document.createElement('p');
         bodyEl.textContent = ev.text || '';
-        row.append(metaLine, bodyEl);
-        row.onclick = () => void navigateToCitation(ev);
+        bodyWrap.append(bodyEl);
+        bodyWrap.onclick = () => void navigateToCitation(ev);
+        bodyWrap.onkeydown = (e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            void navigateToCitation(ev);
+          }
+        };
+
+        row.append(metaLine, bodyWrap);
         frag.append(row);
       }
       timelineEl.replaceChildren(frag);
@@ -477,6 +676,54 @@
         for (const b of page.querySelectorAll('[data-proposal-tab]')) {
           b.setAttribute('aria-pressed', String(b === btn));
         }
+        renderTriageList();
+      };
+    }
+
+    for (const btn of page.querySelectorAll('[data-date-filter]')) {
+      btn.onclick = () => {
+        dateFilter = btn.dataset.dateFilter || 'all';
+        customDate = '';
+        if (byId('assistantDatePicker')) byId('assistantDatePicker').value = '';
+        for (const b of page.querySelectorAll('[data-date-filter]')) {
+          b.setAttribute('aria-pressed', String(b === btn));
+        }
+        renderTriageList();
+      };
+    }
+
+    const datePicker = byId('assistantDatePicker');
+    if (datePicker) {
+      datePicker.onchange = () => {
+        customDate = datePicker.value || '';
+        dateFilter = customDate ? 'custom' : 'all';
+        for (const b of page.querySelectorAll('[data-date-filter]')) {
+          b.setAttribute('aria-pressed', String(!customDate && b.dataset.dateFilter === 'all'));
+        }
+        renderTriageList();
+      };
+    }
+
+    const searchInput = byId('assistantSearchInput');
+    if (searchInput) {
+      searchInput.oninput = () => {
+        searchQuery = searchInput.value || '';
+        renderTriageList();
+      };
+    }
+
+    const sourceSel = byId('assistantSourceFilter');
+    if (sourceSel) {
+      sourceSel.onchange = () => {
+        sourceFilter = sourceSel.value || 'all';
+        renderTriageList();
+      };
+    }
+
+    const kindSel = byId('assistantKindFilter');
+    if (kindSel) {
+      kindSel.onchange = () => {
+        kindFilter = kindSel.value || 'all';
         renderTriageList();
       };
     }

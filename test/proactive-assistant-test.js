@@ -13,6 +13,7 @@ const {
   parseRelativeSchedule,
   isBanterNoise,
   consolidateSimilarMatters,
+  decodeGatekeeperResponse,
   detectOpenLoopsFromThreads,
   createProactiveEngine,
 } = require('../src/assistant/proactive-engine');
@@ -224,6 +225,61 @@ test('Proactive engine filters banter & blacklist, evolves timelines, appends ex
     ]);
     assert.equal(consolidated.length, 1);
     assert.equal(consolidated[0].evidence.length, 2);
+
+    // Unrelated Chinese matters sharing date/filler words must NOT falsely merge
+    const separated = consolidateSimilarMatters([
+      {
+        dedupKey: 'u1',
+        kind: 'reminder_todo',
+        confidence: 0.85,
+        title: '今天下午和张总确认报价',
+        summary: '今天下午在销售群和张总确认软件授权报价方案。',
+        evidence: [{ id: 's-u1', provider: 'wechat', chatId: 'same-grp', chatName: '业务群', sender: '张总', timestamp: nowSec - 500, text: '今天下午确认报价' }],
+      },
+      {
+        dedupKey: 'u2',
+        kind: 'calendar_event',
+        confidence: 0.86,
+        title: '今天下午安排研发架构评审',
+        summary: '今天下午同步微前端架构升级与数据库迁移计划。',
+        evidence: [{ id: 's-u2', provider: 'wechat', chatId: 'same-grp', chatName: '业务群', sender: '李工', timestamp: nowSec - 300, text: '今天下午安排架构评审' }],
+      },
+    ]);
+    assert.equal(separated.length, 2);
+
+    // AI mergeIntoId decoding & detachEvidenceItem workflow
+    const existingSeed = await store.upsertProposals([{
+      dedupKey: 'seed-cross',
+      kind: 'reminder_todo',
+      confidence: 0.88,
+      title: '核对客户合同附件并安排盖章',
+      summary: '微信合同群已收到初稿，待进一步确认。',
+      payload: { analysisReason: '合同签署跟进' },
+      evidence: [
+        { id: 'ev-a', provider: 'wechat', chatId: 'c1', chatName: '合同群', sender: '法务', timestamp: nowSec - 600, text: '合同初稿已发出' },
+        { id: 'ev-b', provider: 'whatsapp', chatId: 'c2', chatName: 'Client Legal', sender: 'Sam', timestamp: nowSec - 120, text: 'Please confirm appendix B' },
+      ],
+    }]);
+    const seededProp = existingSeed.inserted[0];
+    const decodedAi = decodeGatekeeperResponse(JSON.stringify({
+      events: [{
+        mergeIntoId: seededProp.id,
+        kind: 'reminder_todo',
+        status: 'progressing',
+        title: '完成客户合同附件 B 复核与用印',
+        analysisReason: 'WhatsApp 客户侧确认需要补充附件 B，与微信合同群推进同一签约流程。',
+        summary: '合同初稿已在微信发出，WhatsApp 客户侧要求确认附件 B 后用印。',
+        refs: [1],
+      }],
+    }), [{ id: 'ev-c', provider: 'whatsapp', chatId: 'c2', chatName: 'Client Legal', sender: 'Sam', timestamp: nowSec - 60, text: 'Signed PDF ready soon' }], new Set([seededProp.id]));
+    assert.equal(decodedAi.events.length, 1);
+    assert.equal(decodedAi.events[0].mergeIntoId, seededProp.id);
+
+    const detached = await engine.detachEvidenceItem(seededProp.id, { itemId: 'ev-b', provider: 'whatsapp', chatId: 'c2', splitToNew: true });
+    assert.equal(detached.ok, true);
+    assert.equal(detached.proposal.evidence.length, 1);
+    assert.ok(detached.created?.id);
+    assert.equal(detached.created.evidence.length, 1);
 
     // MCP tools still work seamlessly
     assert.ok(TOOLS.some((t) => t.name === 'list_assistant_proposals'));

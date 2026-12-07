@@ -1228,6 +1228,14 @@ function registerIpc() {
     const { proactiveEngine: eng } = await ensureAssistant();
     return eng.deleteProposal(id);
   }, { ok: false });
+  handleMain('bridge:assistant-detach-evidence', async (_event, id, opts) => {
+    const { proactiveEngine: eng } = await ensureAssistant();
+    try {
+      return await eng.detachEvidenceItem(id, opts || {});
+    } catch (e) {
+      return { ok: false, error: e?.message || '移出时间线失败。' };
+    }
+  }, { ok: false });
   handleMain('bridge:assistant-reanalyze', async (_event, id, opts) => {
     const { proactiveEngine: eng } = await ensureAssistant();
     try {
