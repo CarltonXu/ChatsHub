@@ -1890,8 +1890,8 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
       traceState: getTraceState(),
       counts: {
         pending: proposals.filter((p) => p.status === 'pending').length,
-        progressing: proposals.filter((p) => p.status === 'progressing').length,
-        done: proposals.filter((p) => ['approved', 'auto_executed', 'auto_resolved', 'dismissed'].includes(p.status)).length,
+        progressing: proposals.filter((p) => ['progressing', 'approved', 'auto_executed'].includes(p.status)).length,
+        done: proposals.filter((p) => ['auto_resolved', 'dismissed'].includes(p.status)).length,
         openLoops: proposals.filter((p) => ['pending', 'progressing'].includes(p.status) && p.kind === 'open_loop').length,
         conflicts: proposals.filter((p) => ['pending', 'progressing'].includes(p.status) && p.kind === 'conflict_alert').length,
       },

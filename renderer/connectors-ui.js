@@ -5,12 +5,15 @@
   let initialized = false;
   let latestState = null;
   let candidateChats = [];
-  let dropdownOpen = false;
+  let browseAll = false;
+  let candidateKind = '';
   let candidatePage = 0;
   let candidateRequest;
+  let candidatesLoaded = false;
+  let candidateError = false;
   let blacklistSaving = false;
   const selected = new Map();
-  const PAGE_SIZE = 50;
+  const PAGE_SIZE = 30;
 
   const normalizeSearch = (text) => String(text || '').normalize('NFKC').toLocaleLowerCase();
   const fuzzyMatch = (query, name) => query.split(/\s+/).every((token) => {
@@ -32,28 +35,50 @@
     markdown: 'Markdown / Obsidian 目录',
   };
 
-  function setDropdownOpen(next) {
-    dropdownOpen = !!next;
-    const candEl = byId('blacklistPickerPanel');
-    const toggleBtn = byId('blacklistDropdownToggle');
-    if (candEl) candEl.hidden = !dropdownOpen;
-    if (toggleBtn) {
-      toggleBtn.setAttribute('aria-expanded', String(dropdownOpen));
-      toggleBtn.textContent = dropdownOpen ? '收起列表 ▴' : '选择会话 ▾';
+  function setFeedback(message) {
+    const feedback = byId('blacklistFeedback');
+    if (feedback) feedback.textContent = message;
+  }
+
+  async function updateBlacklist(patch, label) {
+    if (blacklistSaving) return;
+    blacklistSaving = true;
+    setFeedback('正在保存…');
+    renderBlacklist();
+    try {
+      const res = await window.bridge?.connectorsUpdate?.(patch);
+      if (!res?.ok) throw new Error('无法保存会话排除设置');
+      const keys = new Set((res.blacklist || []).map((item) => item.key));
+      if (patch.blacklistAdd?.some((item) => !keys.has(`${item.provider}:${item.chatId}`))) {
+        setFeedback('部分会话未加入，请检查是否达到 200 个会话的上限。');
+      } else setFeedback(label);
+      renderState(res);
+    } catch {
+      setFeedback('无法保存会话排除设置，请重试。');
+    } finally {
+      blacklistSaving = false;
+      renderBlacklist();
     }
-    if (dropdownOpen) renderBlacklist();
+  }
+
+  function excludeChats(chats) {
+    const blacklistAdd = chats.map(({ provider, chatId, chatName }) => ({ provider, chatId, chatName }));
+    return updateBlacklist({ blacklistAdd }, chats.length === 1 ? `已排除「${chats[0].chatName}」。` : `已排除 ${chats.length} 个会话。`);
   }
 
   function renderSelectionCount(total, pages, blockedCount) {
     const count = byId('blacklistResultCount');
-    if (count) count.textContent = `匹配 ${total} 项 · 第 ${candidatePage + 1}/${pages} 页 · 待加入 ${selected.size} 项（剩余 ${Math.max(0, 200 - blockedCount)} 个名额）`;
+    if (count) count.textContent = [`${total} 个可排除会话`, pages > 1 ? `第 ${candidatePage + 1}/${pages} 页` : '',
+      selected.size ? `已勾选 ${selected.size} 个` : '', blockedCount >= 200 ? '已达 200 个上限' : ''].filter(Boolean).join(' · ');
     const add = byId('blacklistAddSelected');
     if (add) {
-      add.textContent = selected.size ? `加入所选 (${selected.size})` : '加入所选';
+      add.hidden = !selected.size;
+      add.textContent = `排除所选 (${selected.size})`;
       add.disabled = blacklistSaving || !selected.size || blockedCount + selected.size > 200;
     }
     if (byId('blacklistPrev')) byId('blacklistPrev').disabled = candidatePage === 0;
     if (byId('blacklistNext')) byId('blacklistNext').disabled = candidatePage + 1 >= pages;
+    if (byId('blacklistPagination')) byId('blacklistPagination').hidden = pages <= 1;
   }
 
   function renderBlacklist() {
@@ -62,12 +87,15 @@
     const searchVal = normalizeSearch(byId('blacklistSearchInput')?.value).trim();
     const list = latestState?.blacklist || [];
     const blockedKeys = new Set(list.map((b) => b.key));
+    for (const key of blockedKeys) selected.delete(key);
+    const savedTitle = byId('blacklistSavedTitle');
+    if (savedTitle) savedTitle.textContent = list.length ? `已排除 ${list.length} 个会话` : '已排除';
 
     if (chipsEl) {
       if (!list.length) {
         const empty = document.createElement('span');
         empty.className = 'hint';
-        empty.textContent = '暂无排除会话。可在下方筛选并批量加入。';
+        empty.textContent = '还没有排除任何会话。';
         chipsEl.replaceChildren(empty);
       } else {
         const frag = document.createDocumentFragment();
@@ -76,18 +104,16 @@
           chip.className = 'blacklist-chip';
           const pTag = document.createElement('span');
           pTag.className = `platform-pill is-${item.provider === 'wechat' ? 'wx' : 'wa'}`;
-          pTag.textContent = item.provider === 'wechat' ? '微信' : 'WA';
+          pTag.textContent = item.provider === 'wechat' ? '微信' : 'WhatsApp';
           const text = document.createElement('span');
           text.textContent = item.chatName;
           const rm = document.createElement('button');
           rm.type = 'button';
           rm.className = 'quiet';
-          rm.textContent = '×';
-          rm.title = '移出黑名单';
-          rm.onclick = async () => {
-            const res = await window.bridge?.connectorsUpdate?.({ blacklistRemoveKey: item.key });
-            if (res?.ok) renderState(res);
-          };
+          rm.textContent = '移除';
+          rm.disabled = blacklistSaving;
+          rm.setAttribute('aria-label', `不再排除「${item.chatName}」`);
+          rm.onclick = () => updateBlacklist({ blacklistRemoveKey: item.key }, `已移除「${item.chatName}」的排除设置。`);
           chip.append(pTag, text, rm);
           frag.append(chip);
         }
@@ -95,58 +121,77 @@
       }
     }
 
-    if (candEl && dropdownOpen) {
-      for (const key of blockedKeys) selected.delete(key);
+    renderCandidates(searchVal, blockedKeys, list.length, candEl);
+  }
+
+  function renderCandidates(searchVal = normalizeSearch(byId('blacklistSearchInput')?.value).trim(),
+    blockedKeys = new Set((latestState?.blacklist || []).map((item) => item.key)), blockedCount = blockedKeys.size,
+    candEl = byId('blacklistCandidates')) {
+    const visible = !!(searchVal || browseAll || candidateKind);
+    const picker = byId('blacklistPickerPanel');
+    if (picker) picker.hidden = !visible;
+    const toggle = byId('blacklistDropdownToggle');
+    if (toggle) {
+      toggle.setAttribute('aria-expanded', String(visible));
+      toggle.textContent = browseAll ? '结束浏览' : '浏览全部';
+    }
+    if (candEl && visible) {
       const provider = byId('blacklistProvider')?.value;
-      const kind = byId('blacklistKind')?.value;
-      const days = Number(byId('blacklistActivity')?.value || 0);
-      const cutoff = days ? Date.now() / 1000 - days * 86400 : 0;
-      const sortByName = byId('blacklistSort')?.value === 'name';
+      const sortByActivity = byId('blacklistSort')?.value === 'latest';
       const filtered = candidateChats
         .filter((c) => !blockedKeys.has(c.key) && (!provider || c.provider === provider)
-          && (!kind || c.kind === kind) && (!cutoff || c.lastMessageTime >= cutoff)
+          && (!candidateKind || c.kind === candidateKind)
           && (!searchVal || fuzzyMatch(searchVal, c.searchText)))
-        .sort((left, right) => (sortByName ? 0 : (right.lastMessageTime || 0) - (left.lastMessageTime || 0))
+        .sort((left, right) => (sortByActivity ? (right.lastMessageTime || 0) - (left.lastMessageTime || 0) : 0)
           || left.chatName.localeCompare(right.chatName, 'zh-CN'));
       const pages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
       candidatePage = Math.max(0, Math.min(candidatePage, pages - 1));
-      renderSelectionCount(filtered.length, pages, list.length);
+      renderSelectionCount(filtered.length, pages, blockedCount);
 
       if (!filtered.length) {
         const emptyOpt = document.createElement('div');
-        emptyOpt.className = 'blacklist-dropdown-empty';
-        emptyOpt.textContent = candidateChats.length ? '没有匹配的群聊或联系人' : '暂未获取到已连接的微信/WhatsApp 会话，请先连接数据源或点右上角刷新';
+        emptyOpt.className = 'blacklist-results-empty';
+        emptyOpt.textContent = candidateRequest ? '正在读取会话…' : candidateError ? '无法读取会话，请刷新重试。'
+          : candidateChats.length ? '没有匹配的可排除会话，试试缩短搜索词或切换筛选。' : '暂无可用会话，请连接微信或 WhatsApp 后刷新。';
         candEl.replaceChildren(emptyOpt);
         return;
       }
 
       const frag = document.createDocumentFragment();
       for (const c of filtered.slice(candidatePage * PAGE_SIZE, (candidatePage + 1) * PAGE_SIZE)) {
-        const row = document.createElement('label');
+        const row = document.createElement('div');
         row.className = 'blacklist-option';
         const box = document.createElement('input');
         box.type = 'checkbox';
         box.checked = selected.has(c.key);
+        box.disabled = blacklistSaving || (!box.checked && blockedCount >= 200);
+        box.setAttribute('aria-label', `勾选「${c.chatName}」以批量排除`);
         box.onchange = () => {
           if (!box.checked) selected.delete(c.key);
-          else if (selected.size + list.length < 200) selected.set(c.key, c);
+          else if (selected.size + blockedCount < 200) selected.set(c.key, c);
           else box.checked = false;
-          renderSelectionCount(filtered.length, pages, list.length);
+          renderSelectionCount(filtered.length, pages, blockedCount);
         };
 
         const left = document.createElement('div');
         left.className = 'blacklist-option-left';
         const pTag = document.createElement('span');
         pTag.className = `platform-pill is-${c.provider === 'wechat' ? 'wx' : 'wa'}`;
-        pTag.textContent = c.provider === 'wechat' ? '微信' : 'WA';
+        pTag.textContent = c.provider === 'wechat' ? '微信' : 'WhatsApp';
         const name = document.createElement('strong');
         name.textContent = c.chatName;
         const kind = document.createElement('small');
         kind.className = 'hint';
-        const label = conversationGroups(c.provider)[c.kind];
-        kind.textContent = `${label} · ${c.lastMessageTime ? new Date(c.lastMessageTime * 1000).toLocaleDateString('zh-CN') : '无活跃记录'}`;
+        kind.textContent = conversationGroups(c.provider)[c.kind];
+        const add = document.createElement('button');
+        add.type = 'button';
+        add.className = 'quiet blacklist-row-action';
+        add.textContent = '排除';
+        add.disabled = blacklistSaving || blockedCount >= 200;
+        add.setAttribute('aria-label', `排除「${c.chatName}」`);
+        add.onclick = () => excludeChats([c]);
         left.append(pTag, name, kind);
-        row.append(box, left);
+        row.append(box, left, add);
         frag.append(row);
       }
       candEl.replaceChildren(frag);
@@ -228,8 +273,9 @@
   async function loadCandidates() {
     if (!window.bridge?.connectorsBlacklistCandidates) return;
     if (candidateRequest) return candidateRequest;
+    candidateError = false;
     candidateRequest = window.bridge.connectorsBlacklistCandidates().then((res) => {
-      if (!res?.ok || !Array.isArray(res.chats)) return;
+      if (!res?.ok || !Array.isArray(res.chats)) throw new Error('无法读取会话');
       const rows = new Map();
       for (const chat of res.chats) {
         const key = `${chat.provider}:${chat.chatId}`;
@@ -237,9 +283,10 @@
           searchText: normalizeSearch(`${chat.chatName} ${chat.chatId}`) });
       }
       candidateChats = [...rows.values()];
+      candidatesLoaded = true;
       for (const key of selected.keys()) if (!rows.has(key)) selected.delete(key);
-      renderBlacklist();
-    }).catch(() => {}).finally(() => { candidateRequest = null; });
+    }).catch(() => { candidateError = true; }).finally(() => { candidateRequest = null; renderCandidates(); });
+    renderCandidates();
     return candidateRequest;
   }
 
@@ -282,56 +329,50 @@
 
     const searchInput = byId('blacklistSearchInput');
     const toggleBtn = byId('blacklistDropdownToggle');
-    const wrapEl = byId('blacklistPickerWrap');
+    const refreshResults = () => {
+      candidatePage = 0;
+      if (!candidatesLoaded && (browseAll || candidateKind || searchInput?.value.trim())) void loadCandidates();
+      else renderCandidates();
+    };
     if (searchInput) {
-      searchInput.onfocus = () => {
-        if (!candidateChats.length) void loadCandidates();
-        setDropdownOpen(true);
-      };
       searchInput.oninput = () => {
-        candidatePage = 0;
-        setDropdownOpen(true);
+        browseAll = false;
+        refreshResults();
       };
     }
     if (toggleBtn) {
       toggleBtn.onclick = () => {
-        if (!dropdownOpen && !candidateChats.length) void loadCandidates();
-        setDropdownOpen(!dropdownOpen);
+        browseAll = !browseAll;
+        if (browseAll) {
+          if (searchInput) searchInput.value = '';
+          candidateKind = '';
+          if (byId('blacklistProvider')) byId('blacklistProvider').value = '';
+          for (const button of shortcuts) button.setAttribute('aria-pressed', 'false');
+        }
+        refreshResults();
       };
     }
-    document.addEventListener('pointerdown', (e) => {
-      if (dropdownOpen && wrapEl && !wrapEl.contains(e.target)) setDropdownOpen(false);
-    });
+    const shortcuts = panel.querySelectorAll('[data-blacklist-kind]');
+    for (const button of shortcuts) button.onclick = () => {
+      const kind = button.dataset.blacklistKind;
+      candidateKind = candidateKind === kind ? '' : kind;
+      if (candidateKind) browseAll = false;
+      for (const option of shortcuts) option.setAttribute('aria-pressed', String(option.dataset.blacklistKind === candidateKind));
+      refreshResults();
+    };
     if (byId('btnRefreshBlacklistChats')) {
       byId('btnRefreshBlacklistChats').onclick = async () => {
         await loadCandidates();
-        setDropdownOpen(true);
       };
     }
-    for (const id of ['blacklistProvider', 'blacklistKind', 'blacklistActivity', 'blacklistSort']) {
+    for (const id of ['blacklistProvider', 'blacklistSort']) {
       const field = byId(id);
-      if (field) field.onchange = () => { candidatePage = 0; renderBlacklist(); };
+      if (field) field.onchange = refreshResults;
     }
-    if (byId('blacklistPrev')) byId('blacklistPrev').onclick = () => { candidatePage--; renderBlacklist(); };
-    if (byId('blacklistNext')) byId('blacklistNext').onclick = () => { candidatePage++; renderBlacklist(); };
+    if (byId('blacklistPrev')) byId('blacklistPrev').onclick = () => { candidatePage--; renderCandidates(); byId('blacklistCandidates').scrollTop = 0; };
+    if (byId('blacklistNext')) byId('blacklistNext').onclick = () => { candidatePage++; renderCandidates(); byId('blacklistCandidates').scrollTop = 0; };
     const add = byId('blacklistAddSelected');
-    if (add) add.onclick = async () => {
-      if (blacklistSaving || !selected.size) return;
-      blacklistSaving = true;
-      add.disabled = true;
-      try {
-        const blacklistAdd = [...selected.values()].map(({ provider, chatId, chatName }) => ({ provider, chatId, chatName }));
-        const res = await window.bridge?.connectorsUpdate?.({ blacklistAdd });
-        if (!res?.ok) throw new Error('无法保存黑名单，请重试。');
-        for (const item of res.blacklist || []) selected.delete(item.key);
-        renderState(res);
-      } catch (error) {
-        if (typeof notifyApp === 'function') notifyApp(error.message || '无法保存黑名单，请重试。');
-      } finally {
-        blacklistSaving = false;
-        renderBlacklist();
-      }
-    };
+    if (add) add.onclick = () => { if (!add.disabled && selected.size) return excludeChats([...selected.values()]); };
 
     for (const card of panel.querySelectorAll('[data-connector-card]')) {
       const id = card.dataset.connectorCard;

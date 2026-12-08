@@ -186,6 +186,8 @@ test('Proactive engine filters banter & blacklist, evolves timelines, appends ex
     assert.equal(r1.snapshot.proposals.some((p) => p.evidence?.some((e) => e.chatId === 'water-grp')), false);
     assert.equal(r1.snapshot.proposals.length, 1);
     assert.equal(r1.snapshot.proposals[0].status, 'auto_executed');
+    assert.equal(r1.snapshot.counts.progressing, 1);
+    assert.equal(r1.snapshot.counts.done, 0);
 
     // Round 2: new confirmation message arrives -> evolves timeline + appends note to external synced item!
     round = 2;
@@ -196,6 +198,8 @@ test('Proactive engine filters banter & blacklist, evolves timelines, appends ex
     assert.ok(evolvedProp.evidence.some((e) => e.id === 'x-done'));
     assert.match(evolvedProp.payload.resolutionNote, /已发/);
     assert.equal(evolvedProp.status, 'auto_resolved');
+    assert.equal(r2.snapshot.counts.progressing, 0);
+    assert.equal(r2.snapshot.counts.done, 1);
     assert.equal(evolvedProp.payload.completionSyncPending, false);
     assert.equal(appendedNotes.some((entry) => entry.completed && entry.noteLine.startsWith('[已完成]')), true);
 

@@ -106,34 +106,48 @@ function createFakeDom(extraIds = []) {
   function $(id) { return document.getElementById(id); }
 }
 
-test('blacklist picker filters all loaded chats and saves selections across filters', async () => {
+test('conversation exclusions load on demand, find inactive chats, and support direct and batch exclusion', async () => {
   const { $, document, make } = createFakeDom();
   document.createDocumentFragment = () => make('fragment');
-  document.querySelector = (selector) => selector === '[data-settings-panel="integrations"]' ? make('section') : null;
+  const panel = make('section');
+  const groups = make('button');
+  groups.dataset.blacklistKind = 'group';
+  panel.querySelectorAll = (selector) => selector === '[data-blacklist-kind]' ? [groups] : [];
+  document.querySelector = (selector) => selector === '[data-settings-panel="integrations"]' ? panel : null;
   const now = Math.floor(Date.now() / 1000);
   const group = { provider: 'wechat', chatId: 'team@chatroom', chatName: '产品交付小组', isGroup: true, lastMessageTime: now };
   const contact = { provider: 'whatsapp', chatId: 'customer@c.us', chatName: '客户 A', lastMessageTime: now };
-  const old = { ...group, chatId: 'old@chatroom', lastMessageTime: now - 40 * 86400 };
+  const old = { ...group, chatId: 'old@chatroom', chatName: '旧广告推广群', lastMessageTime: null };
+  const blacklist = [];
+  let reads = 0;
   let patch;
   const window = { bridge: {
     connectorsStatus: async () => ({ ok: true, blacklist: [] }),
-    connectorsBlacklistCandidates: async () => ({ ok: true, chats: [...Array.from({ length: 100 }, (_, index) => ({
+    connectorsBlacklistCandidates: async () => { reads++; return { ok: true, chats: [...Array.from({ length: 100 }, (_, index) => ({
       provider: 'wechat', chatId: `contact-${index}`, chatName: `联系人 ${index}`, lastMessageTime: now,
-    })), group, contact, old] }),
+    })), group, contact, old] }; },
     connectorsUpdate: async (input) => {
       patch = input;
-      return { ok: true, blacklist: input.blacklistAdd.map((item) => ({ ...item, key: `${item.provider}:${item.chatId}` })) };
+      blacklist.push(...input.blacklistAdd.map((item) => ({ ...item, key: `${item.provider}:${item.chatId}` })));
+      return { ok: true, blacklist: [...blacklist] };
     },
   } };
   const ctx = vm.createContext({ document, window });
   vm.runInContext(read('conversation-list.js'), ctx);
   vm.runInContext(read('connectors-ui.js'), ctx);
   await window.refreshIntegrationsSettings();
-  await $('btnRefreshBlacklistChats').onclick();
-  assert.equal($('blacklistCandidates').children[0].children.length, 50);
+  assert.equal(reads, 0);
+  assert.equal($('blacklistPickerPanel').hidden, true);
+  groups.onclick();
+  await flush();
+  assert.equal(reads, 1);
+  assert.equal($('blacklistCandidates').children[0].children.length, 2);
+  $('blacklistSearchInput').value = '广推群';
+  $('blacklistSearchInput').oninput();
+  await $('blacklistCandidates').children[0].children[0].children[2].onclick();
+  assert.equal(blacklist[0].chatId, 'old@chatroom');
+  assert.equal($('blacklistCandidates').children[0].tagName, 'DIV', 'already excluded chat is no longer a candidate');
   $('blacklistProvider').value = 'wechat';
-  $('blacklistKind').value = 'group';
-  $('blacklistActivity').value = '7';
   $('blacklistSearchInput').value = '产交组';
   $('blacklistSearchInput').oninput();
   const chooseFirst = () => {
@@ -144,7 +158,7 @@ test('blacklist picker filters all loaded chats and saves selections across filt
     box.onchange();
   };
   chooseFirst();
-  $('blacklistKind').value = 'contact';
+  groups.onclick();
   $('blacklistProvider').value = 'whatsapp';
   $('blacklistSearchInput').value = '客户';
   $('blacklistSearchInput').oninput();
@@ -152,6 +166,40 @@ test('blacklist picker filters all loaded chats and saves selections across filt
   await $('blacklistAddSelected').onclick();
   assert.equal(Array.from(patch.blacklistAdd, (item) => item.chatId).join(','), 'team@chatroom,customer@c.us');
   assert.equal($('blacklistAddSelected').disabled, true);
+  $('blacklistSearchInput').value = '';
+  $('blacklistSearchInput').oninput();
+  assert.equal($('blacklistPickerPanel').hidden, true);
+  $('blacklistDropdownToggle').onclick();
+  assert.equal($('blacklistCandidates').children[0].children.length, 30);
+});
+
+test('workbench tab badges match the displayed rows after filtering', async () => {
+  const { $, document, make, byId } = createFakeDom(['page-assistant', 'assistantSearchInput', 'assistantProposalsList', 'proposalsSummary']);
+  document.getElementById = (id) => byId.get(id) || null;
+  document.createDocumentFragment = () => make('fragment');
+  const tabs = ['pending', 'progressing', 'done'].map((tab) => {
+    const button = make('button');
+    button.dataset.proposalTab = tab;
+    return button;
+  });
+  $('page-assistant').querySelectorAll = (selector) => selector === '[data-proposal-tab]' ? tabs : [];
+  const proposals = ['pending', 'approved', 'auto_executed', 'progressing', 'auto_resolved', 'dismissed'].map((status, index) => ({
+    id: status, status, title: index === 2 ? '客户已同步' : '其他事项', createdAt: Date.now(), evidence: [], payload: {},
+  }));
+  const window = { bridge: { assistantState: async () => ({ ok: true, proposals, counts: { pending: 1, progressing: 1, done: 4 } }) } };
+  vm.runInContext(read('ai-assistant-ui.js'), vm.createContext({ document, window }));
+  window.refreshAssistantPage();
+  await flush();
+  tabs[1].onclick();
+  const displayed = () => $('assistantProposalsList').children[0].children.filter((item) => item.tagName === 'BUTTON').length;
+  assert.match(tabs[1].textContent, /\(3\)/);
+  assert.equal(displayed(), 3);
+  assert.match(tabs[2].textContent, /\(2\)/);
+  $('assistantSearchInput').value = '客户';
+  $('assistantSearchInput').oninput();
+  assert.match(tabs[1].textContent, /\(1\)/);
+  assert.equal(displayed(), 1);
+  assert.match($('proposalsSummary').textContent, /待确认 0 · 跟进\/同步 1 · 已完结\/忽略 0/);
 });
 
 test('confirmAction settles cleanly, cleans listeners, restores focus, and binds shortcuts', async () => {

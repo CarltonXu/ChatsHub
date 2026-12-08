@@ -166,11 +166,11 @@
     return ['calendar', 'reminders', 'notes', 'markdown'].find((id) => conn[id]?.authorized && conn[id]?.enabled) || wanted;
   }
 
-  function tabProposals() {
+  function tabProposals(tab = activeTab) {
     const all = latestState?.proposals || [];
     return all.filter((p) => {
-      if (activeTab === 'pending') return p.status === 'pending';
-      if (activeTab === 'progressing') return p.status === 'progressing' || p.status === 'approved' || p.status === 'auto_executed';
+      if (tab === 'pending') return p.status === 'pending';
+      if (tab === 'progressing') return p.status === 'progressing' || p.status === 'approved' || p.status === 'auto_executed';
       return p.status === 'auto_resolved' || p.status === 'dismissed';
     });
   }
@@ -199,9 +199,9 @@
     return true;
   }
 
-  function filteredProposals() {
+  function filteredProposals(tab = activeTab) {
     const q = searchQuery.trim().toLowerCase();
-    return tabProposals()
+    return tabProposals(tab)
       .filter((p) => {
         if (!matchesDateCriteria(p)) return false;
         if (sourceFilter !== 'all') {
@@ -251,7 +251,8 @@
     const summaryEl = byId('proposalsSummary');
     if (!listEl) return;
 
-    const c = latestState?.counts || { pending: 0, progressing: 0, done: 0, openLoops: 0, conflicts: 0 };
+    const rowsByTab = Object.fromEntries(['pending', 'progressing', 'done'].map((tab) => [tab, filteredProposals(tab)]));
+    const c = Object.fromEntries(Object.entries(rowsByTab).map(([tab, rows]) => [tab, rows.length]));
     if (summaryEl) {
       summaryEl.textContent = `待确认 ${c.pending} · 跟进/同步 ${c.progressing} · 已完结/忽略 ${c.done}`;
     }
@@ -260,7 +261,7 @@
     if (page) {
       const labels = {
         pending: `待确认 (${c.pending})`,
-        progressing: `跟进中 (${c.progressing})`,
+        progressing: `跟进/同步 (${c.progressing})`,
         done: `已完结 (${c.done})`,
       };
       for (const btn of page.querySelectorAll('[data-proposal-tab]')) {
@@ -269,7 +270,7 @@
       }
     }
 
-    const rows = filteredProposals();
+    const rows = rowsByTab[activeTab];
     if (!rows.some((r) => r.id === selectedProposalId)) {
       selectedProposalId = rows[0]?.id || '';
     }

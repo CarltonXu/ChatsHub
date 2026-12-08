@@ -1167,29 +1167,37 @@
               <div class="actions"><button type="button" id="btnSaveCustomPrompt" class="primary">保存提示词规则</button><span id="customPromptNote" class="hint" role="status"></span></div>
             </section>
 
-            <section class="settings-card integration-card">
+            <section class="settings-card integration-card" aria-labelledby="conversationExclusionsTitle">
               <div class="section-heading">
-                <div><h3>会话黑名单（不参与分析与待办提取）</h3><p class="hint">加入黑名单的微信或 WhatsApp 群聊与联系人将被完全跳过，不耗费算力也不会出现在工作台。</p></div>
-                <button type="button" id="btnRefreshBlacklistChats" class="quiet">刷新可选会话</button>
+                <div><h3 id="conversationExclusionsTitle">会话排除</h3><p class="hint">无需逐个选择要分析的会话。只添加你不希望 AI 研判或提取待办的会话。</p></div>
               </div>
-              <div id="blacklistChips" class="blacklist-chips"></div>
-              <div class="blacklist-combobox" id="blacklistPickerWrap">
+              <section class="blacklist-block" aria-labelledby="blacklistSavedTitle">
+                <h4 id="blacklistSavedTitle">已排除</h4>
+                <div id="blacklistChips" class="blacklist-chips"></div>
+              </section>
+              <section class="blacklist-block" aria-labelledby="blacklistAddTitle">
+                <h4 id="blacklistAddTitle">添加会话</h4>
                 <div class="blacklist-input-row">
-                  <input type="search" id="blacklistSearchInput" autocomplete="off" placeholder="搜索或展开当前微信 / WhatsApp 群聊与联系人，快速加入黑名单…">
-                  <button type="button" id="blacklistDropdownToggle" class="quiet" aria-expanded="false">选择会话 ▾</button>
+                  <input type="search" id="blacklistSearchInput" autocomplete="off" aria-label="搜索会话名称或 ID" placeholder="搜索名称或 ID，例如：广告、闲聊群">
+                  <button type="button" id="blacklistDropdownToggle" class="quiet" aria-controls="blacklistPickerPanel" aria-expanded="false">浏览全部</button>
+                </div>
+                <div class="blacklist-shortcuts" role="group" aria-label="按会话类型快速筛选">
+                  <button type="button" class="quiet" data-blacklist-kind="group" aria-pressed="false">群聊</button>
+                  <button type="button" class="quiet" data-blacklist-kind="contact" aria-pressed="false">联系人</button>
+                  <button type="button" class="quiet" data-blacklist-kind="channel" aria-pressed="false">公众号 / 频道</button>
                 </div>
                 <div id="blacklistPickerPanel" hidden>
-                  <div class="backup-chat-filters blacklist-filters">
+                  <div class="blacklist-toolbar blacklist-filters">
                     <label>来源<select id="blacklistProvider"><option value="">全部来源</option><option value="wechat">微信</option><option value="whatsapp">WhatsApp</option></select></label>
-                    <label>类型<select id="blacklistKind"><option value="">全部类型</option><option value="group">群聊</option><option value="contact">联系人</option><option value="channel">公众号 / 频道</option><option value="other">其他</option></select></label>
-                    <label>活跃度<select id="blacklistActivity"><option value="0">不限</option><option value="3">近 3 天</option><option value="7">近 7 天</option><option value="30">近 30 天</option><option value="90">近 90 天</option></select></label>
-                    <label>排序<select id="blacklistSort"><option value="latest">最近活跃</option><option value="name">按名称</option></select></label>
+                    <label>排序<select id="blacklistSort"><option value="name">按名称</option><option value="latest">最近活跃</option></select></label>
+                    <button type="button" id="btnRefreshBlacklistChats" class="quiet">刷新会话</button>
                   </div>
-                  <div class="blacklist-toolbar"><span id="blacklistResultCount" class="hint" role="status"></span><button type="button" id="blacklistAddSelected">加入所选</button></div>
-                  <div id="blacklistCandidates" class="blacklist-dropdown" role="group" aria-label="可选会话列表"></div>
-                  <div class="blacklist-toolbar"><button type="button" id="blacklistPrev">上一页</button><button type="button" id="blacklistNext">下一页</button></div>
+                  <div class="blacklist-toolbar"><span id="blacklistResultCount" class="hint" role="status"></span><button type="button" id="blacklistAddSelected" hidden>排除所选</button></div>
+                  <div id="blacklistCandidates" class="blacklist-results" role="group" aria-label="可排除的会话"></div>
+                  <div class="blacklist-toolbar" id="blacklistPagination" hidden><button type="button" id="blacklistPrev">上一页</button><button type="button" id="blacklistNext">下一页</button></div>
                 </div>
-              </div>
+                <p id="blacklistFeedback" class="hint" role="status"></p>
+              </section>
             </section>
 
             <section class="settings-card integrations-shell-card" aria-labelledby="externalConnectorsTitle">
