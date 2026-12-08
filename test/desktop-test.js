@@ -160,9 +160,55 @@ async function main() {
     assert.equal(limited.total, 252);
     await svc.restart();
     assert.equal((await (await get('/health',false)).json()).ready, true);
+    await testLidAndExtendedNicknames();
     console.log('Desktop SQLite fixture and authenticated HTTP integration passed');
   } finally {
     if (svc) await svc.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+async function testLidAndExtendedNicknames() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-desktop-lid-'));
+  const db = path.join(dir, 'ChatStorage.sqlite');
+  const sql = (statement) => execFileSync('/usr/bin/sqlite3', [db, statement]);
+  try {
+    sql(`CREATE TABLE ZWACHATSESSION (Z_PK INTEGER PRIMARY KEY, ZCONTACTJID TEXT, ZPARTNERNAME TEXT);
+      CREATE TABLE ZWAGROUPMEMBER (Z_PK INTEGER PRIMARY KEY, ZMEMBERJID TEXT, ZCONTACTNAME TEXT, ZFIRSTNAME TEXT, ZPUSHNAME TEXT, ZCHATSESSION INTEGER, ZISACTIVE INTEGER);
+      CREATE TABLE ZWACONTACT (ZJID TEXT, ZNAME TEXT, ZNICKNAME TEXT);
+      CREATE TABLE ZWAJIDMAPPING (ZLID TEXT, ZPN TEXT);
+      CREATE TABLE ZWAMESSAGE (Z_PK INTEGER PRIMARY KEY, ZCHATSESSION INTEGER, ZMESSAGEDATE REAL, ZPUSHNAME TEXT, ZTEXT TEXT, ZISFROMME INTEGER, ZFROMJID TEXT, ZGROUPMEMBER INTEGER);
+      INSERT INTO ZWACHATSESSION VALUES (1, '99@g.us', '研发群');
+      INSERT INTO ZWACONTACT VALUES ('8613800138000@s.whatsapp.net', '张伟 (工号88)', NULL);
+      INSERT INTO ZWAJIDMAPPING VALUES ('900111222@lid', '8613800138000@s.whatsapp.net');
+      INSERT INTO ZWAGROUPMEMBER VALUES
+        (1, '800222@lid', NULL, 'Alex', NULL, 1, 1),
+        (2, '800333@lid', NULL, NULL, 'Carlton1', 1, 1),
+        (3, '800444@c.us', NULL, 'Boss_007', 'IAA=', 1, 1),
+        (4, '800555@lid', '🌝都乐🌝 (PM)', NULL, NULL, 1, 1),
+        (5, '900111222@lid', NULL, NULL, NULL, 1, 1);
+      INSERT INTO ZWAMESSAGE VALUES
+        (1, 1, 100, NULL, 'Hi @\u2068900111222\u2069 和 @800222', 0, '99@g.us', 1),
+        (2, 1, 101, NULL, 'Check Carlton1', 0, '99@g.us', 2),
+        (3, 1, 102, 'IAA=', 'From Boss', 0, '99@g.us', 3),
+        (4, 1, 103, NULL, 'Emoji member', 0, '99@g.us', 4),
+        (5, 1, 104, 'Sm9obiBEb2U=', 'Mapped LID sender', 0, '99@g.us', 5);`);
+    const adapter = createDesktopSource(db);
+    await adapter.probe();
+    const res = await adapter.getMessages('99@g.us', 20);
+    assert.deepEqual(
+      res.messages.map((m) => m.senderName),
+      ['Alex', 'Carlton1', 'Boss_007', '🌝都乐🌝 (PM)', '张伟 (工号88)']
+    );
+    assert.deepEqual(res.messages[0].mentions, [
+      { id: '900111222', name: '张伟 (工号88)' },
+      { id: '800222', name: 'Alex' },
+    ]);
+    const roster = await adapter.groupMembers('99@g.us');
+    assert.equal(roster.ok, true);
+    assert.equal(roster.members.length, 5);
+    assert.deepEqual(roster.members.map((m) => m.name), ['Alex', 'Carlton1', 'Boss_007', '🌝都乐🌝 (PM)', '张伟 (工号88)']);
+  } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 }

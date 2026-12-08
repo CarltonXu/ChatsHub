@@ -12,6 +12,48 @@
   let updating = false;
   let initialized = false;
   let latestState = null;
+  const expandedSegmentsByProp = new Map();
+
+  function formatTimeRange(startTs, endTs) {
+    if (!startTs && !endTs) return '';
+    const s = formatShortTime(startTs);
+    if (!endTs || Math.abs(endTs - startTs) < 60) return s;
+    const d1 = new Date(startTs * 1000);
+    const d2 = new Date(endTs * 1000);
+    if (toLocalDayKey(d1.getTime()) === toLocalDayKey(d2.getTime())) {
+      const endHM = d2.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
+      return `${s} ~ ${endHM}`;
+    }
+    return `${s} ~ ${formatShortTime(endTs)}`;
+  }
+
+  function groupTimelineSegments(timeline = []) {
+    const segments = [];
+    for (const ev of timeline) {
+      const prev = segments[segments.length - 1];
+      const sameChat = prev && prev.provider === ev.provider && prev.chatId === ev.chatId;
+      const evDay = ev.timestamp ? toLocalDayKey(ev.timestamp * 1000) : '';
+      const gapSec = prev ? Math.abs(Number(ev.timestamp || 0) - Number(prev.endTs || 0)) : Infinity;
+      if (sameChat && evDay === prev.dayKey && gapSec <= 2 * 3600) {
+        prev.items.push(ev);
+        prev.endTs = Number(ev.timestamp || prev.endTs || 0);
+        if (ev.sender && !prev.senders.includes(ev.sender)) prev.senders.push(ev.sender);
+      } else {
+        segments.push({
+          key: `${segments.length}:${ev.provider || 'chat'}:${ev.chatId || ''}:${ev.timestamp || 0}`,
+          provider: ev.provider || 'wechat',
+          chatId: ev.chatId || '',
+          chatName: ev.chatName || ev.chatId || '会话',
+          dayKey: evDay,
+          startTs: Number(ev.timestamp || 0),
+          endTs: Number(ev.timestamp || 0),
+          senders: ev.sender ? [ev.sender] : [],
+          items: [ev],
+        });
+      }
+    }
+    return segments;
+  }
 
   function toLocalDayKey(ms) {
     const d = new Date(ms);
@@ -410,92 +452,172 @@
     if (summaryText) summaryText.textContent = prop.summary || '';
 
     const timeline = [...(prop.evidence || [])].sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
-    if (timelineCount) timelineCount.textContent = `共 ${timeline.length} 条原始对话`;
+    const segments = groupTimelineSegments(timeline);
+    if (timelineCount) {
+      timelineCount.textContent = segments.length > 1
+        ? `共 ${segments.length} 段 · ${timeline.length} 条对话`
+        : `共 ${timeline.length} 条对话`;
+    }
+
+    if (!expandedSegmentsByProp.has(prop.id)) {
+      const defaults = new Set();
+      if (segments.length) defaults.add(segments[segments.length - 1].key);
+      expandedSegmentsByProp.set(prop.id, defaults);
+    }
+    const openSet = expandedSegmentsByProp.get(prop.id);
+
+    const toggleAllBtn = byId('btnToggleTimelineAll');
+    if (toggleAllBtn) {
+      toggleAllBtn.hidden = segments.length === 0;
+      const allOpen = segments.length > 0 && segments.every((s) => openSet.has(s.key));
+      toggleAllBtn.textContent = allOpen ? '全部收起' : '全部展开';
+      toggleAllBtn.onclick = () => {
+        if (allOpen) openSet.clear();
+        else for (const s of segments) openSet.add(s.key);
+        renderInspector();
+      };
+    }
+
     if (timelineEl) {
       const frag = document.createDocumentFragment();
-      for (const ev of timeline) {
-        const row = document.createElement('div');
-        row.className = `timeline-node is-${ev.provider === 'wechat' ? 'wx' : 'wa'}`;
+      for (const seg of segments) {
+        const isOpen = openSet.has(seg.key);
+        const segEl = document.createElement('div');
+        segEl.className = `timeline-segment is-${seg.provider === 'wechat' ? 'wx' : 'wa'}${isOpen ? ' is-open' : ''}`;
 
-        const metaLine = document.createElement('div');
-        metaLine.className = 'timeline-node-meta';
-        const srcBadge = document.createElement('span');
-        srcBadge.className = `platform-pill is-${ev.provider === 'wechat' ? 'wx' : 'wa'}`;
-        srcBadge.textContent = ev.provider === 'wechat' ? '微信' : 'WA';
-        const chatLabel = document.createElement('strong');
-        chatLabel.textContent = `${ev.chatName || ''} · ${ev.sender || ''}`;
-        const tsEl = document.createElement('time');
-        tsEl.textContent = formatShortTime(ev.timestamp);
-        metaLine.append(srcBadge, chatLabel, tsEl);
-
-        if (timeline.length > 1) {
-          const actionsWrap = document.createElement('span');
-          actionsWrap.className = 'timeline-node-actions';
-
-          const splitBtn = document.createElement('button');
-          splitBtn.type = 'button';
-          splitBtn.className = 'quiet timeline-node-action';
-          splitBtn.textContent = '独立';
-          splitBtn.title = '将该条消息从本事件移出，并单独生成一条独立待办';
-          splitBtn.onclick = async (e) => {
-            e.stopPropagation();
-            const res = await window.bridge?.assistantDetachEvidence?.(prop.id, {
-              itemId: ev.id,
-              provider: ev.provider,
-              chatId: ev.chatId,
-              splitToNew: true,
-            });
-            if (!res?.ok) {
-              if (typeof notifyApp === 'function') notifyApp(res?.error || '拆分失败。', 'error');
-              return;
-            }
-            if (typeof notifyApp === 'function') notifyApp('已拆出为独立事件。');
-            await loadAssistantState();
-          };
-
-          const detachBtn = document.createElement('button');
-          detachBtn.type = 'button';
-          detachBtn.className = 'quiet timeline-node-action';
-          detachBtn.textContent = '移出';
-          detachBtn.title = '将不相关的消息从当前事件时间线移除';
-          detachBtn.onclick = async (e) => {
-            e.stopPropagation();
-            const res = await window.bridge?.assistantDetachEvidence?.(prop.id, {
-              itemId: ev.id,
-              provider: ev.provider,
-              chatId: ev.chatId,
-              splitToNew: false,
-            });
-            if (!res?.ok) {
-              if (typeof notifyApp === 'function') notifyApp(res?.error || '移出失败。', 'error');
-              return;
-            }
-            if (typeof notifyApp === 'function') notifyApp('已从该事件时间线移出。');
-            await loadAssistantState();
-          };
-
-          actionsWrap.append(splitBtn, detachBtn);
-          metaLine.append(actionsWrap);
-        }
-
-        const bodyWrap = document.createElement('div');
-        bodyWrap.className = 'timeline-node-body';
-        bodyWrap.setAttribute('role', 'button');
-        bodyWrap.tabIndex = 0;
-        bodyWrap.title = '点击定位到原聊天消息';
-        const bodyEl = document.createElement('p');
-        bodyEl.textContent = ev.text || '';
-        bodyWrap.append(bodyEl);
-        bodyWrap.onclick = () => void navigateToCitation(ev);
-        bodyWrap.onkeydown = (e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault();
-            void navigateToCitation(ev);
-          }
+        const headBtn = document.createElement('button');
+        headBtn.type = 'button';
+        headBtn.className = 'quiet timeline-segment-head';
+        headBtn.setAttribute('aria-expanded', String(isOpen));
+        headBtn.onclick = () => {
+          if (openSet.has(seg.key)) openSet.delete(seg.key);
+          else openSet.add(seg.key);
+          renderInspector();
         };
 
-        row.append(metaLine, bodyWrap);
-        frag.append(row);
+        const headTop = document.createElement('div');
+        headTop.className = 'timeline-segment-title-row';
+
+        const srcBadge = document.createElement('span');
+        srcBadge.className = `platform-pill is-${seg.provider === 'wechat' ? 'wx' : 'wa'}`;
+        srcBadge.textContent = seg.provider === 'wechat' ? '微信' : 'WA';
+
+        const titleEl = document.createElement('strong');
+        titleEl.className = 'timeline-segment-title';
+        titleEl.textContent = seg.chatName;
+
+        const spanEl = document.createElement('time');
+        spanEl.className = 'timeline-segment-time';
+        spanEl.textContent = formatTimeRange(seg.startTs, seg.endTs);
+
+        const countBadge = document.createElement('span');
+        countBadge.className = 'timeline-segment-count';
+        countBadge.textContent = `${seg.items.length} 条`;
+
+        const chev = document.createElement('span');
+        chev.className = 'timeline-segment-chev';
+        chev.textContent = isOpen ? '收起 ▴' : '展开 ▾';
+
+        headTop.append(srcBadge, titleEl, spanEl, countBadge, chev);
+
+        const latestMsg = seg.items[seg.items.length - 1];
+        const previewEl = document.createElement('div');
+        previewEl.className = 'timeline-segment-preview';
+        const participants = seg.senders.slice(0, 3).join('、') + (seg.senders.length > 3 ? '等' : '');
+        previewEl.textContent = `${participants ? `${participants}：` : ''}${String(latestMsg?.text || '').replace(/\s+/g, ' ').slice(0, 88)}`;
+
+        headBtn.append(headTop);
+        if (!isOpen) headBtn.append(previewEl);
+        segEl.append(headBtn);
+
+        if (isOpen) {
+          const bodyList = document.createElement('div');
+          bodyList.className = 'timeline-segment-messages';
+          for (const ev of seg.items) {
+            const msgRow = document.createElement('div');
+            msgRow.className = 'timeline-msg-row';
+
+            const metaLine = document.createElement('div');
+            metaLine.className = 'timeline-node-meta';
+            const senderEl = document.createElement('strong');
+            senderEl.textContent = ev.sender || '成员';
+            const tsEl = document.createElement('time');
+            tsEl.textContent = formatShortTime(ev.timestamp);
+            metaLine.append(senderEl, tsEl);
+
+            if (timeline.length > 1) {
+              const actionsWrap = document.createElement('span');
+              actionsWrap.className = 'timeline-node-actions';
+
+              const splitBtn = document.createElement('button');
+              splitBtn.type = 'button';
+              splitBtn.className = 'quiet timeline-node-action';
+              splitBtn.textContent = '独立';
+              splitBtn.title = '将该条消息从本事件移出，并单独生成一条独立待办';
+              splitBtn.onclick = async (e) => {
+                e.stopPropagation();
+                const res = await window.bridge?.assistantDetachEvidence?.(prop.id, {
+                  itemId: ev.id,
+                  provider: ev.provider,
+                  chatId: ev.chatId,
+                  splitToNew: true,
+                });
+                if (!res?.ok) {
+                  if (typeof notifyApp === 'function') notifyApp(res?.error || '拆分失败。', 'error');
+                  return;
+                }
+                if (typeof notifyApp === 'function') notifyApp('已拆出为独立事件。');
+                await loadAssistantState();
+              };
+
+              const detachBtn = document.createElement('button');
+              detachBtn.type = 'button';
+              detachBtn.className = 'quiet timeline-node-action';
+              detachBtn.textContent = '移出';
+              detachBtn.title = '将不相关的消息从当前事件时间线移除';
+              detachBtn.onclick = async (e) => {
+                e.stopPropagation();
+                const res = await window.bridge?.assistantDetachEvidence?.(prop.id, {
+                  itemId: ev.id,
+                  provider: ev.provider,
+                  chatId: ev.chatId,
+                  splitToNew: false,
+                });
+                if (!res?.ok) {
+                  if (typeof notifyApp === 'function') notifyApp(res?.error || '移出失败。', 'error');
+                  return;
+                }
+                if (typeof notifyApp === 'function') notifyApp('已从该事件时间线移出。');
+                await loadAssistantState();
+              };
+
+              actionsWrap.append(splitBtn, detachBtn);
+              metaLine.append(actionsWrap);
+            }
+
+            const bodyWrap = document.createElement('div');
+            bodyWrap.className = 'timeline-node-body';
+            bodyWrap.setAttribute('role', 'button');
+            bodyWrap.tabIndex = 0;
+            bodyWrap.title = '点击定位到原聊天消息';
+            const bodyEl = document.createElement('p');
+            bodyEl.textContent = ev.text || '';
+            bodyWrap.append(bodyEl);
+            bodyWrap.onclick = () => void navigateToCitation(ev);
+            bodyWrap.onkeydown = (e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                void navigateToCitation(ev);
+              }
+            };
+
+            msgRow.append(metaLine, bodyWrap);
+            bodyList.append(msgRow);
+          }
+          segEl.append(bodyList);
+        }
+
+        frag.append(segEl);
       }
       timelineEl.replaceChildren(frag);
     }

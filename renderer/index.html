@@ -1260,11 +1260,14 @@
         <div class="assistant-master-detail">
           <section class="card assistant-proposals-pane" aria-labelledby="proposalsTitle">
             <div class="assistant-pane-head">
-              <div><h3 id="proposalsTitle">待办与事件流</h3><p id="proposalsSummary" class="hint" role="status">正在同步事件库…</p></div>
-              <div class="radar-pills" role="group" aria-label="事件状态筛选">
+              <div class="assistant-pane-title-row">
+                <h3 id="proposalsTitle">待办与事件流</h3>
+                <p id="proposalsSummary" class="hint" role="status">正在同步事件库…</p>
+              </div>
+              <div class="radar-pills triage-status-segmented" role="group" aria-label="事件状态筛选">
                 <button type="button" data-proposal-tab="pending" aria-pressed="true">待确认</button>
                 <button type="button" data-proposal-tab="progressing" aria-pressed="false">跟进中</button>
-                <button type="button" data-proposal-tab="done" aria-pressed="false">已完结 / 已忽略</button>
+                <button type="button" data-proposal-tab="done" aria-pressed="false">已完结</button>
               </div>
             </div>
             <div class="triage-filter-bar" aria-label="事件日期与维度筛选">
@@ -1332,7 +1335,10 @@
               </section>
 
               <section class="inspector-section inspector-timeline-section">
-                <div class="inspector-card-label">跨数据源关联时间线 · 原始聊天溯源 <span id="inspectorTimelineCount" class="hint"></span></div>
+                <div class="inspector-card-label">
+                  <span>关联时间线 · 原始聊天溯源 <span id="inspectorTimelineCount" class="hint"></span></span>
+                  <button type="button" id="btnToggleTimelineAll" class="quiet timeline-toggle-all" hidden>全部展开</button>
+                </div>
                 <div id="inspectorEvidenceList" class="timeline-rail"></div>
               </section>
 

@@ -66,7 +66,49 @@
       .trim().replace(/^[. ]+|[. ]+$/g, '') || 'ChatsHub-会话档案';
   }
 
-  const exportsObj = { catalog, buildCatalogRequest, archiveFileStem };
+  function renderThreadSubtitle(el, { isGroup = false, count = null, label = '' } = {}) {
+    if (!el) return;
+    if (!isGroup) {
+      el.classList.remove('thread-subtitle-group');
+      el.textContent = label;
+      return;
+    }
+    const doc = el.ownerDocument;
+    const svgNs = 'http://www.w3.org/2000/svg';
+    const svg = doc.createElementNS(svgNs, 'svg');
+    svg.setAttribute('viewBox', '0 0 16 16');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '1.4');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('aria-hidden', 'true');
+    for (const [tag, attrs] of [
+      ['circle', { cx: '6', cy: '5.2', r: '2.3' }],
+      ['path', { d: 'M1.8 13.2a4.4 4.4 0 0 1 8.4 0' }],
+      ['path', { d: 'M10.8 4.4a2 2 0 0 1 0 3.6' }],
+      ['path', { d: 'M11.6 13.2a3.7 3.7 0 0 0 2.6-3.1c-.1-1.3-.9-2.2-2-2.6' }],
+    ]) {
+      const node = doc.createElementNS(svgNs, tag);
+      for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+      svg.appendChild(node);
+    }
+    const badge = doc.createElement('span');
+    badge.className = 'thread-member-badge';
+    badge.appendChild(svg);
+    const hasCount = Number.isInteger(count) && count > 0;
+    if (hasCount) {
+      const countSpan = doc.createElement('span');
+      countSpan.textContent = `${count} 人`;
+      badge.appendChild(countSpan);
+    }
+    const suffix = doc.createElement('span');
+    suffix.textContent = hasCount ? `· ${label}` : label;
+    el.classList.add('thread-subtitle-group');
+    el.replaceChildren(badge, suffix);
+  }
+
+  const exportsObj = { catalog, buildCatalogRequest, archiveFileStem, renderThreadSubtitle };
   if (typeof module !== 'undefined' && module.exports) module.exports = exportsObj;
   if (root) root.chatshubShared = exportsObj;
 }(typeof window !== 'undefined' ? window : null));

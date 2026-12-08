@@ -8,6 +8,39 @@ function bindWechat() {
   const edge = bindLatestMessageEdge(stream, stack, updateLatestJump, () => !loadingThread && !historyWindow);
   let status, loadedConnection, chatLoad, retryOffset, sourceRun = 0, messageRun = 0, selected, nextMessage, seen = new Map(), changing = false;
   const threadCache = new Map();
+  const wxGroupCountCache = new Map();
+  function renderWxSubtitle(chat, count = null, customLabel = null) {
+    const el = $('wxThreadSubtitle');
+    if (!el) return;
+    if (customLabel) {
+      el.classList.remove('thread-subtitle-group');
+      el.textContent = customLabel;
+      return;
+    }
+    const isGroup = !!chat?.isGroup;
+    const label = isGroup ? '微信 · 群聊' : '微信 · 本机记录';
+    if (window.chatshubShared?.renderThreadSubtitle) {
+      window.chatshubShared.renderThreadSubtitle(el, { isGroup, count, label });
+      return;
+    }
+    el.textContent = isGroup && Number.isInteger(count) && count > 0 ? `${count} 人 · ${label}` : label;
+  }
+  async function hydrateWxGroupHeader(chat, connection) {
+    if (!chat?.isGroup) {
+      renderWxSubtitle(chat, null);
+      return;
+    }
+    const key = `${connection || ''}:${chat.id}`;
+    const cached = wxGroupCountCache.get(key);
+    renderWxSubtitle(chat, cached || null);
+    if (cached != null || !connection || !window.bridge?.wxGroupMembers) return;
+    const r = await window.bridge.wxGroupMembers({ chatId: chat.id, connectionId: connection }).catch(() => null);
+    if (!r?.ok || !Array.isArray(r.members) || !r.members.length) return;
+    wxGroupCountCache.set(key, r.members.length);
+    if (selected?.id === chat.id && status?.connectionId === connection) {
+      renderWxSubtitle(chat, r.members.length);
+    }
+  }
   let viewedUnread = null, historyWindow=false;
   let profile, profileRequest, loadingThread = false, liveTimer, liveRunning = false, liveQueued = false;
   let liveDelay=350, liveCanRetry=false, liveListTimer, liveRevision=0, liveFailures=0;
@@ -1231,9 +1264,9 @@ function bindWechat() {
     mediaRevision++;mediaCache.clear();searchThumbCache.clear();avatarRevision++;chatAvatarObserver.disconnect();pendingAvatars.clear();avatarLoads.clear();avatarNodes.clear();avatarRequest=null;
     clearTimeout(liveTimer); clearTimeout(liveListTimer); liveTimer=liveListTimer=null; liveQueued=false; liveCanRetry=false; loadingThread=false;
     loadedConnection = null; chatLoad = null; sourceRun++; messageRun++; selected = null; nextMessage = null; retryOffset = null; viewedUnread = null; historyWindow=false;
-    edge.pause(); list.replaceChildren(); stack.replaceChildren(); seen.clear(); threadCache.clear(); chatTotal = 0; wxRows.clear(); categoryCounts = null; wxExpansion.clear();
+    edge.pause(); list.replaceChildren(); stack.replaceChildren(); seen.clear(); threadCache.clear(); wxGroupCountCache.clear(); chatTotal = 0; wxRows.clear(); categoryCounts = null; wxExpansion.clear();
     wx.classList.remove('is-reading');
-    setAvatar($('wxThreadAvatar'), '聊'); $('wxThreadSubtitle').textContent = '只读浏览';
+    setAvatar($('wxThreadAvatar'), '聊'); renderWxSubtitle(null, null, '只读浏览');
     $('wxChatSearch').value = $('wxMessageSearch').value = '';
     $('wxThreadTools').hidden = true;
     cancelSearch(); searchRun++; proofRun++;
@@ -1713,7 +1746,8 @@ function bindWechat() {
     wx.classList.add('is-reading');reconcileActiveChat(previous,chat.id);
     $('wxMessageSearch').value='';
     $('wxThreadTitle').textContent=chat.name||chat.id;
-    $('wxThreadSubtitle').textContent=chat.isGroup?'微信 · 群聊':'微信 · 本机记录';
+    if (typeof hydrateWxGroupHeader === 'function') void hydrateWxGroupHeader(chat, connection);
+    else $('wxThreadSubtitle').textContent=chat.isGroup?'微信 · 群聊':'微信 · 本机记录';
     $('wxThreadTools').hidden=false;
     $('wxRetryThread').hidden=true;$('wxExport').disabled=!seen.size;
     setAvatar($('wxThreadAvatar'),chat.name||chat.id,wxRows.get(chat.id)?.avatarUrls||chat.avatarUrl,chat.isGroup,chat.id);
@@ -1773,7 +1807,8 @@ function bindWechat() {
         edge.follow();
       }
       setAvatar($('wxThreadAvatar'), c.name || c.id, wxRows.get(c.id)?.avatarUrls || c.avatarUrl, c.isGroup, c.id);
-      $('wxThreadSubtitle').textContent = c.isGroup ? '微信 · 群聊' : '微信 · 本机记录';
+      if (typeof hydrateWxGroupHeader === 'function') void hydrateWxGroupHeader(c, connection);
+      else $('wxThreadSubtitle').textContent = c.isGroup ? '微信 · 群聊' : '微信 · 本机记录';
       $('wxThreadTools').hidden = false;
       if (!offset) reconcileActiveChat(previousChatId,c.id);
       $('wxExport').disabled = !seen.size;

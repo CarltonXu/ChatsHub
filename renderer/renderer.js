@@ -162,6 +162,71 @@ function setAvatar(element, name, url, group = false, id = name) {
   for(const source of urls){if(typeof isAvatarPreviewUrl==='function'&&!isAvatarPreviewUrl(source))continue;const photo=document.createElement('img');photo.alt='';photo.addEventListener('error',()=>photo.remove(),{once:true});element.appendChild(photo);photo.src=source;}
 }
 
+const waGroupRosterCache = new Map();
+
+function waRosterKey(chatId) {
+  return `${latestStatus?.readyAt || 'default'}:${chatId || ''}`;
+}
+
+function buildWaRosterNames(members = []) {
+  const names = new Map();
+  for (const member of members) {
+    const cleanName = waDisplayName(member?.name);
+    const rawId = String(member?.id || '').trim();
+    if (!cleanName || !rawId) continue;
+    const bare = rawId.replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '').replace(/@(?:c\.us|s\.whatsapp\.net|lid)$/i, '');
+    for (const key of [rawId, bare, `${bare}@c.us`, `${bare}@s.whatsapp.net`, `${bare}@lid`]) {
+      if (key && !names.has(key)) names.set(key, cleanName);
+    }
+  }
+  return names;
+}
+
+function lookupWaRosterName(roster, id) {
+  if (!roster?.size || !id) return '';
+  const raw = String(id).replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '').trim();
+  const bare = raw.replace(/@(?:c\.us|s\.whatsapp\.net|lid)$/i, '');
+  return roster.get(raw) || roster.get(bare) || roster.get(`${bare}@c.us`)
+    || roster.get(`${bare}@s.whatsapp.net`) || roster.get(`${bare}@lid`) || '';
+}
+
+function renderWaSubtitle(isGroup, count = null, customLabel = null) {
+  const el = $('threadSubtitle');
+  if (!el) return;
+  if (customLabel) {
+    el.classList.remove('thread-subtitle-group');
+    el.textContent = customLabel;
+    return;
+  }
+  const label = isGroup ? '群聊 · 只读记录' : '单聊 · 只读记录';
+  if (window.chatshubShared?.renderThreadSubtitle) {
+    window.chatshubShared.renderThreadSubtitle(el, { isGroup: !!isGroup, count, label });
+    return;
+  }
+  el.textContent = isGroup && Number.isInteger(count) && count > 0 ? `${count} 人 · ${label}` : label;
+}
+
+async function hydrateWaGroupMeta(chat) {
+  if (!chat?.isGroup) {
+    renderWaSubtitle(false, null);
+    return;
+  }
+  const key = waRosterKey(chat.id);
+  const cached = waGroupRosterCache.get(key);
+  renderWaSubtitle(true, cached?.count || null);
+  if (cached || !window.bridge?.waGroupMembers) return;
+  const readyAt = latestStatus?.readyAt || 'default';
+  const r = await window.bridge.waGroupMembers(chat.id).catch(() => null);
+  if (!r?.ok || !Array.isArray(r.members) || !r.members.length) return;
+  const info = { count: r.members.length, names: buildWaRosterNames(r.members) };
+  waGroupRosterCache.set(`${readyAt}:${chat.id}`, info);
+  if (currentChatId !== chat.id || !currentChatIsGroup || threadContext || (latestStatus?.readyAt || 'default') !== readyAt) return;
+  renderWaSubtitle(true, info.count);
+  if (info.names.size && currentMessages.length) {
+    renderMessages({ preserve: true });
+  }
+}
+
 function waDisplayName(value) {
   if (typeof value !== 'string') return '';
   const name=value.replace(/^\s*~\s*/, '').trim();
@@ -185,13 +250,16 @@ function formatMessageText(text, mentions = []) {
   if (!mentions?.length) return output;
   const byId = new Map();
   for (const mention of mentions) {
-    const id = String(mention.id || '').replace(/@c\.us$|@s\.whatsapp\.net$|@lid$/i, '');
+    const id = String(mention.id || '')
+      .replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '')
+      .replace(/@c\.us$|@s\.whatsapp\.net$|@lid$/i, '');
     if (!id || !mention.name) continue;
     const safeId = escapeHtml(id);
     if (!byId.has(safeId)) byId.set(safeId, escapeHtml(mention.name));
   }
   if (!byId.size) return output;
-  const pattern = new RegExp(`@(${[...byId.keys()].map(escapeRegExp).join('|')})(?!\\d)`, 'g');
+  const bidi = '[\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069]*';
+  const pattern = new RegExp(`@${bidi}(${[...byId.keys()].map(escapeRegExp).join('|')})${bidi}(?!\\d)`, 'g');
   return output.replace(pattern, (_match, id) => `@${byId.get(id)}`);
 }
 
@@ -930,7 +998,7 @@ function resetThread() {
   currentChatIsGroup = false;
   $('page-chats').querySelector('.chat-workspace').classList.remove('is-reading');
   $('chatDetailTitle').textContent = '聊天记录';
-  $('threadSubtitle').textContent = '只读浏览';
+  renderWaSubtitle(false, null, '只读浏览');
   setAvatar($('threadAvatar'), '聊');
   $('threadAvatar').classList.remove('is-group');
   $('messageSearch').value = '';
@@ -1266,14 +1334,31 @@ function renderMessages({ preserve = false, anchor = null } = {}) {
     div.__searchText = searchText;
     if (timestamp > 0) div.dataset.timestamp = String(timestamp);
     if (m.id) div.dataset.messageId = m.id;
-    const sender = m.fromMe ? latestStatus?.me?.pushname || '我' : senderLabel(m, currentChatName, currentChatIsGroup);
+    const activeRoster = currentChatIsGroup ? waGroupRosterCache.get(waRosterKey(currentChatId))?.names : null;
+    const rosterSender = !m.fromMe && !waDisplayName(m.senderName) ? lookupWaRosterName(activeRoster, m.author) : '';
+    const sender = m.fromMe ? latestStatus?.me?.pushname || '我'
+      : senderLabel(rosterSender ? { ...m, senderName: rosterSender } : m, currentChatName, currentChatIsGroup);
+    let displayMentions = m.mentions || [];
+    if (activeRoster?.size && m.body && m.body.includes('@')) {
+      const enriched = new Map();
+      for (const item of displayMentions) {
+        const mid = String(item?.id || '').replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '').replace(/@c\.us$|@s\.whatsapp\.net$|@lid$/i, '');
+        if (mid && item?.name && !enriched.has(mid)) enriched.set(mid, item.name);
+      }
+      for (const match of String(m.body).matchAll(/@[\u200e\u200f\u202a-\u202e\u2066-\u2069]*(\d{5,})/g)) {
+        if (enriched.has(match[1])) continue;
+        const memberName = lookupWaRosterName(activeRoster, match[1]);
+        if (memberName) enriched.set(match[1], memberName);
+      }
+      if (enriched.size) displayMentions = [...enriched.entries()].map(([id, name]) => ({ id, name }));
+    }
     const when = threadClockLabel(date);
     const number = !m.fromMe && m.senderNumber && m.senderNumber!==sender ? `<span class="sender-number">${escapeHtml(m.senderNumber)}</span>` : '';
     const imageUrl = m.mediaDataUrl || m.mediaUrl;
     const media = isPreviewImage(imageUrl) && m.type === 'image'
       ? `<button type="button" class="message-media-button" aria-label="放大图片"><img class="message-media-image" src="${escapeHtml(imageUrl)}" alt="图片消息" loading="lazy"></button>`
       : (m.hasMedia ? (m.type === 'image' && m.id && latestStatus?.source !== 'desktop' ? '<button type="button" class="load-thread-image quiet">读取图片</button>' : `<span class="msg-media">${mediaPlaceholder(m)}</span>`) : '');
-    div.innerHTML = `<div class="message-content"><div class="message-header"><span>${escapeHtml(sender)}</span>${number}${when ? `<time class="message-meta-time" datetime="${escapeHtml(date.toISOString())}">${escapeHtml(when)}</time>` : ''}</div><div class="message-bubble">${media}${m.body || !m.hasMedia ? `<div class="body">${formatMessageText(m.body || (m.hasMedia ? '' : '[无文本内容]'), m.mentions)}</div>` : ''}</div></div>`;
+    div.innerHTML = `<div class="message-content"><div class="message-header"><span>${escapeHtml(sender)}</span>${number}${when ? `<time class="message-meta-time" datetime="${escapeHtml(date.toISOString())}">${escapeHtml(when)}</time>` : ''}</div><div class="message-bubble">${media}${m.body || !m.hasMedia ? `<div class="body">${formatMessageText(m.body || (m.hasMedia ? '' : '[无文本内容]'), displayMentions)}</div>` : ''}</div></div>`;
     if (m.quote && window.ChatsHubQuote?.renderQuoteBlock) {
       const bubbleEl = div.querySelector('.message-bubble');
       const quoteEl = window.ChatsHubQuote.renderQuoteBlock(m.quote, {
@@ -1374,7 +1459,14 @@ async function loadMessages(chat, live = false, refId = null) {
     $('threadMatch').hidden = true;
     currentChatIsGroup = !!chat.isGroup;
     $('chatDetailTitle').textContent = currentChatName;
-    $('threadSubtitle').textContent = chat.isGroup ? '群聊 · 只读记录' : '单聊 · 只读记录';
+    if (threadContext) {
+      if (typeof renderWaSubtitle === 'function') renderWaSubtitle(!!chat.isGroup, null);
+      else $('threadSubtitle').textContent = chat.isGroup ? '群聊 · 只读记录' : '单聊 · 只读记录';
+    } else if (typeof hydrateWaGroupMeta === 'function') {
+      void hydrateWaGroupMeta(chat);
+    } else {
+      $('threadSubtitle').textContent = chat.isGroup ? '群聊 · 只读记录' : '单聊 · 只读记录';
+    }
     setAvatar($('threadAvatar'), currentChatName, chat.avatarUrl, chat.isGroup, chat.id);
     $('threadAvatar').classList.toggle('is-group', !!chat.isGroup);
     $('messageSearch').value = '';
@@ -1395,7 +1487,10 @@ async function loadMessages(chat, live = false, refId = null) {
       currentThreadCached = r.cached;
       currentMessages = r.messages;
       if (r.targetId) focusedMessageId = r.targetId;
-      if (r.evidence) $('threadSubtitle').textContent = '摘要原文 · 本次读取的文本';
+      if (r.evidence) {
+        if (typeof renderWaSubtitle === 'function') renderWaSubtitle(false, null, '摘要原文 · 本次读取的文本');
+        else $('threadSubtitle').textContent = '摘要原文 · 本次读取的文本';
+      }
       threadStage = '';
       $('messageSearch').disabled = false;
       renderMessages();

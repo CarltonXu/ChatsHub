@@ -45,3 +45,26 @@ test('lightweight live window checks additional pages after a burst and gives up
   const unconnected=await vm.runInContext('readWhatsAppLiveWindow(async()=>({ok:true,messages:[fresh],complete:true}),[old],()=>true)',ctx);
   assert.equal(unconnected.contiguous,false);
 });
+
+test('formatMessageText resolves @mentions with invisible directional marks and renderThreadSubtitle builds group count header',()=>{
+  const formatSnippet=between('function escapeRegExp','// ---- 页面切换');
+  const ctx=vm.createContext({escapeHtml:(s)=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')});
+  vm.runInContext(formatSnippet,ctx);
+  const formatted=vm.runInContext('formatMessageText("Hi @\\u2068900111222\\u2069 和 @800222", [{id:"900111222@lid",name:"张伟 (工号88)"},{id:"800222",name:"Alex"}])',ctx);
+  assert.equal(formatted,'Hi @张伟 (工号88) 和 @Alex');
+
+  const {renderThreadSubtitle}=require('../renderer/shared-tools');
+  const makeNode=(tag)=>({tag,attrs:{},classList:{vals:new Set(),add(c){this.vals.add(c);},remove(c){this.vals.delete(c);}},
+    children:[],textContent:'',setAttribute(k,v){this.attrs[k]=v;},appendChild(c){this.children.push(c);},
+    replaceChildren(...items){this.children=items;},get ownerDocument(){return doc;}});
+  const doc={createElementNS:(_ns,tag)=>makeNode(tag),createElement:(tag)=>makeNode(tag)};
+  const el=makeNode('p');
+  renderThreadSubtitle(el,{isGroup:true,count:24,label:'群聊 · 只读记录'});
+  assert.equal(el.classList.vals.has('thread-subtitle-group'),true);
+  assert.equal(el.children[0].children[0].tag,'svg');
+  assert.equal(el.children[0].children[1].textContent,'24 人');
+  assert.equal(el.children[1].textContent,'· 群聊 · 只读记录');
+  renderThreadSubtitle(el,{isGroup:false,label:'单聊 · 只读记录'});
+  assert.equal(el.classList.vals.has('thread-subtitle-group'),false);
+  assert.equal(el.textContent,'单聊 · 只读记录');
+});
