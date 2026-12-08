@@ -725,7 +725,9 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
   let liveDebounceTimer = null;
   let runningTrace = null;
   let pendingTrigger = null;
+  const pendingProviders = new Set();
   let traceBuffer = [];
+  let recentIdleTraces = [];
   let traceHydrated = false;
   let lastWatermarkTs = 0;
   let lastError = '';
@@ -751,6 +753,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
       pendingTrigger,
       runningTrace,
       traces: traceBuffer.slice(0, 20),
+      recentSkipped: recentIdleTraces.slice(0, 5),
       heartbeats: {
         wechat: {
           connected: !!wx?.service?.ready?.(),
@@ -1206,12 +1209,17 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
         const skippedIrrelevantGroups = Number(bucketResult.skippedIrrelevantGroups || 0);
         const newMsgCount = chatBuckets.reduce((acc, b) => acc + b.newMessages.length, 0);
 
+        const wxThreadCount = threads.filter((t) => t.provider === 'wechat').length;
+        const waThreadCount = threads.filter((t) => t.provider === 'whatsapp').length;
+        const wxBucketCount = chatBuckets.filter((b) => b.provider === 'wechat').length;
+        const waBucketCount = chatBuckets.filter((b) => b.provider === 'whatsapp').length;
+        const scopeCounts = `扫描 微信 ${wxThreadCount} 群 / WhatsApp ${waThreadCount} 群 → 锁定待研判 微信 ${wxBucketCount} · WhatsApp ${waBucketCount}（${newMsgCount} 条新消息）`;
         const skipGroupNote = skippedIrrelevantGroups
-          ? `、按个人相关规则前置屏蔽 ${skippedIrrelevantGroups} 个无关群聊`
+          ? `，按个人相关规则前置屏蔽 ${skippedIrrelevantGroups} 个无关群聊`
           : '';
         setStage(1, {
           state: chatBuckets.length ? 'ok' : 'skip',
-          detail: `水位线之后锁定有效会话 ${chatBuckets.length} 个（${newMsgCount} 条新消息），黑名单跳过 ${Number(rawRadar.skippedBlacklist || 0)} 个${skipGroupNote}｜最新时间 ${latestItemTs ? new Date(latestItemTs * 1000).toLocaleTimeString('zh-CN', { hour12: false }) : '无'} vs 水位 ${watermark ? new Date(watermark * 1000).toLocaleTimeString('zh-CN', { hour12: false }) : '无'}`,
+          detail: `${scopeCounts}，黑名单跳过 ${Number(rawRadar.skippedBlacklist || 0)} 个${skipGroupNote}｜最新时间 ${latestItemTs ? new Date(latestItemTs * 1000).toLocaleTimeString('zh-CN', { hour12: false }) : '无'} vs 水位 ${watermark ? new Date(watermark * 1000).toLocaleTimeString('zh-CN', { hour12: false }) : '无'}`,
         });
 
         // If no new substantive messages after watermark, skip gracefully WITHOUT polluting task history or reviving old items
@@ -1224,6 +1232,24 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
           lastCycleAt = Date.now();
           const tStr = new Date(lastCycleAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
           lastSkipNote = `${tStr} 检查完成：${skippedIrrelevantGroups ? `前置屏蔽 ${skippedIrrelevantGroups} 个无关群聊，无与我相关新消息` : '水位线之后无有效新增消息'}${evolvedIdle.length ? `（追加已有进展 ${evolvedIdle.length} 条）` : ''}`;
+          setStage(2, {
+            state: 'skip',
+            detail: skippedIrrelevantGroups
+              ? `已拦截 ${skippedIrrelevantGroups} 个未@我且未参与群聊，未发现需要 AI 处理的新消息`
+              : '水位线之后未发现新的有效待办/触发信号',
+          });
+          setStage(3, { state: 'skip', detail: '本次无需调用大模型' });
+          setStage(4, { state: evolvedIdle.length ? 'ok' : 'skip', detail: evolvedIdle.length ? `已为原有事件追加进展 ${evolvedIdle.length} 条` : '无新增或变更条目' });
+          setStage(5, { state: 'skip', detail: '无待同步外部事项' });
+          trace.finishedAt = lastCycleAt;
+          trace.progressPct = 100;
+          trace.currentStepIndex = 6;
+          trace.status = 'skipped';
+          trace.summaryText = skippedIrrelevantGroups
+            ? `空窗跳过：屏蔽 ${skippedIrrelevantGroups} 个无关群聊${evolvedIdle.length ? ` · 追加进展 ${evolvedIdle.length} 条` : ''}`
+            : `空窗跳过：水位线后无有效新增${evolvedIdle.length ? ` · 追加进展 ${evolvedIdle.length} 条` : ''}`;
+          recentIdleTraces.unshift(trace);
+          if (recentIdleTraces.length > 5) recentIdleTraces = recentIdleTraces.slice(0, 5);
           runningTrace = null;
           emitTraceUpdate();
           const snapshot = await getWorkspaceState();
@@ -1853,12 +1879,17 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
   }
 
   function scheduleLiveCheck(delayMs = 18_000, meta = {}) {
-    if (meta?.provider) recordSourceSignal(meta);
+    if (meta?.provider) {
+      recordSourceSignal(meta);
+      if (meta.provider === 'wechat' || meta.provider === 'whatsapp') pendingProviders.add(meta.provider);
+    }
     if (!connectors?.status?.()?.autopilot) return;
     if (liveDebounceTimer) clearTimeout(liveDebounceTimer);
     const now = Date.now();
     const wait = Math.max(500, Number(delayMs) || 18_000);
-    const triggerTag = meta?.provider ? `live:${meta.provider}` : (meta?.trigger || 'live');
+    const triggerTag = pendingProviders.has('wechat') && pendingProviders.has('whatsapp')
+      ? 'live:both'
+      : (meta?.provider ? `live:${meta.provider}` : (meta?.trigger || 'live'));
     pendingTrigger = {
       scheduledAt: now,
       fireAt: now + wait,
@@ -1871,8 +1902,10 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
     liveDebounceTimer = setTimeout(() => {
       liveDebounceTimer = null;
       pendingTrigger = null;
+      const firedTag = pendingProviders.has('wechat') && pendingProviders.has('whatsapp') ? 'live:both' : triggerTag;
+      pendingProviders.clear();
       if (connectors?.status?.()?.autopilot) {
-        void runCycle({ days: 3, force: false, trigger: triggerTag }).catch(() => {});
+        void runCycle({ days: 3, force: false, trigger: firedTag }).catch(() => {});
       }
     }, wait);
     liveDebounceTimer.unref?.();
@@ -1895,6 +1928,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
     if (timer) { clearInterval(timer); timer = null; }
     if (liveDebounceTimer) { clearTimeout(liveDebounceTimer); liveDebounceTimer = null; }
     pendingTrigger = null;
+    pendingProviders.clear();
   }
 
   return {

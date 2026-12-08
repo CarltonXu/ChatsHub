@@ -16,6 +16,7 @@ const { createZipArchive } = require('./platform-archive-tools');
 const TYPES = ['text','image','video','audio','document','other'];
 const LIMIT = 512 * 1024 * 1024, ASSET_LIMIT = 128 * 1024 * 1024;
 const fail = (code) => Object.assign(new Error(code), { code });
+const samePath = (a, b) => Boolean(a && b) && (process.platform === 'win32' ? path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase() : a === b);
 const short = (str, limit) => typeof str === 'string' ? str.slice(0,limit) : '';
 const timestamp = (n) => Number.isSafeInteger(n) && n > 0 && n <= 253402300799 ? n : null;
 function category(row) {
@@ -61,8 +62,8 @@ function planExport(input, provider) {
     coverage: { complete: input.coverage?.complete === true, reason: short(input.coverage?.reason,300), first: rows.find((row)=>row.timestamp)?.timestamp || null, last: rows.at(-1)?.timestamp || null },
     scope: ['all_available_messages', 'selected_time_range'].includes(input.scope) ? input.scope : 'loaded_messages' };
 }
-const mediaReasons = new Set(['image_key_required','image_key_invalid','image_format','image_wxgf','image_not_loaded','image_missing','image_reference_missing','image_too_large','video_missing','video_reference_missing','media_too_large','media_format','media_unsupported','media_budget','document_missing','document_reference_missing','document_ambiguous','sticker_missing','sticker_http','sticker_reference_missing','sticker_url','voice_unsupported']);
-const reasonText = { voice_unsupported:'微信本机语音文件暂不支持导出', sticker_reference_missing:'缺少可用于查找表情的引用', sticker_url:'表情地址不可用', video_reference_missing:'缺少可用于查找视频的引用', image_reference_missing:'缺少可用于查找图片的引用', sticker_missing:'本机没有缓存该表情', sticker_http:'表情资源无法下载', image_key_required:'需要图片密钥', image_key_invalid:'图片密钥校验失败', image_missing:'本机未找到图片', document_missing:'本机未找到匹配文件', document_reference_missing:'缺少可核对的文件信息', document_ambiguous:'存在同名文件，无法确认应导出哪个', video_missing:'本机未找到视频', image_not_loaded:'图片引用已失效', media_unsupported:'该来源或类型暂不支持文件导出', media_budget:'达到本次附件处理上限', media_too_large:'附件超过大小限制', image_format:'图片格式未支持', media_format:'文件格式未支持', image_wxgf:'本机未能转换该图片格式' };
+const mediaReasons = new Set(['image_key_required','image_key_invalid','image_format','image_wxgf','image_not_loaded','image_missing','image_reference_missing','image_too_large','video_missing','video_reference_missing','media_too_large','media_format','media_unsupported','media_budget','document_missing','document_reference_missing','document_ambiguous','sticker_missing','sticker_http','sticker_reference_missing','sticker_url','voice_unsupported','voice_missing','voice_reference_missing','voice_format','voice_decode_failed','voice_decode_timeout']);
+const reasonText = { voice_unsupported:'微信本机语音文件暂不支持导出', voice_missing:'本机未找到该语音数据', voice_reference_missing:'缺少可用于查找语音的引用', voice_format:'语音格式暂不支持解码', voice_decode_failed:'语音解码失败', voice_decode_timeout:'语音解码超时', sticker_reference_missing:'缺少可用于查找表情的引用', sticker_url:'表情地址不可用', video_reference_missing:'缺少可用于查找视频的引用', image_reference_missing:'缺少可用于查找图片的引用', sticker_missing:'本机没有缓存该表情', sticker_http:'表情资源无法下载', image_key_required:'需要图片密钥', image_key_invalid:'图片密钥校验失败', image_missing:'本机未找到图片', document_missing:'本机未找到匹配文件', document_reference_missing:'缺少可核对的文件信息', document_ambiguous:'存在同名文件，无法确认应导出哪个', video_missing:'本机未找到视频', image_not_loaded:'图片引用已失效', media_unsupported:'该来源或类型暂不支持文件导出', media_budget:'达到本次附件处理上限', media_too_large:'附件超过大小限制', image_format:'图片格式未支持', media_format:'文件格式未支持', image_wxgf:'本机未能转换该图片格式' };
 const describeMediaReason = (reason) => reasonText[reason] || '附件当前不可读取';
 mediaReasons.add('video_incomplete');
 reasonText.video_incomplete='本机视频缓存不完整或无法读取';
@@ -138,7 +139,7 @@ async function writeAsset(root, id, asset, allowed, signal, folder = 'media') {
       let download=asset.downloadOnly===true&&documentTypes.has(ext);
       const verifiedLocal=download||asset.preserveOriginal===true;
       if(asset.downloadOnly&&!download)throw fail('media_format');
-      if(verifiedLocal&&await fs.realpath(asset.file).catch(()=>null)!==asset.file)throw fail('document_changed');
+      if(verifiedLocal&&!samePath(await fs.realpath(asset.file).catch(()=>null),asset.file))throw fail('document_changed');
       handle = await fs.open(asset.file,constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
       const stat = await handle.stat();
       const sourceStamp=async()=>sourceIdentity(await handle.stat({bigint:true}));

@@ -3,6 +3,7 @@ const fs=require('node:fs/promises');
 const path=require('node:path');
 const {Worker}=require('node:worker_threads');
 const RATE=24000, MAX_MS=180000, MAX_BYTES=1024**2;
+const samePath=(a,b)=>Boolean(a&&b)&&(process.platform==='win32'?path.resolve(a).toLowerCase()===path.resolve(b).toLowerCase():a===b);
 function voiceDuration(content){
   const tag=/<voicemsg\b[^>]*>/i.exec(content.slice(0,8192))?.[0]||'';
   const n=Number(/\bvoicelength\s*=\s*["'](\d{1,7})["']/i.exec(tag)?.[1]);
@@ -26,9 +27,9 @@ async function readVoice(root, r, query){
   };
   const primary=await attempt('voice',r.server);if(primary)return primary;
   const dir=path.join(root,'db_storage','message');
-  if(await fs.realpath(dir).catch(()=>null)!==dir)throw new Error('voice_missing');
+  if(!samePath(await fs.realpath(dir).catch(()=>null),dir))throw new Error('voice_missing');
   const shards=(await fs.readdir(dir,{withFileTypes:true})).filter(x=>x.isFile()&&/^media_\d+\.db$/.test(x.name)).map(x=>x.name).sort().slice(0,32);
-  for(const shard of shards){const file=path.join(dir,shard);if(await fs.realpath(file).catch(()=>null)!==file)continue;
+  for(const shard of shards){const file=path.join(dir,shard);if(!samePath(await fs.realpath(file).catch(()=>null),file))continue;
     const value=await attempt('voice-shard',`${r.server}:${file}`);if(value)return value;}
   throw new Error('voice_missing');
 }

@@ -58,7 +58,8 @@ async function main() {
     }
     const port = Number(process.env.DESKTOP_TEST_PORT || 6149);
     let shared=false;
-    svc = await startService({ port, token: 'fixture-token', source: 'desktop', desktopPath: db, voiceResources:resources, apiAccess:()=>shared, log: () => {} });
+    const dbChanges = [];
+    svc = await startService({ port, token: 'fixture-token', source: 'desktop', desktopPath: db, voiceResources:resources, apiAccess:()=>shared, onChatsChanged:(e)=>dbChanges.push(e), log: () => {} });
     const base = `http://127.0.0.1:${port}`;
     const get = (route, auth = true) => fetch(base + route, { headers: auth ? { Authorization: 'Bearer fixture-token' } : {}, signal: AbortSignal.timeout(15000) });
     const json = async (route) => {
@@ -160,6 +161,13 @@ async function main() {
     assert.equal(limited.total, 252);
     await svc.restart();
     assert.equal((await (await get('/health',false)).json()).ready, true);
+    dbChanges.length = 0;
+    sql(`INSERT INTO ZWAMESSAGE (Z_PK,ZCHATSESSION,ZMESSAGEDATE,ZPUSHNAME,ZTEXT,ZISFROMME,ZFROMJID) VALUES (6,1,106,'Alice','After restart',0,'111@c.us');`);
+    const deadline = Date.now() + 3000;
+    while (!dbChanges.some((e) => e.reason === 'desktop-db-change') && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    assert.ok(dbChanges.some((e) => e.reason === 'desktop-db-change'), 'Desktop DB watcher should emit onChatsChanged when SQLite file updates');
     await testLidAndExtendedNicknames();
     console.log('Desktop SQLite fixture and authenticated HTTP integration passed');
   } finally {

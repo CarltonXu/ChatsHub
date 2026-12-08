@@ -368,6 +368,9 @@ test('Proactive engine filters banter & blacklist, evolves timelines, appends ex
     assert.equal(idleRun.skipped, true);
     const traceAfterIdle = await engine.getTraceState();
     assert.equal(traceAfterIdle.traces.length, beforeIdleCount);
+    assert.ok(Array.isArray(traceAfterIdle.recentSkipped) && traceAfterIdle.recentSkipped.length >= 1);
+    assert.equal(traceAfterIdle.recentSkipped[0].status, 'skipped');
+    assert.equal(traceAfterIdle.recentSkipped[0].progressPct, 100);
     assert.match(traceAfterIdle.lastSkipNote, /无有效新增消息/);
     const persistedTraces = await store.listTraces(10);
     assert.ok(persistedTraces.length >= 1);
@@ -633,7 +636,14 @@ test('Proactive engine automatically fails over to backup model when primary fai
     assert.equal(cycle.usedModel, true);
     assert.equal(cycle.insertedCount, 1);
     assert.equal(cycle.snapshot.proposals[0].title, '备用模型接管生成待办');
+    assert.match(cycle.trace.stages[1].detail, /扫描 微信 1 群 \/ WhatsApp 0 群/);
     assert.match(cycle.trace.stages[3].detail, /容灾.*备用模型/);
+    connectors.updatePreferences({ autopilot: true });
+    engine.scheduleLiveCheck(8000, { provider: 'wechat', chatName: 'wx-room' });
+    engine.scheduleLiveCheck(8000, { provider: 'whatsapp', chatName: 'wa-room' });
+    const pendingState = await engine.getTraceState();
+    assert.equal(pendingState.pendingTrigger?.trigger, 'live:both');
+    engine.stopAutopilot();
     await store.close();
   } finally {
     resetCircuitBreaker();

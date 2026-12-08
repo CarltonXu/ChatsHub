@@ -3,7 +3,8 @@
 const fs = require('node:fs');
 const { randomUUID } = require('node:crypto');
 const { decodeSummary } = require('./conversation-summary');
-const TYPES = ['openai', 'compatible', 'ollama'];
+const { AGENT_KINDS, AGENT_PRESETS, parseCliArgs, discoverAgents, askAgentCli } = require('./agent-cli');
+const TYPES = ['openai', 'compatible', 'ollama', 'agent'];
 const CHAT = 'openai/chat_completions';
 const RESPONSES = 'openai/responses';
 const isResponses = (protocol) => protocol === RESPONSES || protocol === 'responses';
@@ -20,34 +21,62 @@ function compatibleAddress(url, requested) {
 
 function connectionRoute(record) {
   if (record.type === 'ollama') return { base: record.base, protocol: 'ollama', endpoint: '/api/chat' };
+  if (record.type === 'agent') {
+    const kind = AGENT_KINDS.includes(record.agentKind) ? record.agentKind : 'custom';
+    return { base: `agent://${kind}`, protocol: `agent/${kind}`, endpoint: '' };
+  }
   const route = compatibleAddress(new URL(record.base), record.protocol || (record.type === 'openai' ? RESPONSES : CHAT));
   return { ...route, endpoint: route.protocol === RESPONSES ? '/responses' : '/chat/completions' };
 }
 
 function modelConfig(input, previous) {
-  const name = text(input?.name), model = text(input?.model), type = input?.type;
+  const type = input?.type;
+  const name = text(input?.name);
+  const model = text(input?.model) || (type === 'agent' ? 'default' : '');
   if (!name || name.length > 64 || !model || model.length > 160 || /[\x00-\x1f\x7f]/.test(name + model) || !TYPES.includes(type)) throw new Error('请填写连接名称、连接类型和模型 ID。');
   let base = type === 'openai' ? 'https://api.openai.com/v1' : LOCAL;
   let protocol = type === 'openai' ? connectionRoute({ type, base, protocol: input.protocol || previous?.protocol }).protocol : undefined;
+  let agentExtras = null;
   if (type === 'compatible') {
     let url;
     try { url = new URL(text(input.base)); } catch { throw new Error('请填写有效的服务地址。'); }
-    if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash || url.href.length > 512) throw new Error('兼容平台需要 HTTPS 基础地址，不能包含凭据、查询参数或片段。');
+    if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.search || url.hash || url.href.length > 512) throw new Error('兼容平台需要 HTTP 或 HTTPS 基础地址，不能包含凭据、查询参数或片段。');
     ({ base, protocol } = compatibleAddress(url, input.protocol || previous?.protocol));
+  } else if (type === 'agent') {
+    const agentKind = AGENT_KINDS.includes(input?.agentKind) ? input.agentKind : (AGENT_KINDS.includes(previous?.agentKind) ? previous.agentKind : 'codex');
+    const agentCommand = text(input?.agentCommand);
+    const agentArgs = agentKind === 'custom' ? text(input?.agentArgs) : '';
+    if (/[\x00-\x1f\x7f]/.test(agentCommand) || agentCommand.length > 320) throw new Error('Agent CLI 命令路径包含无效字符或过长。');
+    if (agentKind === 'custom' && !agentCommand) throw new Error('请填写自定义 Agent CLI 可执行命令或路径。');
+    if (agentKind === 'custom') parseCliArgs(agentArgs);
+    base = `agent://${agentKind}`;
+    protocol = `agent/${agentKind}`;
+    agentExtras = { agentKind, agentCommand, agentArgs };
   }
-  const key = type === 'ollama' ? '' : text(input.key);
+  const key = (type === 'ollama' || type === 'agent') ? '' : text(input.key);
   if (key.length > 4096 || /[^\x21-\x7e]/.test(key)) throw new Error('API Key 包含无效字符。');
   const keep = !key && !input.clearKey && previous?.type === type && connectionRoute(previous).base === base;
   if (type === 'openai' && !key && !(keep && previous.secret)) throw new Error('请输入 OpenAI API Key。');
   if (type === 'ollama' && !localModelName(model)) throw new Error('请选择本机模型，不支持 Ollama 云模型。');
-  return { name, type, model, base, ...(protocol ? { protocol } : {}), key, keep };
+  return { name, type, model, base, ...(protocol ? { protocol } : {}), ...(agentExtras || {}), key, keep };
 }
 
 const localModelName = (name) => typeof name === 'string' && /^[\w./:-]{1,120}$/.test(name) && !/(?:[:._/-]cloud(?:$|[:._/-])|ollama\.com)/i.test(name);
 const publicRecord = (record) => {
   const { id, name, type, model, tested, secret } = record;
   const { base, protocol } = connectionRoute(record);
-  return { id, name, base, type, model, protocol, tested, hasKey: !!secret, remote: type !== 'ollama' };
+  return {
+    id,
+    name,
+    base,
+    type,
+    model,
+    protocol,
+    tested,
+    hasKey: !!secret,
+    remote: type !== 'ollama',
+    ...(type === 'agent' ? { agentKind: record.agentKind || 'codex', agentCommand: record.agentCommand || '', agentArgs: record.agentArgs || '' } : {}),
+  };
 };
 
 function openModelStore(file, storage) {
@@ -98,7 +127,8 @@ function openModelStore(file, storage) {
       catch { throw new Error('系统安全存储拒绝访问，未保存 API Key。'); }
     }
     const same = prev && prev.model === fields.model && prev.type === fields.type && prev.secret === secret
-      && connectionRoute(prev).base === fields.base && connectionRoute(prev).protocol === connectionRoute(fields).protocol;
+      && connectionRoute(prev).base === fields.base && connectionRoute(prev).protocol === connectionRoute(fields).protocol
+      && (fields.type !== 'agent' || ((prev.agentCommand || '') === (fields.agentCommand || '') && (prev.agentArgs || '') === (fields.agentArgs || '')));
     return { ...fields, id: prev?.id || randomUUID(), tested: !!(same && prev.tested), secret, userOnly: !!(same && prev.userOnly) };
   }
   const pickDefault = (models, preferred) => models.find((m) => m.id === preferred && m.tested)?.id || '';
@@ -385,6 +415,10 @@ async function requestModelRaw(url, options, fetcher, signal, { protocol, type, 
 }
 
 async function modelList(record, key, fetcher = fetch, signal) {
+  if (record.type === 'agent') {
+    const preset = AGENT_PRESETS[record.agentKind];
+    return [...(preset?.models || ['default'])];
+  }
   const headers = key ? { Authorization: `Bearer ${key}` } : {};
   const result = await requestJson(connectionRoute(record).base + (record.type === 'ollama' ? '/api/tags' : '/models'), { headers }, fetcher, signal);
   if (record.type === 'ollama') return (result.models || []).filter((m) => localModelName(m.name) && m.size > 0 && m.details?.format === 'gguf' && !m.remote_host && !m.remote_model).map((m) => m.name);
@@ -400,8 +434,19 @@ async function askModel(record, key, instruction, data, {
   idleTimeoutMs = 60000,
   reasoningEffort = null,
   retryOnTimeout = 0,
+  agentRunner,
+  agentResolver,
 } = {}) {
   const instructions = instructionOnly ? instruction : `${instruction}\n${SCHEMA}`;
+  if (record.type === 'agent') {
+    return askAgentCli(record, instructions, data, {
+      signal,
+      instructionOnly,
+      timeoutMs,
+      ...(agentRunner ? { runner: agentRunner } : {}),
+      ...(agentResolver ? { resolver: agentResolver } : {}),
+    });
+  }
   const input = record.userOnly ? [{ role: 'user', content: `${instructions}\n\n以下是待分析的数据：\n${JSON.stringify(data)}` }]
     : [{ role: 'system', content: instructions }, { role: 'user', content: JSON.stringify(data) }];
   const { model, type } = record;
@@ -517,7 +562,7 @@ function shouldFailoverError(err) {
   if (Number.isInteger(err.status) && (err.status === 429 || err.status >= 500 || err.status === 401 || err.status === 403 || err.status === 404 || err.status === 408)) {
     return true;
   }
-  return /超时|无法连接|限流|额度|认证失败|模型没有返回可用文本|没有返回有效 JSON|未找到该模型|不可用/.test(msg);
+  return /超时|无法连接|限流|额度|认证失败|未登录|执行失败|未在本机找到|未找到指定模型|模型没有返回可用文本|没有返回有效 JSON|未找到该模型|不可用/.test(msg);
 }
 
 async function askModelWithFallback({
@@ -569,6 +614,7 @@ module.exports = {
   modelConfig,
   openModelStore,
   modelList,
+  discoverAgents,
   askModel,
   askModelWithFallback,
   shouldFailoverError,

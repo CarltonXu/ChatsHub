@@ -1,6 +1,60 @@
 'use strict';
 
-let modelEditorRecord = null, modelSettingsBusy = false, latestModelResult = null;
+let modelEditorRecord = null, modelSettingsBusy = false, latestModelResult = null, detectedAgentsCache = null;
+
+const AGENT_LABELS = {
+  codex: 'Codex CLI',
+  claude: 'Claude Code',
+  gemini: 'Gemini CLI',
+  custom: '自定义 Agent CLI',
+};
+
+function isLoopbackHttpUrl(address) {
+  try {
+    const parsed = new URL(address);
+    return parsed.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]', '::1'].includes(parsed.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+function isPlainHttpUrl(address) {
+  return typeof address === 'string' && /^http:\/\//i.test(address.trim());
+}
+
+function formatModelHost(rec) {
+  if (!rec) return '';
+  if (!rec.remote) return 'Ollama · 127.0.0.1';
+  if (rec.type === 'agent') return `本地 Agent · ${AGENT_LABELS[rec.agentKind] || rec.agentKind || 'CLI'}`;
+  try {
+    const u = new URL(rec.base);
+    return `${rec.protocol || ''} · ${u.host}${u.protocol === 'http:' ? ' · HTTP 明文' : ''}`;
+  } catch {
+    return rec.protocol || '外部 API';
+  }
+}
+
+async function detectLocalAgents(force = false) {
+  if (!window.bridge?.discoverSummaryAgents) return [];
+  if (detectedAgentsCache && !force) return detectedAgentsCache;
+  try {
+    const reply = await window.bridge.discoverSummaryAgents();
+    if (reply?.ok && Array.isArray(reply.agents)) {
+      detectedAgentsCache = reply.agents;
+      if ($('modelAgentKind')?.children?.length) {
+        const currentKind = $('modelAgentKind').value;
+        for (const opt of $('modelAgentKind').children) {
+          const hit = reply.agents.find((a) => a.kind === opt.value);
+          if (hit) opt.text = `${AGENT_LABELS[hit.kind] || hit.label} (${hit.available ? '已安装' : '未检测到'})`;
+        }
+        $('modelAgentKind').value = currentKind;
+      }
+      if ($('modelType')?.value === 'agent') syncModelEditor();
+      return detectedAgentsCache;
+    }
+  } catch {}
+  return detectedAgentsCache || [];
+}
 
 function highlightEditingModelRow() {
   const list = $('summaryModelList');
@@ -15,22 +69,74 @@ function syncModelEditor() {
   const address = $('modelBase').value.trim().replace(/\/+$/, '');
   const endpoint = address.match(/\/(chat\/completions|responses)$/)?.[1];
   const base = endpoint ? address.slice(0, -endpoint.length - 1) : address;
+  const isAgent = type === 'agent';
+  const agentKind = $('modelAgentKind')?.value || 'codex';
   if (type === 'compatible' && endpoint) $('modelProtocol').value = endpoint === 'responses' ? 'openai/responses' : 'openai/chat_completions';
-  $('modelProtocolLabel').hidden = type === 'ollama';
-  $('modelProtocol').disabled = type === 'ollama' || (type === 'compatible' && !!endpoint);
+  $('modelProtocolLabel').hidden = type === 'ollama' || isAgent;
+  $('modelProtocol').disabled = type === 'ollama' || isAgent || (type === 'compatible' && !!endpoint);
   const sameTarget = modelEditorRecord?.type === type && (type !== 'compatible' || modelEditorRecord.base === base);
   const hasKey = sameTarget && modelEditorRecord.hasKey;
   $('modelBaseLabel').hidden = type !== 'compatible';
   $('modelBase').disabled = type !== 'compatible';
   $('modelBase').required = type === 'compatible';
-  $('modelKeyLabel').hidden = type === 'ollama';
-  $('modelKey').disabled = type === 'ollama';
+  $('modelKeyLabel').hidden = type === 'ollama' || isAgent;
+  $('modelKey').disabled = type === 'ollama' || isAgent;
   $('modelKey').placeholder = hasKey ? '已安全保存，留空则保留' : type === 'compatible' ? '无 Key 的服务可留空' : '输入 API Key';
   $('modelClearKeyLabel').hidden = !(hasKey && type === 'compatible');
   if ($('modelClearKeyLabel').hidden) $('modelClearKey').checked = false;
-  $('modelTypeHint').textContent = type === 'ollama' ? '连接本机 127.0.0.1:11434。请先安装模型并关闭 Ollama 云功能。'
-    : type === 'openai' ? '使用 OpenAI 官方 API；不使用 ChatGPT 或 Codex 的登录凭据。'
-      : '按平台文档选择接口协议。可填写 HTTPS 基础地址（通常包含 /v1），也可粘贴完整接口地址，应用会识别协议。';
+
+  if ($('modelAgentFields')) {
+    $('modelAgentFields').hidden = !isAgent;
+    if ($('modelAgentKind')) $('modelAgentKind').disabled = !isAgent;
+    if ($('modelAgentCommand')) {
+      $('modelAgentCommand').disabled = !isAgent;
+      $('modelAgentCommand').required = isAgent && agentKind === 'custom';
+      const detected = detectedAgentsCache?.find((a) => a.kind === agentKind);
+      $('modelAgentCommand').placeholder = agentKind === 'custom'
+        ? '必填：命令名或完整可执行文件路径'
+        : detected?.path ? `已探测：${detected.path}（留空则自动调用）` : `留空将自动查找 ${agentKind}（也可填完整路径）`;
+    }
+    if ($('modelAgentArgsLabel')) $('modelAgentArgsLabel').hidden = !isAgent || agentKind !== 'custom';
+    if ($('modelAgentArgs')) $('modelAgentArgs').disabled = !isAgent || agentKind !== 'custom';
+    if ($('modelAgentDetectStatus')) {
+      const detected = detectedAgentsCache?.find((a) => a.kind === agentKind);
+      $('modelAgentDetectStatus').textContent = !isAgent ? '' : agentKind === 'custom'
+        ? '自定义 CLI：将以只读空临时目录作工作区，通过 stdin 传入提示并读取 stdout（不使用 Shell）。'
+        : detected
+          ? (detected.available ? `✓ 本机已就绪：${detected.path}` : `未在常见 PATH 中检测到「${agentKind}」，请先安装或手动指定完整路径。`)
+          : '点击「探测本机」检查本机 Codex / Claude / Gemini 安装状态。';
+    }
+  }
+  if (isAgent && $('modelId')) {
+    $('modelId').placeholder = '填 default 使用 CLI 默认模型，或点右侧查看常用模型';
+    if (!$('modelId').value.trim()) $('modelId').value = 'default';
+  } else if ($('modelId')) {
+    $('modelId').placeholder = '填写服务端模型 ID';
+  }
+
+  let hintTone = '';
+  let hintText = '';
+  if (type === 'ollama') {
+    hintText = '连接本机 127.0.0.1:11434。请先安装模型并关闭 Ollama 云功能。';
+  } else if (type === 'openai') {
+    hintText = '使用 OpenAI 官方 API；不使用 ChatGPT 或 Codex 的登录凭据。';
+  } else if (isAgent) {
+    hintText = '调用本机 Agent CLI（只读空目录、禁用文件写入工具），复用本机终端登录态；推理仍在对应模型云端完成。';
+  } else if (isPlainHttpUrl(address)) {
+    if (isLoopbackHttpUrl(address)) {
+      hintText = '当前为本机 HTTP 中转地址，可直接保存并测试；若为远程节点，请确保处于可信内网。';
+    } else {
+      hintTone = 'warn';
+      hintText = '提醒：当前配置使用 HTTP 明文地址，API Key 与聊天内容将未加密传输，仅建议用于可信内网或本地 Token 中转服务。';
+    }
+  } else {
+    hintText = '支持 HTTPS 与 HTTP 基础地址（如 OneAPI / NewAPI 等 Token 转发平台），填基础地址或完整接口地址均可自动识别协议。';
+  }
+  $('modelTypeHint').textContent = hintText;
+  if ($('modelTypeHint').dataset) {
+    if (hintTone) $('modelTypeHint').dataset.tone = hintTone;
+    else delete $('modelTypeHint').dataset.tone;
+  }
 }
 
 function editSummaryModel(record = null) {
@@ -43,9 +149,13 @@ function editSummaryModel(record = null) {
   $('modelId').value = record?.model || '';
   $('modelProtocol').value = record?.remote ? record.protocol : 'openai/responses';
   $('modelBase').value = record?.type === 'compatible' ? record.base : '';
+  if ($('modelAgentKind')) $('modelAgentKind').value = record?.type === 'agent' ? (record.agentKind || 'codex') : 'codex';
+  if ($('modelAgentCommand')) $('modelAgentCommand').value = record?.type === 'agent' ? (record.agentCommand || '') : '';
+  if ($('modelAgentArgs')) $('modelAgentArgs').value = record?.type === 'agent' ? (record.agentArgs || '') : '';
   $('modelCatalog').replaceChildren();
   $('modelEditorNote').textContent = '';
   syncModelEditor();
+  if ($('modelType').value === 'agent') void detectLocalAgents();
   highlightEditingModelRow();
   form.hidden = false;
   form.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
@@ -61,11 +171,7 @@ function renderFailoverOverview(result) {
 
   const primary = models.find((m) => m.id === defaultId) || null;
   const backup = models.find((m) => m.id === fallbackId && m.id !== defaultId) || null;
-  const hostOf = (rec) => {
-    if (!rec) return '';
-    if (!rec.remote) return 'Ollama · 127.0.0.1';
-    try { return `${rec.protocol || ''} · ${new URL(rec.base).host}`; } catch { return rec.protocol || '外部 API'; }
-  };
+  const hostOf = (rec) => formatModelHost(rec);
 
   if ($('aiPrimaryName')) {
     $('aiPrimaryName').textContent = primary ? primary.name : '尚未设置主模型';
@@ -149,13 +255,16 @@ function renderModelSettings(result) {
     if (isDefault) heading.append(badge('主用', 'accent'));
     if (isFallback) heading.append(badge('容灾备用', 'shield'));
     heading.append(badge(record.tested ? '已验证' : '未测试', record.tested ? 'ok' : 'warn'));
-    heading.append(badge(record.remote ? '外部 API' : '本机'));
+    heading.append(badge(record.type === 'agent' ? '本机 Agent' : record.remote ? '外部 API' : '本机'));
+    if (record.type === 'compatible' && isPlainHttpUrl(record.base)) heading.append(badge('HTTP 明文', 'warn'));
 
     meta.className = 'hint model-record-meta';
     const modelCode = document.createElement('code');
     modelCode.textContent = record.model;
     meta.append(modelCode);
-    const detail = [record.remote ? record.protocol : null, record.remote ? new URL(record.base).host : 'Ollama 127.0.0.1'].filter(Boolean).join(' · ');
+    const detail = record.type === 'agent'
+      ? [AGENT_LABELS[record.agentKind] || record.agentKind || 'CLI', record.agentCommand || '自动探测'].filter(Boolean).join(' · ')
+      : [record.remote ? record.protocol : null, record.remote ? (() => { try { return new URL(record.base).host; } catch { return record.base; } })() : 'Ollama 127.0.0.1'].filter(Boolean).join(' · ');
     if (detail) {
       const detailSpan = document.createElement('span');
       detailSpan.textContent = detail;
@@ -246,8 +355,19 @@ async function doModelSetting(action, done, note = $('modelEditorNote')) {
 
 function bindModelSettings() {
   const form = $('modelEditor'), note = $('modelEditorNote');
-  const values = () => ({ id: modelEditorRecord?.id, name: $('modelName').value, type: $('modelType').value,
-    base: $('modelBase').value, protocol: $('modelProtocol').value, key: $('modelKey').value, model: $('modelId').value, clearKey: $('modelClearKey').checked });
+  const values = () => ({
+    id: modelEditorRecord?.id,
+    name: $('modelName').value,
+    type: $('modelType').value,
+    base: $('modelBase').value,
+    protocol: $('modelProtocol').value,
+    key: $('modelKey').value,
+    model: $('modelId').value,
+    clearKey: $('modelClearKey').checked,
+    ...($('modelAgentKind') ? { agentKind: $('modelAgentKind').value } : {}),
+    ...($('modelAgentCommand') ? { agentCommand: $('modelAgentCommand').value } : {}),
+    ...($('modelAgentArgs') ? { agentArgs: $('modelAgentArgs').value } : {}),
+  });
   document.querySelector('[data-setting="models"]').addEventListener('click', () => void refreshModelSettings());
   $('storageAiForm').onsubmit = async (e) => {
     e.preventDefault();
@@ -314,11 +434,32 @@ function bindModelSettings() {
   $('btnCloseModelEditor').onclick = () => { form.hidden = true; form.reset(); modelEditorRecord = null; highlightEditingModelRow(); };
   $('modelBase').oninput = syncModelEditor;
   $('modelType').onchange = () => {
-    $('modelProtocol').value = $('modelType').value === 'openai' ? 'openai/responses' : 'openai/chat_completions';
+    const type = $('modelType').value;
+    $('modelProtocol').value = type === 'openai' ? 'openai/responses' : 'openai/chat_completions';
     $('modelKey').value = '';
     $('modelCatalog').replaceChildren();
+    if (type === 'agent' && !$('modelId').value.trim()) $('modelId').value = 'default';
+    else if (type !== 'agent' && $('modelId').value === 'default') $('modelId').value = '';
     syncModelEditor();
+    if (type === 'agent') void detectLocalAgents();
   };
+  if ($('modelAgentKind')) {
+    $('modelAgentKind').onchange = () => {
+      $('modelCatalog').replaceChildren();
+      syncModelEditor();
+    };
+  }
+  if ($('btnDetectAgents')) {
+    $('btnDetectAgents').onclick = async () => {
+      const agents = await detectLocalAgents(true);
+      const found = agents.filter((a) => a.available).map((a) => a.kind);
+      if ($('modelAgentDetectStatus')) {
+        $('modelAgentDetectStatus').textContent = found.length
+          ? `探测完成，本机已可用：${found.join('、')}`
+          : '探测完成：未找到默认 codex / claude / gemini，请确认已安装或填完整路径。';
+      }
+    };
+  }
   form.onsubmit = (e) => { e.preventDefault(); const input = values(); void doModelSetting(() => window.bridge.saveSummaryModel(input), '连接已保存。修改连接后需重新测试。'); };
   $('btnModelCatalog').onclick = () => { if (modelSettingsBusy) return; const input = values(); note.textContent = '正在读取模型列表…'; void doModelSetting(() => window.bridge.catalogSummaryModels(input), '模型列表已更新。'); };
   $('btnTestSummaryModel').onclick = () => {

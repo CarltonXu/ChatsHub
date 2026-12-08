@@ -130,9 +130,10 @@ async function convertWxgf(data, signal) {
   });
 }
 async function readSafe(root, candidate) {
+  const baseRoot = await fs.realpath(root);
   const file = await fs.realpath(candidate);
-  const relative = path.relative(root,file);
-  if (!/^(?:msg|cache)\//i.test(relative) || !/\.(dat|png|jpe?g|webp|gif)$/i.test(file)) throw error('image_path');
+  const relative = path.relative(baseRoot, file).replaceAll('\\', '/');
+  if (!relative || path.isAbsolute(relative) || relative.startsWith('../') || !/^(?:msg|cache)\//i.test(relative) || !/\.(dat|png|jpe?g|webp|gif)$/i.test(file)) throw error('image_path');
   const handle = await fs.open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const stat = await handle.stat();
@@ -182,7 +183,17 @@ async function loadWechatImage(root, loc, lookup, keys, { details = false, origi
     signal?.throwIfAborted();
     const read = await readDirectory(dir);
     const entries = read instanceof Set ? read : new Set(read);
-    const add = (id, ext) => { if (entries.has(id+ext)) candidates.add(path.join(dir,id+ext)); };
+    let lower;
+    const add = (id, ext) => {
+      const target = id + ext;
+      if (entries.has(target)) { candidates.add(path.join(dir, target)); return; }
+      if (!lower) {
+        lower = new Map();
+        for (const name of entries) if (typeof name === 'string') { const key = name.toLowerCase(); if (!lower.has(key)) lower.set(key, name); }
+      }
+      const actual = lower.get(target.toLowerCase());
+      if (actual) candidates.add(path.join(dir, actual));
+    };
     if (original || preferPreview) for (const ext of extensions) for (const id of identities) add(id,ext);
     else for (const id of identities) for (const ext of extensions) add(id,ext);
   };
@@ -242,10 +253,11 @@ async function loadWechatImage(root, loc, lookup, keys, { details = false, origi
       let linked;
       try { linked = (await lookup(digest))?.full_path; }
       catch (e) { failure ||= e; if (e.message === 'source_busy' || e.message === 'source_changed') break; continue; }
-      if (typeof linked !== 'string' || !path.isAbsolute(linked)) continue;
-      const base = /^([a-f0-9]{8,64})(?:(?:_[a-z]+(?:_M)?|\.(?:t|thumb|h|hd)))?\.dat$/i.exec(path.basename(linked))?.[1];
-      const siblings = base ? HIGH_VARIANTS.map((suffix) => path.join(path.dirname(linked),base+suffix)) : [];
-      const result = await findHigh([...siblings,linked,...(base ? ['.dat','_M.dat'].map((suffix) => path.join(path.dirname(linked),base+suffix)) : [])],'hardlink');
+      if (typeof linked !== 'string' || !linked.trim()) continue;
+      const linkedPath = path.isAbsolute(linked) ? linked : path.join(root, linked);
+      const base = /^([a-f0-9]{8,64})(?:(?:_[a-z]+(?:_M)?|\.(?:t|thumb|h|hd)))?\.dat$/i.exec(path.basename(linkedPath))?.[1];
+      const siblings = base ? HIGH_VARIANTS.map((suffix) => path.join(path.dirname(linkedPath),base+suffix)) : [];
+      const result = await findHigh([...siblings,linkedPath,...(base ? ['.dat','_M.dat'].map((suffix) => path.join(path.dirname(linkedPath),base+suffix)) : [])],'hardlink');
       if (result) return result;
     }
     for (const [file,via] of standard) {
@@ -258,10 +270,13 @@ async function loadWechatImage(root, loc, lookup, keys, { details = false, origi
     throw failure || error('image_missing');
   }
   const findBubble = async (months) => {
+    const extList = preferPreview ? [...new Set([...PREVIEW_VARIANTS,...variants])] : variants;
     for (const month of new Set(months)) {
-      await collect(path.join(cache,month,'Message',session,'Bubble'),preferPreview ? [...new Set([...PREVIEW_VARIANTS,...variants])] : variants);
-      for (const candidate of candidates) { signal?.throwIfAborted(); const result = await attempt(candidate,'cache'); if (result) return result; }
-      candidates.clear();
+      for (const sub of ['Bubble','Img','Image']) {
+        await collect(path.join(cache,month,'Message',session,sub),extList);
+        for (const candidate of candidates) { signal?.throwIfAborted(); const result = await attempt(candidate,'cache'); if (result) return result; }
+        candidates.clear();
+      }
     }
     return null;
   };
@@ -282,13 +297,14 @@ async function loadWechatImage(root, loc, lookup, keys, { details = false, origi
     try {
       const entry = await lookup(digest);
       const linked = entry?.full_path;
-      if (typeof linked === 'string' && path.isAbsolute(linked)) {
-        const result = await attempt(linked,'hardlink'); if (result) return result;
-        const base = /^([a-f0-9]{16,64})(?:_[a-z]+(?:_M)?|\.t)?\.dat$/i.exec(path.basename(linked))?.[1];
-        if (base) for (const ext of variants) { const image = await attempt(path.join(path.dirname(linked),base+ext),'hardlink'); if (image) return image; }
+      if (typeof linked === 'string' && linked.trim()) {
+        const linkedPath = path.isAbsolute(linked) ? linked : path.join(root, linked);
+        const result = await attempt(linkedPath,'hardlink'); if (result) return result;
+        const base = /^([a-f0-9]{16,64})(?:_[a-z]+(?:_M)?|\.t)?\.dat$/i.exec(path.basename(linkedPath))?.[1];
+        if (base) for (const ext of variants) { const image = await attempt(path.join(path.dirname(linkedPath),base+ext),'hardlink'); if (image) return image; }
       }
     } catch { /* A cache miss must not break the message list. */ }
   }
   throw failure || error(plainFound ? 'image_plain_sample' : 'image_missing');
 }
-module.exports = { imageMonths, decodeImage, decodeStoredImage, imageQuality, parseImageKeys, imageLocator, loadWechatImage };
+module.exports = { imageMonths, decodeImage, decodeStoredImage, imageQuality, parseImageKeys, imageLocator, loadWechatImage, readSafe };

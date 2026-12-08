@@ -166,6 +166,19 @@ test('rolling archive uses the export layout and searches all shards of the sele
  $('archiveConversation').value='1';$('archiveConversation').onchange();
  await waitFor(()=>text($('messages')).includes('其他群的内容'));
  assert.doesNotMatch(text($('messages')),/最早分片里的关键词/);
+ assert.equal($('conversationQuery').hidden,false);
+ assert.equal($('conversationCount').textContent,'共 2 个');
+ $('conversationQuery').value='一';
+ $('conversationQuery').oninput();
+ assert.equal($('conversationCount').textContent,'1 / 2');
+ assert.deepEqual($('archiveConversation').children.map(o=>[o.text,o.value]),[['另一个群','1']]);
+ $('conversationQuery').value='不存在的会话';
+ $('conversationQuery').oninput();
+ assert.equal($('conversationCount').textContent,'0 / 2');
+ assert.equal($('archiveConversation').children[0].disabled,true);
+ $('conversationQuery').value='模';
+ $('conversationQuery').onkeydown({key:'Enter',preventDefault(){}});
+ await waitFor(()=>text($('messages')).includes('普通消息'));
 });
 
 test('publishes the first message batch while its media is still blocked',async t=>{
@@ -267,4 +280,81 @@ test('read-only archive validation reports damaged assets and absent viewer chun
  assert.equal((await sources[0].read('test',{})).rows[0].id,'proof');
  assert.equal((await call('open',{id:plan.id,chat:'test',messageId:'proof'})).ok,true);
  assert.equal(new URLSearchParams(new URL(uri).hash.slice(1)).get('message'),'proof');
+});
+
+test('viewer conversation picker supports multi-term and subsequence fuzzy search',async()=>{
+ const {entry}=require('../src/backup/viewer'), vm=require('node:vm');
+ const chats=['项目研发一组','财务报销群','Zhang San VIP','产品与研发沟通'].map((name,i)=>({
+  id:`chat-${i}`,
+  name,
+  days:[['2026-12-01',[`${String(i).padStart(64,'0')}.js`]]],
+ }));
+ const html=entry({title:'模糊搜索测试',chats});
+ const [catalog,script]=[...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].map(m=>m[1]);
+ const nodes=new Map();
+ function element(tag,text=''){
+  const el={tag,tagName:tag.toUpperCase(),textContent:text,value:'',children:[],dataset:{},setAttribute(){},removeAttribute(){},addEventListener(){},remove(){},append(...items){this.children.push(...items);},prepend(...items){this.children.unshift(...items);},replaceChildren(...items){this.children=items;},add(item){this.append(item);},querySelector(){return null;},scrollIntoView(){},clientHeight:100,scrollHeight:500,scrollTop:0};
+  Object.defineProperties(el,{lastElementChild:{get:()=>el.children.at(-1)},firstElementChild:{get:()=>el.children[0]}});
+  return el;
+ }
+ const $=id=>{if(!nodes.has(id))nodes.set(id,element(id));return nodes.get(id);};
+ $('catalog').textContent=catalog;
+ const window={};
+ const document={getElementById:$,createElement:element,head:{append(el){
+  const key=el.src.slice(7);
+  const idx=Number(key.slice(0,64));
+  setImmediate(()=>{window.chatshubArchiveChunk(key,[{sender:'成员',category:'text',text:`群消息-${idx}`}]);el.onload();});
+ }}};
+ vm.runInNewContext(script,{document,window,AbortController,URLSearchParams,location:{hash:''},Option:function(text,value){return {text,value};},setTimeout,clearTimeout});
+ async function waitFor(check){for(let i=0;i<200;i++){if(check())return;await new Promise(r=>setTimeout(r,5));}throw Error('viewer timeout');}
+ const text=node=>[node.textContent,...node.children.map(text)].join(' ');
+ await waitFor(()=>$('status').textContent.includes('按日期定位'));
+ $('conversationQuery').value='研发';
+ $('conversationQuery').oninput();
+ assert.equal($('conversationCount').textContent,'2 / 4');
+ assert.deepEqual($('archiveConversation').children.map(o=>o.text),['项目研发一组','产品与研发沟通']);
+ $('conversationQuery').value='zsv';
+ $('conversationQuery').oninput();
+ assert.deepEqual($('archiveConversation').children.map(o=>o.text),['Zhang San VIP']);
+ $('conversationQuery').value='项一';
+ $('conversationQuery').onkeydown({key:'Enter',preventDefault(){}});
+ await waitFor(()=>text($('messages')).includes('群消息-0'));
+});
+
+test('auto-archive backs up stickers, voice, and documents from WeChat source backup mode and retries prior unsupported failures',async t=>{
+ const {store,root,ts,run}=await fixture(t);
+ const {createHash}=require('node:crypto');
+ const {locateWechatDocument}=require('../src/wechat/wechat-document');
+ const {createWechatStickerService}=require('../src/wechat/wechat-sticker');
+ const {assetPattern}=require('../src/backup/store');
+ const date=new Date(ts*1000), month=`${date.getFullYear()}-${String(date.getMonth()+1).padStart(2,'0')}`;
+ const wx=path.join(root,'wx-account');
+ const docDir=path.join(wx,'msg','file',month);
+ await fs.mkdir(docDir,{recursive:true});
+ const docBytes=Buffer.from('%PDF-1.4\nfixture');
+ await fs.writeFile(path.join(docDir,'方案.pdf'),docBytes);
+ const stickerMd5='f'.repeat(32);
+ const stickerDir=path.join(wx,'cache',month,'Emoticon',stickerMd5.slice(0,2));
+ await fs.mkdir(stickerDir,{recursive:true});
+ await fs.writeFile(path.join(stickerDir,stickerMd5),png);
+ const stickers=createWechatStickerService(path.join(root,'sticker-cache'));
+
+ const stickerRow={id:'s1',timestamp:ts,senderName:'测试',type:'sticker',hasMedia:true,exportAsset:{md5:stickerMd5},body:'[表情]'};
+ const docRow={id:'d1',timestamp:ts,senderName:'测试',type:'document',attachment:{name:'方案.pdf'},exportAsset:{title:'方案.pdf',size:docBytes.length,digest:createHash('md5').update(docBytes).digest('hex'),timestamp:ts,chatId:'test'},body:'方案.pdf'};
+
+ const first=await run(source(()=>[stickerRow],async()=>{throw new Error('media_unsupported');}));
+ assert.equal(first.children[0].attachmentFailed,1);
+ await store.write("DELETE FROM meta WHERE key='original-downloads-v4'; UPDATE messages SET retry=2147483600 WHERE id='s1';");
+
+ const resolved=await run(source(()=>[stickerRow,docRow],async row=>{
+  if(row.type==='sticker')return {dataUrl:await stickers.resolve(wx,row.exportAsset)};
+  if(row.category==='document')return locateWechatDocument(wx,row.exportAsset);
+  throw new Error('media_unsupported');
+ }));
+ assert.equal(resolved.children[0].attachmentFailed,0);
+ const saved=await store.q('SELECT id,asset,reason FROM messages ORDER BY id;');
+ assert.equal(saved.length,2);
+ for(const row of saved){assert.equal(row.reason,null);assert.match(row.asset,assetPattern);}
+ assert.ok(saved.find(r=>r.id==='d1').asset.endsWith('.pdf'));
+ assert.ok(saved.find(r=>r.id==='s1').asset.endsWith('.png'));
 });

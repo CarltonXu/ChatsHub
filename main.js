@@ -1107,9 +1107,12 @@ function registerIpc() {
       const span = scope.first ? `${day(scope.first)} 至 ${day(scope.last)}` : '无可用日期';
       const remote = model.type !== 'ollama';
       const route = connectionRoute(model);
+      const targetDesc = model.type === 'agent'
+        ? `本机 Agent CLI（${model.agentKind || 'CLI'} · 经服务商云端推理）`
+        : `${route.base}${route.endpoint}${/^http:\/\//i.test(route.base) ? '（HTTP 明文传输）' : ''}`;
       const result = await dialog.showMessageBox(mainWindow, { type: 'warning', title: '确认摘要范围',
         message: remote ? '确认将聊天文本发送给外部模型？' : '本次仅能总结部分记录，是否继续？',
-        detail: `${model.name} / ${model.model}\n目标：${route.base}${route.endpoint}\n范围：${scope.count} 条文本（${span}${scope.undated ? `；${scope.undated} 条无日期` : ''}），${scope.batches} 批\n来源：${scope.boundary}${scope.reason ? `\n${scope.reason}` : ''}\n不发送附件原件。`,
+        detail: `${model.name} / ${model.model}\n目标：${targetDesc}\n范围：${scope.count} 条文本（${span}${scope.undated ? `；${scope.undated} 条无日期` : ''}），${scope.batches} 批\n来源：${scope.boundary}${scope.reason ? `\n${scope.reason}` : ''}\n不发送附件原件。`,
         buttons: ['取消', remote ? '发送并生成' : '生成部分摘要'], defaultId: 0, cancelId: 0, noLink: true });
       return result.response === 1;
     },

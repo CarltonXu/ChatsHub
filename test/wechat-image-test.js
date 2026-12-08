@@ -98,6 +98,33 @@ async function main() {
     await assert.rejects(loadWechatImage(root,inline,()=>({full_path:linkedThumb}),keys,original),{code:'image_missing'});
     await fs.symlink(outside,hd);
     await assert.rejects(loadWechatImage(root,inline,()=>({full_path:outside}),keys,original),{code:'image_missing'});
+
+    // Windows backslash relative paths, uppercase extensions on disk, and group cache subfolders.
+    const upperCaseFile = path.join(dir, `${digest.toUpperCase()}_H.DAT`);
+    await fs.writeFile(upperCaseFile, high);
+    await fs.unlink(thumb);
+    assert.equal(await loadWechatImage(root, loc, () => null, keys), highUrl);
+    await fs.unlink(upperCaseFile);
+
+    const cacheImgDir = path.join(root, 'cache', '2024-11', 'Message', createHash('md5').update(chatId).digest('hex'), 'Img');
+    await fs.mkdir(cacheImgDir, { recursive: true });
+    const groupImgId = 'c'.repeat(32);
+    await fs.writeFile(path.join(cacheImgDir, `${groupImgId}.dat`), png);
+    assert.equal(await loadWechatImage(root, { digest: groupImgId, identities: [groupImgId], timestamp, chatId }, () => null, keys), want);
+
+    const relLinked = path.relative(root, path.join(dir, `${digest}_win.dat`));
+    await fs.writeFile(path.join(root, relLinked), png);
+    assert.equal(await loadWechatImage(root, loc, () => ({ full_path: relLinked }), keys), want);
+
+    const { readSafe } = require('../src/wechat/wechat-image');
+    const origRelative = path.relative;
+    try {
+      path.relative = (from, to) => origRelative(from, to).replaceAll('/', '\\');
+      assert.deepEqual(await readSafe(root, path.join(root, relLinked)), png);
+      await assert.rejects(readSafe(root, outside), { code: 'image_path' });
+    } finally {
+      path.relative = origRelative;
+    }
   } finally { await fs.rm(tmp,{recursive:true,force:true}); }
   console.log('WeChat image passed: inline, scoped attachments, WCDB candidate, V4 AES/XOR, invalid keys and confinement.');
 }

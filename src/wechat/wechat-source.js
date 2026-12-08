@@ -18,7 +18,7 @@ const { countConversations } = require('../../renderer/conversation-list');
 const { createPlainReader, SESSION_UNREAD_COLUMNS } = require('./wechat-sqlite');
 const { nativeUnread } = require('../../renderer/conversation-unread');
 const { createHash } = require('node:crypto');
-const {voiceDuration,voiceRecord,readVoice}=require('./wechat-voice');
+const {voiceDuration,voiceRecord,readVoice,decodeVoiceInWorker}=require('./wechat-voice');
 const idOk = (x) => typeof x === 'string' && x.length > 0 && x.length <= 512 && !x.includes('\0');
 const pick = (row, fields) => fields.map((key) => row[key]).find((v) => typeof v === 'string' && v || typeof v === 'number' && Number.isFinite(v));
 const value = (row, fields) => String(pick(row, fields) ?? '');
@@ -598,6 +598,7 @@ async function createWechatSource({ directory, resources, staging, key, reader, 
                   else if (item.type === 'image') item.exportAsset = imageLocator(row,item.timestamp,chatId,decoded.content);
                   else if (item.type === 'video') item.exportAsset = videoLocator(decoded.content,item.timestamp,chatId);
                   else if (item.type === 'sticker') item.exportAsset = decoded.sticker;
+                  else if (item.type === 'audio') item.exportAsset = voiceRecord(row,chatId,item.timestamp);
                 }
                 return item;
               });
@@ -650,10 +651,26 @@ async function createWechatSource({ directory, resources, staging, key, reader, 
         async media(row, stickers) {
           check();
           const record = row.exportAsset;
-          if (row.category === 'audio') throw new Error('voice_unsupported');
-          if (!record) throw new Error(({sticker:'sticker_reference_missing',image:'image_reference_missing',video:'video_reference_missing',document:'document_reference_missing'})[row.type] || 'media_unsupported');
-          if (row.type === 'sticker' && backup) throw new Error('media_unsupported');
-          if (row.type === 'sticker') return {dataUrl:await stickers.resolve(root,{ ...record, resolveUrl:async () => (await lookupAsset('sticker-url',record.md5,nativeRoot))?.url || '', signal,timing })};
+          if (!record) throw new Error(({sticker:'sticker_reference_missing',image:'image_reference_missing',video:'video_reference_missing',document:'document_reference_missing',audio:'voice_reference_missing'})[row.type] || 'media_unsupported');
+          if (row.category === 'audio') {
+            const raw = await readVoice(root, record, (action, chat, time, local, extra) => {
+              if (action === 'voice-shard' && nativeRoot && nativeRoot !== root && typeof extra === 'string') {
+                const sep = extra.indexOf(':');
+                if (sep > 0) {
+                  const file = extra.slice(sep + 1);
+                  const rel = path.relative(root, file);
+                  if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) extra = `${extra.slice(0, sep)}:${path.join(nativeRoot, rel)}`;
+                }
+              }
+              return worker.query(action, chat, time, local, extra);
+            });
+            const decoded = await heavy(() => decodeVoiceInWorker(raw));
+            return { bytes: decoded.wav, ext: 'wav', mime: 'audio/wav' };
+          }
+          if (row.type === 'sticker') {
+            if (!stickers) throw new Error('media_unsupported');
+            return {dataUrl:await stickers.resolve(root,{ ...record, resolveUrl:async () => (await lookupAsset('sticker-url',record.md5,nativeRoot))?.url || '', signal,timing })};
+          }
           if (row.category === 'document') return locateWechatDocument(root,record,{current:()=>active&&!signal?.aborted,readDirectory:archiveDirectory});
           if (row.category === 'image') {
             const image=await loadWechatImage(root,record, (id) => lookupAsset('image-path',id,nativeRoot), imageKeys,{original:backup,preserveWxgf:backup,readDirectory:archiveDirectory,readMonths:archiveMonths,heavy,timing,signal});
@@ -832,7 +849,8 @@ async function createWechatSource({ directory, resources, staging, key, reader, 
         const ask=(action,id,limit,offset,extra)=>worker?worker.query(action,id,limit,offset,extra):query(resources,db,key,action,id,limit,offset,account,extra);
         const resolve=async(kind,ids)=>{
           const action=kind==='image'?'image-path':'video-path';
-          const extra=kind==='image'?root:path.join(root,'db_storage','hardlink','hardlink.db');
+          const mediaRoot=nativeRoot||root;
+          const extra=kind==='image'?mediaRoot:path.join(mediaRoot,'db_storage','hardlink','hardlink.db');
           const field=kind==='image'?'full_path':'resolved_md5';
           for(const id of ids.filter(id=>/^[a-f0-9]{32}$/.test(id)).slice(0,2)){
             if(signal.aborted||!active)return null;

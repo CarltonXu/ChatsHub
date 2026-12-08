@@ -247,14 +247,16 @@ function bootArchive(info, options = {}) {
   return ()=>{generation++;clearTimeout(searchTimer);listeners.abort();};
 }
 
-const shell = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; style-src 'self' file:; img-src 'self' file:; media-src 'self' file:; base-uri 'none'; form-action 'none'"><title>ChatsHub 会话档案</title><!--archive-resources--></head><body><header class="masthead"><div><h1 id="title">ChatsHub 会话档案</h1><p id="coverage"></p></div><form id="searchForm" class="search"><label><input id="query" type="search" aria-label="全档搜索" placeholder="搜索全档消息、发言人或引用"></label><select id="kind" aria-label="按消息类型筛选"></select><button id="clear" type="button" hidden>返回时间轴</button></form></header><div class="layout"><aside class="side"><div class="side-head"><h2>时间轴</h2><button id="latest" type="button">最新</button></div><div class="archive-conversation" id="conversationPicker" hidden><label for="archiveConversation">归档会话</label><select id="archiveConversation"></select></div><nav id="timeline" aria-label="按年月日定位"></nav></aside><section class="content" aria-label="聊天记录"><div class="state"><span id="status" role="status"></span><div id="searchNavigation" hidden><button id="olderResults" type="button">上一批结果</button><button id="newerResults" type="button">更多结果</button></div></div><main id="reader" tabindex="0" aria-label="可滚动聊天记录"><div class="edge"><button id="older" type="button" hidden>继续读取较早记录</button></div><div id="messages"></div><div class="edge"><button id="newer" type="button" hidden>继续读取较新记录</button></div></main></section></div>${imagePreview.markup}</body></html>\n`;
+const shell = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; style-src 'self' file:; img-src 'self' file:; media-src 'self' file:; base-uri 'none'; form-action 'none'"><title>ChatsHub 会话档案</title><!--archive-resources--></head><body><header class="masthead"><div><h1 id="title">ChatsHub 会话档案</h1><p id="coverage"></p></div><form id="searchForm" class="search"><label><input id="query" type="search" aria-label="全档搜索" placeholder="搜索全档消息、发言人或引用"></label><select id="kind" aria-label="按消息类型筛选"></select><button id="clear" type="button" hidden>返回时间轴</button></form></header><div class="layout"><aside class="side"><div class="side-head"><h2>时间轴</h2><button id="latest" type="button">最新</button></div><div class="archive-conversation" id="conversationPicker" hidden><div class="archive-conversation-head"><label for="archiveConversation">归档会话</label><span id="conversationCount" class="archive-conversation-count"></span></div><input id="conversationQuery" type="search" placeholder="搜索群聊或联系人（支持模糊匹配）" aria-label="搜索归档会话" hidden><select id="archiveConversation" aria-label="选择归档会话"></select></div><nav id="timeline" aria-label="按年月日定位"></nav></aside><section class="content" aria-label="聊天记录"><div class="state"><span id="status" role="status"></span><div id="searchNavigation" hidden><button id="olderResults" type="button">上一批结果</button><button id="newerResults" type="button">更多结果</button></div></div><main id="reader" tabindex="0" aria-label="可滚动聊天记录"><div class="edge"><button id="older" type="button" hidden>继续读取较早记录</button></div><div id="messages"></div><div class="edge"><button id="newer" type="button" hidden>继续读取较新记录</button></div></main></section></div>${imagePreview.markup}</body></html>\n`;
 const css = `:root{color-scheme:light dark;--canvas:#f5f7f5;--panel:#fff;--ink:#1c2823;--soft:#51635a;--line:#d7dfda;--own:#e6f3eb;--accent:#1c7657}@media(prefers-color-scheme:dark){:root{--canvas:#181b1a;--panel:#202624;--ink:#edf1ef;--soft:#b6c0bb;--line:#424d47;--own:#263c32;--accent:#8ad6b7}}*{box-sizing:border-box}[hidden]{display:none!important}body{margin:0;height:100dvh;display:flex;flex-direction:column;overflow:hidden;background:var(--canvas);color:var(--ink);font:14px/1.5 -apple-system,BlinkMacSystemFont,sans-serif}.masthead>div{min-width:0}.masthead{display:flex;gap:12px;align-items:center;justify-content:space-between;padding:14px 22px;background:var(--panel);border-bottom:1px solid var(--line)}h1{font-size:20px;margin:0;overflow-wrap:anywhere}h2{font-size:13px;margin:0}.masthead p{color:var(--soft);margin:4px 0 0;font-size:12px}.search{display:flex;flex-wrap:nowrap;gap:6px;align-items:center}.search{flex:0 1 470px;min-width:0}.search label{flex:1;min-width:0}.search select,.search button{flex:none}.search input{width:100%}.layout{display:grid;grid-template-columns:clamp(146px,21%,255px) minmax(0,1fr);flex:1;min-height:0}.side{display:flex;flex-direction:column;background:var(--panel);border-right:1px solid var(--line);min-height:0}.side-head{display:flex;align-items:center;justify-content:space-between;padding:10px 14px;border-bottom:1px solid var(--line)}#timeline{overflow:auto;padding:8px 10px;scrollbar-width:thin}details{margin:4px 0}details details{margin-inline-start:12px}summary{cursor:pointer;padding:5px;border-radius:5px;font-weight:600}button,input,select{min-height:30px;max-width:100%;border:1px solid var(--line);border-radius:6px;background:var(--panel);color:var(--ink);padding:4px 8px;font:inherit}button{cursor:pointer}button:disabled{opacity:.45;cursor:default}button:hover:not(:disabled){border-color:var(--accent)}:focus-visible{outline:2px solid var(--accent);outline-offset:2px}.timeline-day{display:flex;align-items:center;justify-content:space-between;margin:2px 0;width:100%;padding-inline:8px;border-color:transparent}.timeline-day[aria-current=date]{background:var(--own);border-color:var(--accent)}.timeline-day small{color:var(--soft)}.content{display:flex;flex-direction:column;min-height:0;min-width:0}.state{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:6px;min-height:38px;background:var(--panel);padding:5px 16px;border-bottom:1px solid var(--line);color:var(--soft);font-size:12px}main{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;overflow-anchor:none;padding:8px clamp(10px,4vw,48px) 16px}.edge{text-align:center}.edge button{font-size:12px;color:var(--soft);margin:6px 0}#messages,#messages section{display:grid;gap:8px;max-width:1040px;margin:auto}#messages section{width:100%}#messages h2{justify-self:center;color:var(--soft);padding:7px 0}article{max-width:min(92%,720px);justify-self:start;min-width:0;background:var(--panel);border:1px solid var(--line);border-radius:9px;padding:9px 12px;overflow-wrap:anywhere}article.mine{justify-self:end;background:var(--own)}article.hit{outline:2px solid var(--accent)}article header{display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px}article header strong{font-weight:600}.locate{font-size:11px;color:var(--accent)}time,small{font-size:11px;color:var(--soft)}p,blockquote{white-space:pre-wrap;margin:5px 0 0}blockquote{border-inline-start:2px solid var(--line);padding-inline-start:8px;color:var(--soft)}.attachment,video,audio{display:block;max-width:100%;max-height:360px;margin-top:6px}.attachment{cursor:zoom-in}.avatar{position:relative;display:grid;place-items:center;flex:0 0 30px;height:30px;border-radius:7px;overflow:hidden;background:var(--own);color:var(--ink);font-size:12px}.avatar img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}a{color:var(--accent)}@media(max-width:680px){.masthead{display:block;padding:9px 12px}.search{margin-top:7px}.search button{font-size:12px}.layout{grid-template-columns:minmax(95px,25%) minmax(0,1fr)}.side-head,#timeline{padding-inline:5px}.state{padding-inline:8px}details details{margin-inline-start:5px}}`;
 function mountArchive(boot,bindPreview,catalog,extensions) {
   const $=id=>document.getElementById(id);
   bindPreview($('messages'));
   if(!catalog){boot(window.__CHATSHUB_ARCHIVE__,{extensions});return;}
-  const picker=$('archiveConversation');
+  const picker=$('archiveConversation'), convQuery=$('conversationQuery'), convCount=$('conversationCount');
+  const multi=catalog.chats.length>1;
   $('conversationPicker').hidden=catalog.chats.length===0;
+  convQuery.hidden=!multi;
   const requests=new Map();
   window.chatshubArchiveChunk=(key,rows)=>requests.get(key)?.resolve(rows);
   function loadChunk({key}){
@@ -274,20 +276,69 @@ function mountArchive(boot,bindPreview,catalog,extensions) {
   }
   const fragment=new URLSearchParams(location.hash.slice(1));
   const selected=catalog.chats.findIndex(c=>c.id===fragment.get('chat'));
+  let activeIndex=selected>=0?selected:0;
   let dispose, initial=selected<0?null:{chunk:fragment.get('chunk'),message:fragment.get('message')};
+  function fuzzyTerm(term,target){
+    const exact=target.indexOf(term);
+    if(exact>=0)return (exact===0?0:100)+exact;
+    let pos=0,first=-1,gaps=0;
+    for(const ch of term){
+      const hit=target.indexOf(ch,pos);
+      if(hit<0)return -1;
+      if(first<0)first=hit;else gaps+=hit-pos;
+      pos=hit+1;
+    }
+    return 1000+first+gaps*4;
+  }
+  function scoreChat(chat,terms){
+    if(!terms.length)return 0;
+    const name=String(chat.name||'').toLowerCase(), id=String(chat.id||'').toLowerCase();
+    let total=0;
+    for(const term of terms){
+      const s=fuzzyTerm(term,name);
+      if(s>=0){total+=s;continue;}
+      const sid=id?fuzzyTerm(term,id):-1;
+      if(sid>=0){total+=2000+sid;continue;}
+      return -1;
+    }
+    return total;
+  }
   function open(){
+    const idx=Number(picker.value);
+    if(picker.value===''||!Number.isInteger(idx)||!catalog.chats[idx])return;
+    activeIndex=idx;
     dispose?.();
-    const chat=catalog.chats[Number(picker.value)||0];
+    const chat=catalog.chats[idx];
     dispose=boot({title:catalog.title,timezone:catalog.timezone,coverage:{reason:[chat?.note,'离线归档 · 刷新查看最近已发布批次'].filter(Boolean).join(' · ')},
       chunks:(chat?.days||[]).flatMap(([day,keys])=>keys.map(key=>({key,day})))},{loadChunk,extensions,initial});
     initial=null;
   }
-  for(const [index,chat] of catalog.chats.entries())picker.add(new Option(chat.name,String(index)));
-  if(selected>=0)picker.value=String(selected);
+  function renderOptions(selectFirst=false){
+    const raw=(convQuery.value||'').trim().toLowerCase();
+    const terms=raw?raw.split(/\s+/).filter(Boolean):[];
+    const entries=catalog.chats.map((chat,index)=>({chat,index,score:scoreChat(chat,terms)})).filter(x=>x.score>=0);
+    if(terms.length)entries.sort((a,b)=>(a.score-b.score)||(a.index-b.index));
+    picker.replaceChildren();
+    for(const {chat,index} of entries)picker.add(new Option(chat.name,String(index)));
+    if(!entries.length){
+      const empty=new Option('无匹配会话','');
+      empty.disabled=true;
+      picker.add(empty);
+    }
+    convCount.textContent=multi?(terms.length?`${entries.length} / ${catalog.chats.length}`:`共 ${catalog.chats.length} 个`):'';
+    if(entries.length){
+      const keep=!selectFirst&&entries.some(e=>e.index===activeIndex);
+      picker.value=String(keep?activeIndex:entries[0].index);
+      if(selectFirst&&entries[0].index!==activeIndex)open();
+    }
+  }
+  convQuery.oninput=()=>renderOptions(false);
+  convQuery.onkeydown=e=>{if(e?.key==='Enter'){e.preventDefault?.();renderOptions(true);}};
+  renderOptions(false);
   picker.onchange=open;
   open();
 }
-const commonCss=css+imagePreview.css+'.archive-conversation{padding:8px 10px;border-bottom:1px solid var(--line);display:grid;gap:4px;font-size:12px;color:var(--soft)}.archive-conversation select{min-width:0;width:100%}';
+const commonCss=css+imagePreview.css+'.archive-conversation{padding:8px 10px;border-bottom:1px solid var(--line);display:grid;gap:6px;font-size:12px;color:var(--soft)}.archive-conversation-head{display:flex;align-items:center;justify-content:space-between;gap:6px}.archive-conversation-count{font-size:11px;color:var(--soft)}.archive-conversation input,.archive-conversation select{min-width:0;width:100%;font-size:12px}';
 const scriptFor = catalog => `(${mountArchive.toString()})(${bootArchive.toString()},${imagePreview.bindOfflineImagePreview.toString()},${catalog},${JSON.stringify(archivedExtensions)});\n`;
 const html=shell.replace('<!--archive-resources-->','<link rel="stylesheet" href="data/archive.css"><script src="data/archive-index.js" defer></script><script src="data/archive-viewer.js" defer></script>');
 function rollingHtml(catalogJson){

@@ -108,7 +108,113 @@
     el.replaceChildren(badge, suffix);
   }
 
-  const exportsObj = { catalog, buildCatalogRequest, archiveFileStem, renderThreadSubtitle };
+  const DEFAULT_RESIZABLE_RAILS = [
+    { key: 'chats', host: '#page-chats', panes: ['#waWorkspace > .inbox-pane', '#wxWorkspace > .inbox-pane'], cssVar: '--chats-rail-width', min: 220, max: 480, defaultWidth: 300 },
+    { key: 'assistant', host: '#page-assistant', panes: ['#page-assistant .assistant-proposals-pane'], cssVar: '--assistant-rail-width', min: 250, max: 520, defaultWidth: 328 },
+    { key: 'storage', host: '#page-storage', panes: ['#page-storage .app-side'], cssVar: '--storage-rail-width', min: 160, max: 340, defaultWidth: 216 },
+    { key: 'tasks', host: '#page-tasks', panes: ['#taskCenter > .task-list-pane'], cssVar: '--tasks-rail-width', min: 240, max: 520, defaultWidth: 340 },
+  ];
+
+  function initResizablePanes(configs = DEFAULT_RESIZABLE_RAILS, { doc = typeof document !== 'undefined' ? document : null, win = root, storage = root?.localStorage } = {}) {
+    if (!doc) return [];
+    const bound = [];
+    const storeKey = (k) => `chatshub.rail.${k}`;
+    const clamp = (val, cfg, hostEl) => {
+      const hostWidth = Number(hostEl?.clientWidth || 0);
+      const safeMax = hostWidth > 420 ? Math.min(cfg.max, Math.floor(hostWidth * 0.62)) : cfg.max;
+      return Math.max(cfg.min, Math.min(Math.max(cfg.min, safeMax), Math.round(val)));
+    };
+    const saveWidth = (cfg, px) => {
+      try { storage?.setItem?.(storeKey(cfg.key), String(px)); } catch { /* ignore storage quota errors */ }
+    };
+    const clearWidth = (cfg) => {
+      try { storage?.removeItem?.(storeKey(cfg.key)); } catch { /* ignore storage errors */ }
+    };
+
+    for (const cfg of configs) {
+      const hostEl = doc.querySelector(cfg.host);
+      if (!hostEl) continue;
+      const saved = Number(storage?.getItem?.(storeKey(cfg.key)) || 0);
+      if (Number.isFinite(saved) && saved >= cfg.min && saved <= cfg.max) {
+        hostEl.style.setProperty(cfg.cssVar, `${clamp(saved, cfg, hostEl)}px`);
+      }
+
+      const handles = [];
+      for (const paneSel of cfg.panes) {
+        const pane = doc.querySelector(paneSel);
+        if (!pane) continue;
+        let handle = pane.querySelector('.pane-resizer');
+        if (!handle) {
+          handle = doc.createElement('div');
+          handle.className = 'pane-resizer';
+          handle.setAttribute('role', 'separator');
+          handle.setAttribute('aria-orientation', 'vertical');
+          handle.setAttribute('aria-label', '拖动调整左侧栏宽度（双击恢复默认）');
+          handle.setAttribute('aria-valuemin', String(cfg.min));
+          handle.setAttribute('aria-valuemax', String(cfg.max));
+          handle.setAttribute('tabindex', '0');
+          pane.appendChild(handle);
+        }
+        const currentNow = () => {
+          const inlineVal = Number.parseFloat(hostEl.style.getPropertyValue(cfg.cssVar));
+          if (Number.isFinite(inlineVal) && inlineVal > 0) return inlineVal;
+          const rectW = Number(pane.getBoundingClientRect?.().width || 0);
+          return rectW > 0 ? rectW : cfg.defaultWidth;
+        };
+        handle.setAttribute('aria-valuenow', String(Math.round(currentNow())));
+        const apply = (nextPx, persist = false) => {
+          const clamped = clamp(nextPx, cfg, hostEl);
+          hostEl.style.setProperty(cfg.cssVar, `${clamped}px`);
+          for (const h of handles) h.setAttribute('aria-valuenow', String(clamped));
+          if (persist) saveWidth(cfg, clamped);
+          return clamped;
+        };
+
+        handle.addEventListener('dblclick', () => {
+          hostEl.style.removeProperty(cfg.cssVar);
+          clearWidth(cfg);
+          for (const h of handles) h.setAttribute('aria-valuenow', String(cfg.defaultWidth));
+        });
+
+        handle.addEventListener('keydown', (e) => {
+          if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+          e.preventDefault();
+          const step = (e.shiftKey ? 32 : 16) * (e.key === 'ArrowLeft' ? -1 : 1);
+          apply(currentNow() + step, true);
+        });
+
+        handle.addEventListener('pointerdown', (downEvt) => {
+          if (downEvt.button !== 0) return;
+          downEvt.preventDefault();
+          const startX = downEvt.clientX;
+          const startWidth = currentNow();
+          handle.classList.add('is-resizing');
+          doc.body?.classList?.add('is-pane-resizing');
+          try { handle.setPointerCapture?.(downEvt.pointerId); } catch { /* ignore capture error */ }
+          let lastApplied = startWidth;
+          const onMove = (moveEvt) => {
+            lastApplied = apply(startWidth + (moveEvt.clientX - startX), false);
+          };
+          const onEnd = () => {
+            handle.classList.remove('is-resizing');
+            doc.body?.classList?.remove('is-pane-resizing');
+            win?.removeEventListener?.('pointermove', onMove);
+            win?.removeEventListener?.('pointerup', onEnd);
+            win?.removeEventListener?.('pointercancel', onEnd);
+            apply(lastApplied, true);
+          };
+          win?.addEventListener?.('pointermove', onMove);
+          win?.addEventListener?.('pointerup', onEnd);
+          win?.addEventListener?.('pointercancel', onEnd);
+        });
+        handles.push(handle);
+      }
+      bound.push({ key: cfg.key, handles });
+    }
+    return bound;
+  }
+
+  const exportsObj = { catalog, buildCatalogRequest, archiveFileStem, renderThreadSubtitle, DEFAULT_RESIZABLE_RAILS, initResizablePanes };
   if (typeof module !== 'undefined' && module.exports) module.exports = exportsObj;
   if (root) root.chatshubShared = exportsObj;
 }(typeof window !== 'undefined' ? window : null));

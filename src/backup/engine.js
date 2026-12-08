@@ -67,6 +67,11 @@ async function runArchive(plan,task,{source,valid,signal,notify=()=>{},waitForFo
       reason IN (${['media_format','image_wxgf','image_format'].map(code=>sql(describeMediaReason(code))).join(',')})
       ${plan.provider==='whatsapp'?`OR (reason=${sql(describeMediaReason('media_unsupported'))} AND json_extract(payload,'$.category')='other')`:''}
       ); INSERT OR IGNORE INTO meta VALUES('original-downloads-v3','1');`);
+    const [upgradedAttachments]=await store.q("SELECT 1 FROM meta WHERE key='original-downloads-v4';");
+    if(!upgradedAttachments){
+      const retryCodes=['voice_unsupported','media_unsupported','document_changed',...(process.platform==='win32'?['image_missing','document_missing']:[])];
+      await store.write(`UPDATE messages SET retry=0 WHERE asset IS NULL AND reason IN (${retryCodes.map(code=>sql(describeMediaReason(code))).join(',')}); INSERT OR IGNORE INTO meta VALUES('original-downloads-v4','1');`);
+    }
   }
   if(recovery){
     task.recovery=recovery;

@@ -1,7 +1,7 @@
 'use strict';
 
 const { decodeSummary } = require('./conversation-summary');
-const { askModel, askModelWithFallback, modelList, testConnection, connectionRoute } = require('./summary-models');
+const { askModel, askModelWithFallback, modelList, discoverAgents, testConnection, connectionRoute } = require('./summary-models');
 const { summaryScopeKey } = require('./summary-history');
 const { getSummaryPreset } = require('./summary-presets');
 const MAX_ROWS = 3000;
@@ -176,6 +176,7 @@ function registerSummary({ ipcMain, window, store, history, currentSource, confi
     try { return await action(); } finally { modelBusy = false; }
   };
   ipcMain.handle('bridge:summary-models', wrap(() => store.list()));
+  ipcMain.handle('bridge:summary-model-agents', wrap(() => ({ agents: discoverAgents() })));
   ipcMain.handle('bridge:summary-model-save', wrap((input) => modelAction(() => ({ record: store.put(recordFor(input)), ...store.list() }))));
   ipcMain.handle('bridge:summary-model-delete', wrap((id) => modelAction(() => { store.remove(id); return store.list(); })));
   ipcMain.handle('bridge:summary-model-default', wrap((id) => modelAction(() => { store.setDefault(id); return store.list(); })));

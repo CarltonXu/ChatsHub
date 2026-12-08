@@ -215,7 +215,9 @@ function refreshSummaryScope() {
   $('btnCancelSummary').disabled=!!pending?.canceling;
   $('btnOpenSummaryModels').disabled=!!pending;
   for(const el of [$('summaryFrom'),$('summaryUntil'),$('summaryModel'),$('summaryPreset'),$('summaryCustomFocus'),...document.querySelectorAll('[data-summary-days]')].filter(Boolean))el.disabled=!!pending;
-  const destination=chosen?.remote?new URL(chosen.base).host:null;
+  const destination = !chosen?.remote ? null
+    : chosen.type === 'agent' ? `本地 Agent CLI（${chosen.agentKind || 'CLI'} · 经服务商云端推理）`
+      : (() => { try { const u = new URL(chosen.base); return `${u.host}${u.protocol === 'http:' ? '（HTTP 明文）' : ''}`; } catch { return chosen.base; } })();
   $('summaryModelHint').textContent=destination?`外部处理：${destination}。确认后才发送文字，不发送附件原件。`:'仅使用会话文字，不发送附件原件。';
   const button=$('btnGenerateSummary');button.disabled=true;
   button.textContent=pending?.preview ? (pending.preview.scope.partial?'生成部分摘要':'生成摘要') : summaryHistoryRows.length?'检查范围并再生成':'检查可读范围';

@@ -351,6 +351,7 @@ function createDesktopSource(filename = defaultDesktopPath()) {
   return {
     getInfo: () => ({ lastReadAt }),
     getAccount: () => account,
+    dbPath: () => filename,
     mediaRoot: () => root,
     async conversationExists(id) {return (await query(`SELECT 1 present FROM ZWACHATSESSION s WHERE ${visible} AND s.ZCONTACTJID=${quote(id)} LIMIT 1;`)).length>0;},
     async probe() {

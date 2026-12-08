@@ -122,6 +122,7 @@ contextBridge.exposeInMainWorld('bridge', {
   waChatMedia: (input) => request('bridge:wa-chat-media', true, [input]),
   readImage: (input) => invoke('bridge:read-image', input),
   summaryModels: () => invoke('bridge:summary-models'),
+  discoverSummaryAgents: () => invoke('bridge:summary-model-agents'),
   saveSummaryModel: (input) => invoke('bridge:summary-model-save', input),
   deleteSummaryModel: (id) => invoke('bridge:summary-model-delete', id),
   defaultSummaryModel: (id) => invoke('bridge:summary-model-default', id),

@@ -32,9 +32,10 @@ async function regular(file, optional = false) {
   if(!stat.isFile()||stat.nlink!==1)throw new Error('档案文件不是独立的普通文件。');
   return stat;
 }
+const samePath = (a, b) => Boolean(a && b) && (process.platform === 'win32' ? path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase() : a === b);
 async function safeDirectory(dir, create = false) {
   if(create)await fs.mkdir(dir,{mode:0o700}).catch(e=>{if(e.code!=='EEXIST')throw e;});
-  if(await fs.realpath(dir)!==dir || !(await fs.lstat(dir)).isDirectory())throw new Error('目录不可用或包含符号链接。');
+  if(!samePath(await fs.realpath(dir).catch(()=>null),dir) || !(await fs.lstat(dir)).isDirectory())throw new Error('目录不可用或包含符号链接。');
 }
 async function marker(root,id) {
   await safeDirectory(root);

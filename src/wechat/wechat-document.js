@@ -16,6 +16,7 @@ async function locateWechatDocument(root, record, options={}) {
 const openable = /\.(?:pdf|docx?|xlsx?|pptx?|txt|csv|tsv|rtf|odt|ods|odp|pages|numbers|key|md)$/i;
 const canOpenWechatDocument = (name) => typeof name === 'string' && openable.test(name);
 const maxVerify = 1024 ** 3;
+const samePath = (a, b) => Boolean(a && b) && (process.platform === 'win32' ? path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase() : a === b);
 const matchesStat = (a,b) => a.dev===b.dev && a.ino===b.ino && a.size===b.size && a.mtimeNs===b.mtimeNs && a.ctimeNs===b.ctimeNs;
 async function locateWechatDocumentForView(root, { title, size, digest, timestamp }, { current = () => true, archive=false, readDirectory } = {}) {
   const knownSize = Number.isSafeInteger(size) && size > 0;
@@ -36,7 +37,7 @@ async function locateWechatDocumentForView(root, { title, size, digest, timestam
       checkCurrent();
       const dir=path.join(base,month);
       try{
-        if(await fs.realpath(dir)!==dir)continue;
+        if(!samePath(await fs.realpath(dir),dir))continue;
         let entries=0;
         for await(const item of readDirectory?await readDirectory(dir):await fs.opendir(dir)){
           checkCurrent();
@@ -59,7 +60,7 @@ async function locateWechatDocumentForView(root, { title, size, digest, timestam
     seen||=candidates.length>0;
     for(const {file,stat} of candidates){
       checkCurrent();
-      if(await fs.realpath(file).catch(()=>null)!==file)continue;
+      if(!samePath(await fs.realpath(file).catch(()=>null),file))continue;
       if(knownDigest&&stat.size>remaining)throw new Error('document_verify_limit');
       let fd;
       try{
@@ -73,7 +74,7 @@ async function locateWechatDocumentForView(root, { title, size, digest, timestam
           if(hash.digest('hex')!==digest)continue;
         }
         checkCurrent();
-        if(await fs.realpath(file).catch(()=>null)===file&&matchesStat(opened,await fs.lstat(file,{bigint:true})))return archive?{file,identity:sourceIdentity(opened)}:file;
+        if(samePath(await fs.realpath(file).catch(()=>null),file)&&matchesStat(opened,await fs.lstat(file,{bigint:true})))return archive?{file,identity:sourceIdentity(opened)}:file;
       }catch(e){if(!['ENOENT','ENOTDIR','ELOOP'].includes(e.code))throw e;}
       finally{await fd?.close();}
     }
@@ -84,7 +85,7 @@ async function locateWechatDocumentForView(root, { title, size, digest, timestam
   // digest is absent, limit the lookup to an unambiguous size/name match.
   const primary=await pick(preferred);
   if(primary)return primary;
-  if(archive&&knownDigest&&await fs.realpath(base).catch(()=>null)===base){
+  if(archive&&knownDigest&&samePath(await fs.realpath(base).catch(()=>null),base)){
     const dirs=(readDirectory?Array.from(await readDirectory(base)):await fs.readdir(base))
       .filter(m=>/^\d{4}-(?:0[1-9]|1[0-2])$/.test(m)&&!months.has(m)).sort().reverse().slice(0,120);
     const fallback=await pick(await scan(dirs));

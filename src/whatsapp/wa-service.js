@@ -76,6 +76,61 @@ async function startService(opts) {
   let retryTimer = null;
   let progressTimer = null;
   let diagnosticTimer, finalDiagnosticProbe;
+  let desktopWatch = null;
+  const stopDesktopWatch = () => {
+    if (!desktopWatch) return;
+    desktopWatch.closed = true;
+    try { desktopWatch.watcher?.close?.(); } catch { /* ignore watcher close errors */ }
+    if (desktopWatch.pollTimer) clearInterval(desktopWatch.pollTimer);
+    if (desktopWatch.emitTimer) clearTimeout(desktopWatch.emitTimer);
+    desktopWatch = null;
+  };
+  const startDesktopWatch = async () => {
+    if (!desktop || stopping || skipInit) return;
+    stopDesktopWatch();
+    const dbFile = desktop.dbPath?.();
+    if (!dbFile) return;
+    const targets = [dbFile, `${dbFile}-wal`];
+    const readSig = async () => {
+      const parts = await Promise.all(targets.map(async (f) => {
+        const st = await fs.promises.stat(f).catch(() => null);
+        return st ? `${st.size}:${Math.trunc(st.mtimeMs)}` : '-';
+      }));
+      return parts.join('|');
+    };
+    const state = { closed: false, watcher: null, pollTimer: null, emitTimer: null, lastSig: await readSig(), checking: false };
+    desktopWatch = state;
+    const checkChange = async () => {
+      if (state.closed || stopping || clientState !== 'ready' || state.checking) return;
+      state.checking = true;
+      try {
+        const sig = await readSig();
+        if (sig === state.lastSig) return;
+        state.lastSig = sig;
+        if (state.emitTimer) clearTimeout(state.emitTimer);
+        state.emitTimer = setTimeout(() => {
+          state.emitTimer = null;
+          if (!state.closed && !stopping && clientState === 'ready') {
+            onChatsChanged({ reason: 'desktop-db-change', chatIds: [], indexOnly: true, at: new Date().toISOString() });
+          }
+        }, 900);
+        state.emitTimer.unref?.();
+      } finally {
+        state.checking = false;
+      }
+    };
+    try {
+      const dir = path.dirname(dbFile);
+      const base = path.basename(dbFile);
+      state.watcher = fs.watch(dir, (_eventType, name) => {
+        if (state.closed) return;
+        if (!name || name === base || name === `${base}-wal`) void checkChange();
+      });
+      state.watcher.unref?.();
+    } catch { /* fallback to periodic stat polling below */ }
+    state.pollTimer = setInterval(() => void checkChange(), 4000);
+    state.pollTimer.unref?.();
+  };
   const browserPreference = modes.has(opts.browserPreference) ? opts.browserPreference : 'auto';
   let browserInfo = { mode: 'unknown', preference:browserPreference, visible:false };
   let closingWebClient;
@@ -988,6 +1043,7 @@ async function startService(opts) {
         myInfo = desktop.getAccount();
         readyAt = new Date().toISOString();
         setState('ready');
+        void startDesktopWatch();
       } catch (e) {
         lastError = e.message;
         desktopPermissionDenied=e.code==='permission_denied';
@@ -1098,6 +1154,7 @@ async function startService(opts) {
     await drainCache();
     if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
     if (progressTimer) { clearTimeout(progressTimer); progressTimer = null; }
+    stopDesktopWatch();
     stopWebDiagnostics();
     await closeListeners();
     const pendingStart = webStart;
@@ -1353,6 +1410,7 @@ async function startService(opts) {
         lastError = null;
         readyAt = readyAt || new Date().toISOString();
         setState('ready');
+        void startDesktopWatch();
         progressMessage = '本地数据库可读，可以查看会话。';
         publish();
         return { ok: true };

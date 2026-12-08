@@ -2490,6 +2490,7 @@ async function init() {
   bindBackupUI();
   bindAppUpdates();
   bindUnifiedSearch();
+  window.chatshubShared?.initResizablePanes?.();
   renderAgentGuide();
   updateLogScrollUI();
   setTimeout(() => { if (startupMode === 'pending') updateSourceStartup(false); },1800);

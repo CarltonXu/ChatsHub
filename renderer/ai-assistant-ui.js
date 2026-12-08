@@ -777,6 +777,7 @@
     return {
       'live:wechat': '微信实时变更',
       'live:whatsapp': 'WhatsApp 实时变更',
+      'live:both': '微信 · WhatsApp 实时变更',
       startup: '启动首扫',
       interval: '定时扫描',
       manual: '手动诊断',
@@ -902,7 +903,10 @@
     const runs = [
       ...(traceState.runningTrace ? [traceState.runningTrace] : []),
       ...(traceState.traces || []),
-    ].slice(0, 12);
+      ...(traceState.recentSkipped || []),
+    ]
+      .sort((a, b) => Number(b?.startedAt || 0) - Number(a?.startedAt || 0))
+      .slice(0, 12);
 
     if (!runs.length && !traceState.pendingTrigger) {
       const emp = document.createElement('p');

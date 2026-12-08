@@ -521,6 +521,70 @@ test('summary-settings infers OpenAI compatible protocol from URL, renders failo
   assert.equal(policySaved.assistantModelId, 'm2');
 });
 
+test('summary-settings supports HTTP relay hints/badges and local Agent CLI editor fields', async () => {
+  const { $, document } = createFakeDom([
+    'modelType', 'modelBase', 'modelProtocol', 'modelProtocolLabel', 'modelBaseLabel', 'modelKeyLabel', 'modelKey',
+    'modelClearKeyLabel', 'modelClearKey', 'modelTypeHint', 'modelEditor', 'modelEditorTitle', 'modelName', 'modelId',
+    'modelCatalog', 'modelEditorNote', 'summaryModelList', 'modelListNote', 'storageAiNote', 'storageAiRules',
+    'storageAiAdvice', 'storageAiImages', 'storageAiOcr', 'storageAiForm', 'btnNewSummaryModel', 'btnCloseModelEditor',
+    'btnModelCatalog', 'btnTestSummaryModel', 'aiPrimaryName', 'aiPrimaryMeta', 'aiPrimaryStatus', 'aiBackupName',
+    'aiBackupMeta', 'aiBackupStatus', 'aiBackupSelect', 'chkAiAutoFailover', 'btnVerifyFailoverChain', 'aiChainNote',
+    'aiRouteAssistant', 'aiRouteSummary', 'chkAiLowReasoning',
+    'modelAgentFields', 'modelAgentKind', 'modelAgentCommand', 'modelAgentArgsLabel', 'modelAgentArgs', 'modelAgentDetectStatus', 'btnDetectAgents',
+  ]);
+  const tabBtn = { addEventListener() {} };
+  document.querySelector = () => tabBtn;
+  const Option = function (text, value) { this.text = text; this.value = value; };
+  const windowObj = {
+    bridge: {
+      summaryModels: async () => ({ ok: true, models: [], defaultId: '', fallbackId: '' }),
+      discoverSummaryAgents: async () => ({ ok: true, agents: [{ kind: 'codex', label: 'Codex CLI', available: true, path: '/opt/homebrew/bin/codex' }] }),
+      storageAiSettings: async () => ({ ok: true, config: { rules: '', advice: '', images: 'off', ocr: 'off' }, models: [] }),
+    },
+  };
+  const ctx = vm.createContext({ $, document, window: windowObj, Option, URL });
+  vm.runInContext(read('summary-settings.js'), ctx);
+  ctx.bindModelSettings();
+
+  $('modelType').value = 'compatible';
+  $('modelBase').value = 'http://relay.example.com:3000/v1';
+  ctx.syncModelEditor();
+  assert.equal($('modelTypeHint').dataset.tone, 'warn');
+  assert.match($('modelTypeHint').textContent, /HTTP 明文/);
+
+  $('modelBase').value = 'http://127.0.0.1:3000/v1';
+  ctx.syncModelEditor();
+  assert.equal($('modelTypeHint').dataset.tone, undefined);
+
+  $('modelType').value = 'agent';
+  $('modelType').onchange();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal($('modelAgentFields').hidden, false);
+  assert.equal($('modelKeyLabel').hidden, true);
+  assert.equal($('modelBaseLabel').hidden, true);
+  assert.equal($('modelId').value, 'default');
+  assert.match($('modelAgentDetectStatus').textContent, /\/opt\/homebrew\/bin\/codex/);
+
+  $('modelAgentKind').value = 'custom';
+  $('modelAgentKind').onchange();
+  assert.equal($('modelAgentArgsLabel').hidden, false);
+  assert.equal($('modelAgentCommand').required, true);
+
+  ctx.renderModelSettings({
+    ok: true,
+    defaultId: 'a1',
+    fallbackId: 'h1',
+    models: [
+      { id: 'a1', name: 'Codex', type: 'agent', agentKind: 'codex', model: 'default', base: 'agent://codex', protocol: 'agent/codex', remote: true, tested: true },
+      { id: 'h1', name: 'OneAPI', type: 'compatible', model: 'gpt-4o', base: 'http://127.0.0.1:3000/v1', protocol: 'openai/chat_completions', remote: true, tested: true },
+    ],
+  });
+  assert.equal($('summaryModelList').children.length, 2);
+  const textOf = (el) => [el.textContent || '', ...(el.children || []).map(textOf)].join(' ');
+  assert.match(textOf($('summaryModelList').children[0]), /本机 Agent/);
+  assert.match(textOf($('summaryModelList').children[1]), /HTTP 明文/);
+});
+
 test('formatMessageText avoids double-replacing mentions containing another @id', () => {
   const js = read('renderer.js');
   const slice = js.slice(js.indexOf('function escapeHtml('), js.indexOf('const GROUP_AVATAR_TONES'))
@@ -614,4 +678,94 @@ test('workspace.js supports single-chat Plan A search via chatId, index/loaded f
   assert.equal($('workspaceResults').children.length, 2);
   $('workspaceResults').children[1].children[0].onclick();
   assert.deepEqual(jumped, ['m-old', 'm-loaded']);
+});
+
+test('initResizablePanes binds draggable handles with min/max clamping, storage persistence, keyboard & reset across 4 workspace rails', () => {
+  const { initResizablePanes, DEFAULT_RESIZABLE_RAILS } = require('../renderer/shared-tools');
+  assert.deepEqual(DEFAULT_RESIZABLE_RAILS.map((r) => r.key), ['chats', 'assistant', 'storage', 'tasks']);
+
+  const storageMap = new Map([['chatshub.rail.chats', '340']]);
+  const storage = {
+    getItem: (k) => storageMap.get(k) || null,
+    setItem: (k, v) => storageMap.set(k, v),
+    removeItem: (k) => storageMap.delete(k),
+  };
+  const winListeners = new Map();
+  const win = {
+    addEventListener: (ev, fn) => {
+      if (!winListeners.has(ev)) winListeners.set(ev, new Set());
+      winListeners.get(ev).add(fn);
+    },
+    removeEventListener: (ev, fn) => winListeners.get(ev)?.delete(fn),
+  };
+  const makeNode = (initialWidth = 300) => {
+    const attrs = new Map();
+    const listeners = new Map();
+    const classes = new Set();
+    const styleProps = new Map();
+    const children = [];
+    return {
+      clientWidth: 1200,
+      children,
+      className: '',
+      classList: { add: (c) => classes.add(c), remove: (c) => classes.delete(c), contains: (c) => classes.has(c) },
+      style: {
+        setProperty: (k, v) => styleProps.set(k, v),
+        getPropertyValue: (k) => styleProps.get(k) || '',
+        removeProperty: (k) => styleProps.delete(k),
+      },
+      setAttribute: (k, v) => attrs.set(k, String(v)),
+      getAttribute: (k) => attrs.get(k),
+      getBoundingClientRect: () => ({ width: Number.parseFloat(styleProps.get('--chats-rail-width')) || initialWidth }),
+      addEventListener: (ev, fn) => {
+        if (!listeners.has(ev)) listeners.set(ev, new Set());
+        listeners.get(ev).add(fn);
+      },
+      dispatch(ev, payload = {}) {
+        for (const fn of listeners.get(ev) || []) fn({ preventDefault() {}, ...payload });
+      },
+      appendChild: (c) => children.push(c),
+      querySelector: (sel) => (sel === '.pane-resizer' ? children.find((x) => x.className === 'pane-resizer') || null : null),
+    };
+  };
+  const chatsHost = makeNode(1200);
+  const waPane = makeNode(300);
+  const body = makeNode(1200);
+  const selectors = new Map([
+    ['#page-chats', chatsHost],
+    ['#waWorkspace > .inbox-pane', waPane],
+  ]);
+  const doc = {
+    body,
+    querySelector: (sel) => selectors.get(sel) || null,
+    createElement: () => makeNode(0),
+  };
+
+  const bound = initResizablePanes(undefined, { doc, win, storage });
+  assert.equal(bound.length, 1);
+  assert.equal(chatsHost.style.getPropertyValue('--chats-rail-width'), '340px');
+  const handle = waPane.children[0];
+  assert.equal(handle.getAttribute('aria-valuenow'), '340');
+
+  // Dragging respects max bound
+  handle.dispatch('pointerdown', { button: 0, clientX: 340, pointerId: 1 });
+  assert.equal(handle.classList.contains('is-resizing'), true);
+  for (const fn of winListeners.get('pointermove') || []) fn({ clientX: 900 });
+  assert.equal(chatsHost.style.getPropertyValue('--chats-rail-width'), '480px');
+  for (const fn of winListeners.get('pointerup') || []) fn({});
+  assert.equal(storageMap.get('chatshub.rail.chats'), '480');
+  assert.equal(handle.classList.contains('is-resizing'), false);
+
+  // Dragging below min clamps to min (220)
+  handle.dispatch('pointerdown', { button: 0, clientX: 480, pointerId: 2 });
+  for (const fn of winListeners.get('pointermove') || []) fn({ clientX: 50 });
+  for (const fn of winListeners.get('pointerup') || []) fn({});
+  assert.equal(chatsHost.style.getPropertyValue('--chats-rail-width'), '220px');
+
+  // Keyboard nudge & double-click reset
+  handle.dispatch('keydown', { key: 'ArrowRight' });
+  assert.equal(chatsHost.style.getPropertyValue('--chats-rail-width'), '236px');
+  handle.dispatch('dblclick');
+  assert.equal(chatsHost.style.getPropertyValue('--chats-rail-width'), '');
+  assert.equal(storageMap.has('chatshub.rail.chats'), false);
 });

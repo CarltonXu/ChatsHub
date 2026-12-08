@@ -17,7 +17,9 @@ async function main() {
       encryptString: (s) => Buffer.from([...s].reverse().join('')), decryptString: (b) => [...b.toString()].reverse().join('') };
     const store = openModelStore(file, storage);
     const fields = { name: 'Test provider', type: 'compatible', base: 'https://fixture.test/v1/', model: 'test-model', key: 'sk-fake-validation-key' };
-    assert.throws(() => modelConfig({ ...fields, base: 'http://fixture.test/v1' }), /HTTPS/);
+    assert.equal(modelConfig({ ...fields, base: 'http://127.0.0.1:3000/v1/' }).base, 'http://127.0.0.1:3000/v1');
+    assert.equal(modelConfig({ ...fields, base: 'http://relay.local:8080/proxy/v1/chat/completions' }).base, 'http://relay.local:8080/proxy/v1');
+    assert.throws(() => modelConfig({ ...fields, base: 'ftp://fixture.test/v1' }), /HTTP 或 HTTPS/);
     assert.throws(() => modelConfig({ ...fields, base: 'https://x:y@fixture.test' }), /凭据/);
     const stored = store.put(store.draft(fields));
     assert.ok(!stored.tested && stored.hasKey);
@@ -261,6 +263,75 @@ async function main() {
     assert.equal(fbSet.fallbackId, secondSaved.record.id);
     const polSet = await invoke('summary-model-policy', { assistantModelId: secondSaved.record.id, autoFailover: true, lowReasoning: true });
     assert.equal(polSet.routing.assistantModelId, secondSaved.record.id);
+
+    // Local Agent CLI configuration, execution, sandbox cwd, and HTTP relay workflow
+    const { parseCliArgs, buildInvocation, parseAgentResponse, discoverAgents } = require('../src/summary/agent-cli');
+    assert.deepEqual(parseCliArgs('--flag "hello world" -m {{model}}'), ['--flag', 'hello world', '-m', '{{model}}']);
+    assert.throws(() => parseCliArgs('--broken "unclosed'), /引号未闭合/);
+    assert.throws(() => modelConfig({ name: 'Bad Custom', type: 'agent', agentKind: 'custom', agentCommand: '' }), /自定义 Agent CLI/);
+
+    const codexCfg = modelConfig({ name: 'Local Codex', type: 'agent', agentKind: 'codex', model: '' });
+    assert.equal(codexCfg.model, 'default');
+    assert.equal(codexCfg.base, 'agent://codex');
+    assert.equal(codexCfg.protocol, 'agent/codex');
+
+    const codexInv = buildInvocation({ agentKind: 'codex', model: 'gpt-5.3-codex' }, '/tmp/out.txt', '/usr/local/bin/codex');
+    assert.deepEqual(codexInv.args, ['exec', '--skip-git-repo-check', '--sandbox', 'read-only', '--ephemeral', '--color', 'never', '-o', '/tmp/out.txt', '-m', 'gpt-5.3-codex', '-']);
+    const claudeInv = buildInvocation({ agentKind: 'claude', model: 'sonnet' }, '/tmp/out.txt', '/opt/homebrew/bin/claude');
+    assert.deepEqual(claudeInv.args, ['-p', '--output-format', 'json', '--tools', '', '--no-session-persistence', '--permission-mode', 'dontAsk', '--strict-mcp-config', '--model', 'sonnet']);
+    assert.equal(parseAgentResponse('claude', JSON.stringify({ type: 'result', is_error: false, result: '```json\n{"conclusions":[],"todos":[]}\n```' }), ''), '```json\n{"conclusions":[],"todos":[]}\n```');
+
+    const agentDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-cli-bin-'));
+    try {
+      const cliScript = path.join(agentDir, 'fake-agent.js');
+      const cwdLog = path.join(agentDir, 'observed-cwd.txt');
+      fs.writeFileSync(cliScript, [
+        'const fs = require("node:fs");',
+        'let input = "";',
+        'process.stdin.setEncoding("utf8");',
+        'process.stdin.on("data", (d) => { input += d; });',
+        'process.stdin.on("end", () => {',
+        `  fs.writeFileSync(${JSON.stringify(cwdLog)}, process.cwd());`,
+        '  process.stdout.write(JSON.stringify({ conclusions: [{ text: "来自本机 Agent 的结论", refs: [1] }], todos: [] }));',
+        '});',
+      ].join('\n'));
+      const customAgent = store.put(store.draft({
+        name: 'Custom Node CLI',
+        type: 'agent',
+        agentKind: 'custom',
+        agentCommand: process.execPath,
+        agentArgs: `${JSON.stringify(cliScript)} -m {{model}}`,
+        model: 'custom-v1',
+      }));
+      const fullAgent = store.get(customAgent.id);
+      assert.equal(customAgent.remote, true);
+      assert.equal(customAgent.agentKind, 'custom');
+      const testedAgent = await testConnection(fullAgent, '');
+      assert.deepEqual(testedAgent, { userOnly: false });
+      const recordedCwd = fs.readFileSync(cwdLog, 'utf8');
+      assert.notEqual(recordedCwd, process.cwd());
+      assert.match(path.basename(recordedCwd), /^chatshub-agent-/);
+
+      // Failover from HTTP relay error into verified Agent CLI
+      const httpRelay = { id: 'http-relay-1', name: 'HTTP Relay', type: 'compatible', base: 'http://127.0.0.1:3000/v1', model: 'gpt-4o', tested: true };
+      const foAgent = await askModelWithFallback({
+        primary: httpRelay,
+        backup: { ...fullAgent, tested: true },
+        instruction: 'test',
+        data: [{ ref: 1, text: 'synthetic' }],
+        options: { fetcher: async () => new Response('', { status: 503 }) },
+      });
+      assert.equal(foAgent.failedOver, true);
+      assert.equal(foAgent.usedRecord.id, fullAgent.id);
+      assert.match(foAgent.text, /来自本机 Agent 的结论/);
+      resetCircuitBreaker();
+    } finally {
+      fs.rmSync(agentDir, { recursive: true, force: true });
+    }
+
+    const detected = await invoke('summary-model-agents');
+    assert.ok(detected.ok && Array.isArray(detected.agents));
+    assert.deepEqual(detected.agents.map((a) => a.kind), discoverAgents().map((a) => a.kind));
 
     console.log('Summary workflow passed: secure store contract, adapters, batching, confirmation, expired source, evidence.');
   } finally { global.fetch = originalFetch; fs.rmSync(tmp, { recursive: true, force: true }); }

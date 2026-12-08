@@ -28,8 +28,9 @@
       .scan-state { margin-inline-start:auto; font-size:12px; color:var(--sp-subtle); display:flex; align-items:center; gap:8px; }
       .scan-state:has(#storageAccount:empty) { display:none; }
       .scan-state .pulse { width:8px; height:8px; border-radius:50%; background:var(--success); }
-      .app-body { display:grid; flex:1; min-height:0; grid-template-columns:var(--workspace-rail) minmax(0,1fr); }
+      .app-body { display:grid; flex:1; min-height:0; grid-template-columns:var(--storage-rail-width, var(--workspace-rail)) minmax(0,1fr); }
       .app-side{
+        position:relative; min-width:0;
         border-inline-end:1px solid var(--sp-line); background:var(--sp-side); padding:12px 8px;
         display:flex; flex-direction:column; gap:4px;
       }

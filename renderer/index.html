@@ -1095,7 +1095,7 @@
             </section>
 
             <section class="settings-card model-section" aria-labelledby="modelConnectionsTitle">
-              <div class="section-heading"><div><h3 id="modelConnectionsTitle">模型连接池</h3><p class="hint">支持 OpenAI 官方、兼容中转网关与本机 Ollama，测试通过后可设为主用或容灾备用。</p></div><button type="button" class="primary" id="btnNewSummaryModel">新增连接</button></div>
+              <div class="section-heading"><div><h3 id="modelConnectionsTitle">模型连接池</h3><p class="hint">支持 OpenAI 官方、HTTP/HTTPS 兼容中转、本机 Ollama 与本地 Agent CLI，测试通过后可设为主用或容灾备用。</p></div><button type="button" class="primary" id="btnNewSummaryModel">新增连接</button></div>
               <div class="request-region"><ul id="summaryModelList" class="model-records"></ul></div><p id="modelListNote" class="hint" role="status"></p>
               <form id="modelEditor" class="workspace-form model-editor-card" hidden>
                 <header class="model-editor-head">
@@ -1104,11 +1104,19 @@
                 </header>
                 <div class="model-fields">
                   <label>连接名称<input type="text" id="modelName" placeholder="例如：工作摘要" maxlength="66" required></label>
-                  <label>连接类型<select id="modelType"><option value="openai">OpenAI 官方 API</option><option value="compatible">OpenAI 兼容平台</option><option value="ollama">本机 Ollama</option></select></label>
+                  <label>连接类型<select id="modelType"><option value="openai">OpenAI 官方 API</option><option value="compatible">OpenAI 兼容平台</option><option value="ollama">本机 Ollama</option><option value="agent">本地 Agent CLI（Codex / Claude / Gemini）</option></select></label>
                 </div>
                 <div class="model-fields">
                   <label id="modelProtocolLabel" hidden>接口协议<select id="modelProtocol"><option value="openai/chat_completions">openai/chat_completions</option><option value="openai/responses">openai/responses</option></select></label>
-                  <label id="modelBaseLabel" hidden>基础地址<input type="url" id="modelBase" placeholder="https://api.example.com/v1" maxlength="512"></label>
+                  <label id="modelBaseLabel" hidden>基础地址<input type="url" id="modelBase" placeholder="https://api.example.com/v1 或 http://127.0.0.1:3000/v1" maxlength="512"></label>
+                </div>
+                <div id="modelAgentFields" class="model-agent-fields" hidden>
+                  <div class="model-fields">
+                    <label>Agent 类型<select id="modelAgentKind"><option value="codex">Codex CLI (codex)</option><option value="claude">Claude Code (claude)</option><option value="gemini">Gemini CLI (gemini)</option><option value="custom">自定义本地 CLI</option></select></label>
+                    <label>本机可执行命令 / 路径<div class="model-id-field"><input type="text" id="modelAgentCommand" placeholder="留空按默认命令查找（可填完整路径）" maxlength="320"><button type="button" id="btnDetectAgents">探测本机</button></div></label>
+                  </div>
+                  <label id="modelAgentArgsLabel" hidden>自定义附加参数（可选）<input type="text" id="modelAgentArgs" placeholder="例如：--headless -m {{model}}（留空直接 stdin 传入提示）" maxlength="240"></label>
+                  <p id="modelAgentDetectStatus" class="hint model-agent-status" role="status"></p>
                 </div>
                 <label id="modelKeyLabel">API Key<input type="password" id="modelKey" autocomplete="off" spellcheck="false" maxlength="4096"></label>
                 <p id="modelTypeHint" class="hint"></p>
