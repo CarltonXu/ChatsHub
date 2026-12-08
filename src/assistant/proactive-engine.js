@@ -3,7 +3,12 @@
 const { createHash } = require('node:crypto');
 const { askModel } = require('../summary/summary-models');
 const { extractSearchTerms } = require('../summary/ai-assistant');
-const { scanRadar } = require('../summary/radar');
+const { scanRadar, didMentionMe } = require('../summary/radar');
+
+const STRICT_SELF_RE = /(?:和我相关|与我相关|和我有关|与我有关|只看@我|群消息@我|@我的|我做了应答|我回复的|我参与的|不属于我的|与我无关)/;
+function wantsStrictSelfRelevance(customPrompt = '') {
+  return STRICT_SELF_RE.test(String(customPrompt || ''));
+}
 
 const MY_PROMISE_RE = /(?:我|稍后|晚点|待会|一会|明天|后天|今晚|下周|周[一二三四五六日天]).{0,16}(?:发你|发群|发过去|给你|传你|确认一下|回复你|核对|整理|处理完|同步你)|(?:我先看下|晚点回你|明天给你答复)/;
 const THEIR_PROMISE_RE = /(?:今天内|明天|后天|周[一二三四五六日天]|下周|稍后|晚点|忙完).{0,16}(?:给你|发你|发过去|答复|确认|同步|回复你|发出来)|(?:我去问下|我问完告诉你|我确认一下)/;
@@ -55,12 +60,53 @@ function shareExactEvidence(a, b) {
   return (b?.evidence || []).some((e) => e?.id && idsA.has(`${e.provider || ''}:${e.chatId || ''}:${e.id}`));
 }
 
+function shareChatIdentity(a, b) {
+  const chatsA = new Set((a?.evidence || []).map((e) => `${e.provider || ''}:${e.chatId || ''}`).filter((k) => !k.endsWith(':')));
+  if (!chatsA.size) return false;
+  return (b?.evidence || []).some((e) => e?.chatId && chatsA.has(`${e.provider || ''}:${e.chatId || ''}`));
+}
+
+// Strict Append-Only timeline merge: NEVER splice older historical messages into the middle of an existing timeline
+function appendEvidenceChronologically(existing = [], incoming = [], maxItems = 30) {
+  const base = Array.isArray(existing) ? existing : [];
+  const baseKeys = new Set(base.map((e) => `${e.provider || 'chat'}:${e.chatId || ''}:${e.id}`));
+  const maxExistingTs = base.length ? Math.max(0, ...base.map((e) => Number(e.timestamp || 0))) : 0;
+
+  const additions = [];
+  const seenIncoming = new Set();
+  for (const ev of incoming || []) {
+    if (!ev || !ev.id) continue;
+    const key = `${ev.provider || 'chat'}:${ev.chatId || ''}:${ev.id}`;
+    if (baseKeys.has(key) || seenIncoming.has(key)) continue;
+    const ts = Number(ev.timestamp || 0);
+    // Reject messages older than the bottom of the existing timeline
+    if (base.length && maxExistingTs > 0 && ts > 0 && ts < maxExistingTs) continue;
+    seenIncoming.add(key);
+    additions.push({
+      id: String(ev.id),
+      provider: ev.provider || 'wechat',
+      connection: ev.connection || null,
+      chatId: String(ev.chatId || ''),
+      chatName: String(ev.chatName || ev.chatId || '会话'),
+      sender: ev.fromMe ? '我' : String(ev.sender || ev.senderName || '成员'),
+      fromMe: !!ev.fromMe,
+      timestamp: ts,
+      text: String(ev.text || ev.body || ev.attachment?.name || ev.filename || '').slice(0, 500),
+    });
+  }
+  additions.sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
+  const combined = [...base, ...additions].slice(-Math.max(1, maxItems));
+  return combined.map((item, idx) => ({ ...item, ref: idx + 1 }));
+}
+
 function areMattersSimilar(a, b) {
   if (!a || !b) return false;
   if (a.dedupKey && b.dedupKey && a.dedupKey === b.dedupKey) return true;
   if (shareExactEvidence(a, b)) return true;
 
-  // Never merge two calendar events scheduled more than 2 hours apart
+  // Hard single-chat boundary: NEVER merge matters from different chats automatically
+  if (!shareChatIdentity(a, b)) return false;
+
   const timeA = Date.parse(a.payload?.startIso || '');
   const timeB = Date.parse(b.payload?.startIso || '');
   if (Number.isFinite(timeA) && Number.isFinite(timeB) && Math.abs(timeA - timeB) > 2 * 3600_000) {
@@ -78,45 +124,26 @@ function areMattersSimilar(a, b) {
     }
   }
   const minTitle = Math.min(titleTokA.size, titleTokB.size);
-  if (minTitle > 0 && ((strongEntityMatch && titleInter >= 2) || (titleInter >= 3 && (titleInter / minTitle) >= 0.55))) {
-    return true;
-  }
-
-  const tokA = extractMatterTokens(`${a.title || ''} ${a.summary || ''}`);
-  const tokB = extractMatterTokens(`${b.title || ''} ${b.summary || ''}`);
-  if (!tokA.size || !tokB.size) return false;
-
-  let inter = 0;
-  let strongBodyEntity = false;
-  for (const t of tokA) {
-    if (tokB.has(t)) {
-      inter++;
-      if (/[a-z]/.test(t)) strongBodyEntity = true;
-    }
-  }
-  const overlapCoeff = inter / Math.min(tokA.size, tokB.size);
-  if (strongBodyEntity && inter >= 3 && overlapCoeff >= 0.5) return true;
-  return inter >= 5 && overlapCoeff >= 0.62;
+  return minTitle > 0 && ((strongEntityMatch && titleInter >= 2) || (titleInter >= 3 && (titleInter / minTitle) >= 0.65));
 }
 
 function mergeTwoMatters(base, incoming) {
-  const timeline = normalizeTimeline([...(base.evidence || []), ...(incoming.evidence || [])]);
-  const preferIncomingSummary = String(incoming.summary || '').length > String(base.summary || '').length + 12;
-  const preferIncomingTitle = incoming.title && incoming.payload?.aiSynthesized && !base.payload?.aiSynthesized;
+  // Append-Only timeline + frozen existing title/summary so generated items never arbitrarily mutate
+  const timeline = appendEvidenceChronologically(base.evidence || [], incoming.evidence || []);
   const basePayload = base.payload && typeof base.payload === 'object' ? base.payload : {};
   const inPayload = incoming.payload && typeof incoming.payload === 'object' ? incoming.payload : {};
+  const baseTitle = String(base.title || '').trim();
+  const baseSummary = String(base.summary || '').trim();
   return {
     ...base,
-    title: preferIncomingTitle ? incoming.title : base.title,
+    title: baseTitle || incoming.title,
     confidence: Math.max(Number(base.confidence || 0.75), Number(incoming.confidence || 0.75)),
-    summary: preferIncomingSummary ? incoming.summary : base.summary,
+    summary: baseSummary || incoming.summary,
     payload: {
       ...basePayload,
       ...(!basePayload.startIso && inPayload.startIso ? { startIso: inPayload.startIso, endIso: inPayload.endIso } : {}),
       ...(!basePayload.dueIso && inPayload.dueIso ? { dueIso: inPayload.dueIso } : {}),
-      analysisReason: String(inPayload.analysisReason || '').length > String(basePayload.analysisReason || '').length
-        ? inPayload.analysisReason
-        : basePayload.analysisReason,
+      analysisReason: String(basePayload.analysisReason || '').trim() || String(inPayload.analysisReason || '').trim(),
       ...(inPayload.resolutionNote ? { resolutionNote: inPayload.resolutionNote } : {}),
     },
     evidence: timeline,
@@ -294,9 +321,14 @@ function synthesizeTopicPhrase(text, fallbackLabel = '待办跟进') {
   return cleaned.length > 26 ? `${cleaned.slice(0, 26)}…` : cleaned;
 }
 
-function buildRuleProposals({ radarItems = [], openLoops = [], upcomingEvents = [], threads = [] }) {
+function buildRuleProposals({ radarItems = [], openLoops = [], upcomingEvents = [], threads = [], strictSelfOnly = false } = {}) {
   const out = [];
   const threadByChat = new Map(threads.map((t) => [`${t.provider}:${t.chatId}`, t]));
+  const selfActiveChats = new Set(
+    threads
+      .filter((t) => (t.messages || []).some((m) => m.fromMe || m.mentionsMe))
+      .map((t) => `${t.provider}:${t.chatId}`),
+  );
 
   // Tight ±15-minute non-banter slice to avoid sweeping unrelated group chatter into the timeline
   const tightContextSlice = (provider, chatId, anchorTs, anchorId) => {
@@ -370,6 +402,11 @@ function buildRuleProposals({ radarItems = [], openLoops = [], upcomingEvents = 
   for (const item of radarItems.slice(0, 60)) {
     const text = String(item.body || '').trim();
     if (!text || isBanterNoise(text)) continue;
+    const chatKey = `${item.provider}:${item.chatId}`;
+    // Enforce user's strict self-relevance preference in fallback rule mode as well
+    if (strictSelfOnly && item.isGroup && item.category !== 'mentions' && !selfActiveChats.has(chatKey)) {
+      continue;
+    }
     const sched = !item.fromMe && (item.category === 'mentions' || item.category === 'todos') ? parseRelativeSchedule(text) : null;
     if (sched) {
       const hourPrefix = sched.startIso.slice(0, 13);
@@ -539,28 +576,24 @@ function buildRuleProposals({ radarItems = [], openLoops = [], upcomingEvents = 
 }
 
 const GATEKEEPER_INSTRUCTION = [
-  '你是 ChatsHub 的高级个人事件分析引擎（严苛守门员 + 跨平台关联大脑）。',
-  '你会收到：【用户的自定义关注范围与要求】、【当前已存在的开放事件轻量目录 existingOpenEvents】、【近期用户曾手动忽略的噪音案例】、【未来24小时日历】以及【按时间线整理的微信+WhatsApp跨源消息池（均带唯一 ref 编号）】。',
-  '你的核心职责：',
-  '1. **噪音零容忍（Gatekeeper 判定）**：任何群内打趣、起哄、@我开玩笑、抢红包、外卖拼单、日常问候、无明确动作要求的闲聊，必须直接丢弃！绝对不要为了凑数而把玩笑话当待办！',
-  '2. **严格单主题隔离，严禁把不相关的事混并**：每条事件只能对应同一件真实具体的事项。若微信/WhatsApp 中存在多个不同主题的待办或日程，必须分别拆开；绝不允许仅仅因为"同一天"、"同一个群"、"都说今天下午"就把两件无关事情塞进同一条事件的 refs！每一条填入 refs 的消息都必须与该事件直接相关。',
-  '3. **跨周期 & 跨数据源智能合并（结合 existingOpenEvents）**：请先检查 existingOpenEvents 目录。如果本轮新消息与某个已有事件推进的是**完全同一件事**（哪怕沟通从微信转到了 WhatsApp 另一个群），请把 `"mergeIntoId"` 设为对应已有事件的 `id`（不要新开重复事件），并在 `refs` 里列出相关新消息 ref，同时重写融合后的完整标题、研判结论、最新进展备注 `outcomeNote` 与状态（若已完成可设为 `"resolved"`）。若属于全新事项，则设 `"mergeIntoId": null`。',
-  '4. **标题与描述必须是提炼总结，不能堆砌原话片段**：',
-  '   - `title` 必须是 AI 提炼后的明确动作/事项标题（例如："完成客户 A 合同盖章并确认周五复核会议"），严禁直接截取原话或使用"[群名] 张三：明天..."这类原文拼接。',
-  '   - `analysisReason` 完整写明为何认定为有效待办/日程以及具体的跨源证据脉络（不截取省略）。',
-  '   - `summary` 是结合下方时间线所有原始信息后形成的完整研判概述、当前卡点与可执行建议（下方时间线才是原始聊天，上方不要再重复粘贴碎片原话）。',
-  '5. 只依据真实存在的 refs 编号提炼事实，绝不编造对话或时间。',
-  '6. 支持 kind：calendar_event（日程）、reminder_todo（待办跟进）、open_loop（未闭环承诺）、conflict_alert（跨群/跨平台结论或排期冲突）、meeting_briefing（会前准备）、note_digest（重要文件发票或方案拍板归档）。',
-  '7. 只返回合法 JSON（无 markdown 代码块）。若有明确被你判断为闲聊/噪点而丢弃的关键消息（尤其是群内 @我 但属于玩笑/无实质要求的消息），可简要列入 dropped 方便用户溯源：',
-  '{"ignoredNoiseCount":0,"dropped":[{"ref":4,"reason":"群内玩笑闲聊，非实际待办"}],"digestTitle":"今日跨平台事件概览","digestMarkdown":"两三句精准客观的今日核心局势汇报","events":[{"mergeIntoId":null,"kind":"reminder_todo","topicKey":"project-v2-release","confidence":0.9,"status":"pending","title":"提炼后的明确事项标题","analysisReason":"完整研判依据与跨源证据说明","summary":"综合提炼后的完整事件描述、当前卡点与建议下一步动作","outcomeNote":"当前最新进展备注（如有）","refs":[1,2,3],"payload":{"title":"写入外部应用的精简标题","startIso":"","dueIso":"","conflictA":"","conflictB":"","targetConnector":"reminders"}}]}',
+  '你是 ChatsHub 的高级个人事件分析引擎（严苛守门员 · 单会话严格增量模式）。',
+  '本次你**只分析唯一这一个聊天会话（chatInfo）**的新增动态，绝对不要臆测或拼接其他群聊。',
+  '你会收到：【用户的自定义关注范围与要求 userDirectives】、【会话身份信息 chatInfo（含是否群聊 chatType、我的昵称列表 myNames、我是否近期参与 iParticipatedRecently）】、【本会话既有事件 existingChatEvents】、【近期用户忽略样本】、【紧邻只读背景 contextMessages（禁止触发新待办）】以及【水位线后增量新消息 newMessages（含 fromMe / mentionsMe 标记，唯一可引用 ref: 1..N）】。',
+  '你的核心职责（按优先级严格执行）：',
+  '1. **【最高优先级硬性守门】严格落实 userDirectives**：必须逐条执行 userDirectives 的筛选条件！尤其当 userDirectives 要求“只关注与我相关 / 群消息 @我的 / 我应答回复的 / 我参与的”时：在群聊（chatType=群聊）里，凡既没有 mentionsMe=true / 未点名 myNames、我也未参与或应答（fromMe=false 且非我发起/承接的对话），以及第三方群友互相 @ 他人、营销广告（双12/优惠券/课程推广）、群内玩梗闲聊、抢红包、拼单，必须 **100% 强制丢弃进入 dropped**（写明原因），**绝不允许放行生成待办**！',
+  '2. **严格只针对 newMessages（ref: 1..N）研判**：绝对不要针对 contextMessages 或旧内容重复生成事件！',
+  '3. **既有事件增量追加（不可更改原标题与原描述！）**：先核对 existingChatEvents。如果某几条新消息是在延续、答复、改期或完成**本会话已有事件**，设 `"mergeIntoId": "<对应id>"`、填入新消息的 `refs`、给出新状态 `"progressing"` 或 `"resolved"` 以及简短最新动态备注 `outcomeNote`。**不要推翻已有事件的 title 和 summary！**',
+  '4. **新建事件（mergeIntoId: null）与同群多主题分离**：只有当新消息明显开启了与我相关且有实质交付动作的新事项时才新建事件。不同主题必须拆开，禁止把无关对话混在同一条 events[].refs 里。新建事件的 `title` 必须是提炼后的明确动作/事项名称，`analysisReason` 与 `summary` 必须是综合提炼的完整结论。',
+  '5. 只返回合法 JSON（无 markdown 代码块）：',
+  '{"ignoredNoiseCount":0,"dropped":[{"ref":2,"reason":"不符合userDirectives：群聊未@我也未参与"}],"events":[{"mergeIntoId":null,"kind":"reminder_todo","topicKey":"contract-sign","confidence":0.9,"status":"pending","title":"提炼后的明确事项标题","analysisReason":"完整研判依据","summary":"综合提炼后的完整事件描述与建议动作","outcomeNote":"","refs":[1],"payload":{"title":"写入外部应用的精简标题","startIso":"","dueIso":"","targetConnector":"reminders"}}]}',
 ].join('\n');
 
 const EVOLUTION_INSTRUCTION = [
-  '你是 ChatsHub 的事件状态追踪器。请基于【既有事件记录（含旧摘要与历史时间线）】以及【刚刚新增的相关消息】重新评估该事件的最新状态。',
-  '请输出提炼更新后的完整真实进展（不要截断原话拼凑，直接给出综合结论）：',
-  '- 若新消息表明此事仍在讨论推进（如改了时间、补充了资料、指定了新负责人），将 status 设为 "progressing"（或保持 "pending"），更新完整 summary 和 outcomeNote（例如："15:20 李总确认改到周五下午3点"）。',
-  '- 若新消息表明此事已经完成或双方达成完结共识（例如已发送文件、回复确认收到并结束讨论），将 status 设为 "resolved"，并在 outcomeNote 写明最终结果结论（例如："你已于 16:05 发送报价文件并获对方确认，事件已完结"）。',
-  '只返回合法 JSON：{"status":"pending|progressing|resolved","title":"更新后的提炼标题(可不变)","analysisReason":"更新后的完整判断理由与依据","summary":"整合新进展后的完整全局结论与建议","outcomeNote":"简明进展/结果备注","startIso":"","dueIso":""}',
+  '你是 ChatsHub 的事件进展状态追踪器。请基于【既有事件】以及【刚刚新增的消息】判断状态进展与备注。',
+  '注意：已有事件的标题与核心背景不允许推翻重写，你只需要给出状态判断与最新进展备注：',
+  '- 若新消息表明仍在推进中，将 status 设为 "progressing"（或保持 "pending"），填写简明 outcomeNote。',
+  '- 若新消息表明此事已完成/确认/解决，将 status 设为 "resolved"，并在 outcomeNote 写明完结结论。',
+  '只返回合法 JSON：{"status":"pending|progressing|resolved","outcomeNote":"简明进展或结果备注","startIso":"","dueIso":""}',
 ].join('\n');
 
 function extractJsonObjectText(raw) {
@@ -691,7 +724,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
     traceHydrated = true;
     try {
       const [wm, saved] = await Promise.all([
-        assistantStore?.getWatermark?.('proactive_last_ts_v2').catch(() => 0),
+        assistantStore?.getWatermark?.('proactive_last_ts_v3').catch(() => 0),
         assistantStore?.listTraces?.(20).catch(() => []),
       ]);
       if (wm) lastWatermarkTs = Number(wm || 0);
@@ -721,18 +754,28 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
     const wx = getWechat?.();
     if (wx?.service?.ready?.()) {
       try {
+        const profile = await wx.service.profile?.().catch(() => null);
+        const wxSelfName = String(profile?.name || '').trim();
+        const wxSelfId = String(wx.account || '').trim();
         const chatsRes = await wx.service.conversations('all', 0, { includeAvatars: false }).catch(() => null);
         for (const chat of (chatsRes?.chats || []).filter((c) => !c.lastMessageTime || c.lastMessageTime >= sinceTs)) {
           if (isBlacklisted('wechat', chat.id)) continue;
           if (threads.length >= maxChats) break;
           const res = await wx.service.messages(chat.id, 35, 0, { includeAvatars: false }).catch(() => null);
           if (res?.ok && res.messages?.length) {
+            const chatSelf = String(chat.selfName || wxSelfName || '').trim();
+            const isGroup = typeof chat.isGroup === 'boolean' ? chat.isGroup : String(chat.id || '').endsWith('@chatroom');
             threads.push({
               provider: 'wechat',
               connection: wx.readyAt,
               chatId: chat.id,
               chatName: chat.name || chat.id,
-              messages: res.messages.filter((m) => !m.timestamp || m.timestamp >= sinceTs),
+              isGroup,
+              selfName: chatSelf,
+              selfId: wxSelfId,
+              messages: res.messages
+                .filter((m) => !m.timestamp || m.timestamp >= sinceTs)
+                .map((m) => ({ ...m, mentionsMe: didMentionMe(m, { selfName: chatSelf, selfId: wxSelfId }) })),
             });
           }
         }
@@ -741,6 +784,8 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
     const wa = getWhatsapp?.();
     if (wa?.service) {
       try {
+        const waSelfName = String(wa.pushname || '').trim();
+        const waSelfId = String(wa.account || '').trim();
         const chatsRes = await wa.service.readChats('all', undefined, { preferCache: true, recentOnly: true }).catch(() => null);
         let waCount = 0;
         for (const chat of (chatsRes?.chats || []).filter((c) => !c.lastMessageTime || c.lastMessageTime >= sinceTs)) {
@@ -749,12 +794,18 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
           const res = await wa.service.readMessages(chat.id, 35, { recentOnly: true }).catch(() => null);
           if (res?.ok && res.messages?.length) {
             waCount++;
+            const isGroup = typeof chat.isGroup === 'boolean' ? chat.isGroup : String(chat.id || '').endsWith('@g.us');
             threads.push({
               provider: 'whatsapp',
               connection: wa.readyAt,
               chatId: chat.id,
               chatName: chat.name || chat.id,
-              messages: res.messages.filter((m) => !m.timestamp || m.timestamp >= sinceTs),
+              isGroup,
+              selfName: waSelfName,
+              selfId: waSelfId,
+              messages: res.messages
+                .filter((m) => !m.timestamp || m.timestamp >= sinceTs)
+                .map((m) => ({ ...m, mentionsMe: didMentionMe(m, { selfName: waSelfName, selfId: waSelfId }) })),
             });
           }
         }
@@ -763,15 +814,27 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
     return threads;
   }
 
-  async function buildCrossSourcePool(threads = [], radarItems = []) {
-    const raw = [];
-    // Include chronological messages around every high-signal chat so AI sees full banter vs real context
+  function buildPerChatBuckets(threads = [], radarItemsAfterWm = [], watermark = 0, { strictSelfOnly = false, existingOpen = [] } = {}) {
+    const radarByChat = new Map();
+    for (const r of radarItemsAfterWm) {
+      const k = `${r.provider}:${r.chatId}`;
+      if (!radarByChat.has(k)) radarByChat.set(k, []);
+      radarByChat.get(k).push(r);
+    }
+
+    const buckets = [];
+    let skippedIrrelevantGroups = 0;
     for (const thread of threads) {
-      const sorted = [...(thread.messages || [])].sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0)).slice(-16);
+      if (isBlacklisted(thread.provider, thread.chatId)) continue;
+      const chatKey = `${thread.provider}:${thread.chatId}`;
+      const sorted = [...(thread.messages || [])].sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
+
+      const rawNew = [];
+      const rawBefore = [];
       for (const m of sorted) {
-        const body = m.body || m.attachment?.name || m.filename || '';
-        if (!String(body).trim()) continue;
-        raw.push({
+        const txt = String(m.body || m.attachment?.name || m.filename || '').trim();
+        if (!txt) continue;
+        const entry = {
           id: m.id,
           provider: thread.provider,
           connection: thread.connection,
@@ -779,66 +842,82 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
           chatName: thread.chatName,
           sender: m.fromMe ? '我' : (m.senderName || '成员'),
           fromMe: !!m.fromMe,
-          timestamp: m.timestamp,
-          text: body,
-        });
+          mentionsMe: !!m.mentionsMe,
+          timestamp: Number(m.timestamp || 0),
+          text: txt,
+        };
+        if (entry.timestamp > watermark) rawNew.push(entry);
+        else rawBefore.push(entry);
       }
-    }
 
-    // Force-include high-priority radar signals (especially @我 mentions) so they are never pushed out by noisy chats
-    const priorityKeys = new Set();
-    const highSignals = (radarItems || []).filter((r) => !isBlacklisted(r.provider, r.chatId) && (r.category === 'mentions' || r.priority >= 3));
-    for (const r of highSignals.slice(0, 35)) {
-      const k = `${r.provider || 'wechat'}:${r.chatId || ''}:${r.id}`;
-      priorityKeys.add(k);
-      raw.push({
-        id: r.id,
-        provider: r.provider || 'wechat',
-        connection: r.connection || null,
-        chatId: r.chatId || '',
-        chatName: r.chatName || r.chatId || '会话',
-        sender: r.fromMe ? '我' : (r.senderName || '成员'),
-        fromMe: !!r.fromMe,
-        timestamp: r.timestamp || 0,
-        text: r.body || '',
-      });
-    }
-
-    // Cross-source index linking: pull matching historical/sibling messages from the other platform
-    if (searchIndex?.searchAcross) {
-      const seedText = radarItems.slice(0, 10).map((r) => `${r.chatName} ${r.body}`).join(' ');
-      const terms = extractSearchTerms(seedText).slice(0, 4);
-      for (const term of terms) {
-        const res = await searchIndex.searchAcross({ q: term, limit: 8 }).catch(() => null);
-        for (const hit of res?.results || []) {
-          if (hit.provider && hit.chatId && isBlacklisted(hit.provider, hit.chatId)) continue;
-          raw.push({
-            id: hit.id,
-            provider: hit.provider || 'wechat',
-            connection: hit.connection || null,
-            chatId: hit.chatId || '',
-            chatName: hit.chatName || hit.chatId || '会话',
-            sender: hit.fromMe ? '我' : (hit.sender || hit.senderName || '成员'),
-            fromMe: !!hit.fromMe,
-            timestamp: hit.timestamp || 0,
-            text: hit.text || hit.body || '',
+      // Include any radar hit for this chat that wasn't already captured in rawNew
+      const chatRadar = radarByChat.get(chatKey) || [];
+      const seenNewIds = new Set(rawNew.map((x) => String(x.id)));
+      for (const r of chatRadar) {
+        if (Number(r.timestamp || 0) > watermark && !seenNewIds.has(String(r.id))) {
+          seenNewIds.add(String(r.id));
+          rawNew.push({
+            id: r.id,
+            provider: r.provider || thread.provider,
+            connection: r.connection || thread.connection,
+            chatId: r.chatId || thread.chatId,
+            chatName: r.chatName || thread.chatName,
+            sender: r.fromMe ? '我' : (r.senderName || '成员'),
+            fromMe: !!r.fromMe,
+            mentionsMe: r.category === 'mentions',
+            timestamp: Number(r.timestamp || 0),
+            text: String(r.body || '').trim(),
           });
         }
       }
+
+      if (!rawNew.length) continue;
+
+      const hasSubstantiveNew = rawNew.some((m) => !isBanterNoise(m.text) || m.fromMe) || chatRadar.length > 0;
+      if (!hasSubstantiveNew) continue;
+
+      const isGroup = typeof thread.isGroup === 'boolean'
+        ? thread.isGroup
+        : (String(thread.chatId).endsWith('@chatroom') || String(thread.chatId).endsWith('@g.us'));
+      const iMentionedInNew = rawNew.some((m) => m.mentionsMe) || chatRadar.some((r) => r.category === 'mentions');
+      const iParticipatedInNew = rawNew.some((m) => m.fromMe);
+      const iParticipatedBefore = rawBefore.slice(-6).some((m) => m.fromMe || m.mentionsMe);
+      const hasExistingInChat = existingOpen.some((p) => shareChatIdentity(p, { evidence: [{ provider: thread.provider, chatId: thread.chatId }] }));
+
+      // Strict self-relevance guard: in GROUP chats, skip if nobody @mentioned me, I never participated recently, and no active item tracks this group
+      if (strictSelfOnly && isGroup && !iMentionedInNew && !iParticipatedInNew && !iParticipatedBefore && !hasExistingInChat) {
+        skippedIrrelevantGroups++;
+        continue;
+      }
+
+      const numberedNew = normalizeTimeline(rawNew, 45).map((item) => {
+        const orig = rawNew.find((x) => String(x.id) === item.id);
+        return { ...item, mentionsMe: !!orig?.mentionsMe };
+      });
+      const contextBefore = rawBefore
+        .filter((m) => !isBanterNoise(m.text))
+        .slice(-3);
+
+      buckets.push({
+        chatKey,
+        provider: thread.provider,
+        chatId: thread.chatId,
+        chatName: thread.chatName,
+        isGroup,
+        selfName: thread.selfName || '',
+        hasMentionMe: iMentionedInNew,
+        iParticipated: iParticipatedInNew || iParticipatedBefore,
+        radarHits: chatRadar,
+        contextMessages: contextBefore,
+        newMessages: numberedNew,
+        latestTs: Math.max(...numberedNew.map((x) => x.timestamp || 0)),
+      });
     }
 
-    const deduped = normalizeTimeline(raw, 200);
-    if (deduped.length <= 90) return deduped;
-    const pinned = [];
-    const rest = [];
-    for (const item of deduped) {
-      if (priorityKeys.has(`${item.provider}:${item.chatId}:${item.id}`)) pinned.push(item);
-      else rest.push(item);
-    }
-    const keepRest = Math.max(0, 90 - pinned.length);
-    return [...pinned, ...rest.slice(-keepRest)]
-      .sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0))
-      .map((item, idx) => ({ ...item, ref: idx + 1 }));
+    return {
+      buckets: buckets.sort((a, b) => b.latestTs - a.latestTs),
+      skippedIrrelevantGroups,
+    };
   }
 
   async function evolveActiveProposals(threads = [], chosenModel = null) {
@@ -882,11 +961,9 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
       }
       if (!newMessages.length) continue;
 
-      const mergedTimeline = normalizeTimeline([...(prop.evidence || []), ...newMessages]);
+      const mergedTimeline = appendEvidenceChronologically(prop.evidence || [], newMessages);
       const nextPayload = { ...(prop.payload || {}) };
       let nextStatus = prop.status;
-      let nextTitle = prop.title;
-      let nextSummary = prop.summary;
 
       let aiUpdated = false;
       if (chosenModel?.tested) {
@@ -902,12 +979,9 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
             if (['pending', 'progressing'].includes(prop.status)) {
               nextStatus = parsed.status === 'resolved' ? 'auto_resolved' : parsed.status;
             }
-            if (typeof parsed.title === 'string' && parsed.title.trim()) nextTitle = parsed.title.trim().slice(0, 200);
-            if (typeof parsed.summary === 'string' && parsed.summary.trim()) nextSummary = parsed.summary.trim().slice(0, 2400);
-            if (typeof parsed.analysisReason === 'string' && parsed.analysisReason.trim()) nextPayload.analysisReason = parsed.analysisReason.trim().slice(0, 1200);
             if (typeof parsed.outcomeNote === 'string' && parsed.outcomeNote.trim()) nextPayload.resolutionNote = parsed.outcomeNote.trim().slice(0, 600);
-            if (parsed.startIso) nextPayload.startIso = parsed.startIso;
-            if (parsed.dueIso) nextPayload.dueIso = parsed.dueIso;
+            if (parsed.startIso && !nextPayload.startIso) nextPayload.startIso = parsed.startIso;
+            if (parsed.dueIso && !nextPayload.dueIso) nextPayload.dueIso = parsed.dueIso;
           }
         } catch { /* fallback below */ }
       }
@@ -929,10 +1003,9 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
         }
       }
 
+      // Freeze existing title & summary; only append evidence, advance status, and update progress note
       const saved = await assistantStore.updateProposal(prop.id, {
         status: nextStatus,
-        title: nextTitle,
-        summary: nextSummary,
         payload: nextPayload,
         evidence: mergedTimeline,
       });
@@ -1000,7 +1073,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
       emitTraceUpdate();
 
       try {
-        const watermark = await assistantStore.getWatermark('proactive_last_ts_v2');
+        const watermark = await assistantStore.getWatermark('proactive_last_ts_v3');
         lastWatermarkTs = Number(watermark || 0);
 
         const wxConnected = !!getWechat?.()?.service?.ready?.();
@@ -1011,51 +1084,76 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
         });
 
         const [rawRadar, threads, upcomingEvents, ignoredPatterns] = await Promise.all([
-          scanRadar({ days, getWechat, getWhatsapp, maxChats: 18, isBlacklisted }),
+          scanRadar({ days, since: watermark > 0 ? watermark : undefined, getWechat, getWhatsapp, maxChats: 18, isBlacklisted }),
           collectRecentThreads({ days, maxChats: 16 }),
           connectors?.readUpcomingCalendarEvents?.({ hours: 24 }).catch(() => []) || [],
           assistantStore.listIgnoredPatterns(10).catch(() => []),
         ]);
 
-        const radarItems = (rawRadar.items || []).filter((i) => !isBlacklisted(i.provider, i.chatId));
+        // Enforce strict watermark cutoff: NEVER re-scan or regenerate events from messages <= watermark
+        const radarItemsAfterWm = (rawRadar.items || []).filter((i) => !isBlacklisted(i.provider, i.chatId) && Number(i.timestamp || 0) > watermark);
         const modelsInfo = modelStore?.list?.() || { models: [], defaultId: '' };
         const chosen = modelStore?.get?.(modelsInfo.defaultId);
 
-        const msgCount = threads.reduce((acc, t) => acc + (t.messages?.length || 0), 0);
-        const latestItemTs = Math.max(0, ...radarItems.map((i) => i.timestamp || 0), ...threads.flatMap((t) => (t.messages || []).map((m) => m.timestamp || 0)));
-        const briefingExists = !!await assistantStore.getBriefing(dayKey);
-        const hasNewSignals = force || latestItemTs > watermark || !briefingExists;
+        const customPrompt = connectors?.status?.()?.customPrompt || '';
+        const strictSelfOnly = wantsStrictSelfRelevance(customPrompt);
+        const existingOpen = [
+          ...await assistantStore.listProposals({ status: 'pending', limit: 100 }),
+          ...await assistantStore.listProposals({ status: 'progressing', limit: 100 }),
+          ...await assistantStore.listProposals({ status: 'approved', limit: 60 }),
+          ...await assistantStore.listProposals({ status: 'auto_executed', limit: 60 }),
+        ];
 
+        const latestItemTs = Math.max(
+          0,
+          ...radarItemsAfterWm.map((i) => Number(i.timestamp || 0)),
+          ...threads.flatMap((t) => (t.messages || []).map((m) => Number(m.timestamp || 0))),
+        );
+        const hasNewSignals = latestItemTs > watermark;
+        const bucketResult = hasNewSignals
+          ? buildPerChatBuckets(threads, radarItemsAfterWm, watermark, { strictSelfOnly, existingOpen })
+          : { buckets: [], skippedIrrelevantGroups: 0 };
+        const chatBuckets = bucketResult.buckets;
+        const skippedIrrelevantGroups = Number(bucketResult.skippedIrrelevantGroups || 0);
+        const newMsgCount = chatBuckets.reduce((acc, b) => acc + b.newMessages.length, 0);
+
+        const skipGroupNote = skippedIrrelevantGroups
+          ? `、按个人相关规则前置屏蔽 ${skippedIrrelevantGroups} 个无关群聊`
+          : '';
         setStage(1, {
-          state: hasNewSignals ? 'ok' : 'skip',
-          detail: `扫描 ${threads.length} 个会话（${msgCount} 条消息），黑名单跳过 ${Number(rawRadar.skippedBlacklist || 0)} 个｜最新消息 ${latestItemTs ? new Date(latestItemTs * 1000).toLocaleTimeString('zh-CN', { hour12: false }) : '无'} vs 水位 ${watermark ? new Date(watermark * 1000).toLocaleTimeString('zh-CN', { hour12: false }) : '无'}`,
+          state: chatBuckets.length ? 'ok' : 'skip',
+          detail: `水位线之后锁定有效会话 ${chatBuckets.length} 个（${newMsgCount} 条新消息），黑名单跳过 ${Number(rawRadar.skippedBlacklist || 0)} 个${skipGroupNote}｜最新时间 ${latestItemTs ? new Date(latestItemTs * 1000).toLocaleTimeString('zh-CN', { hour12: false }) : '无'} vs 水位 ${watermark ? new Date(watermark * 1000).toLocaleTimeString('zh-CN', { hour12: false }) : '无'}`,
         });
 
-        const mentionHits = radarItems.filter((r) => r.category === 'mentions');
-        const todoHits = radarItems.filter((r) => r.category === 'todos');
-        const docHits = radarItems.filter((r) => r.category === 'documents');
-        const openLoops = detectOpenLoopsFromThreads(threads, nowSec);
-
-        // If idle check found NO new messages (and not forced), skip gracefully WITHOUT polluting task history!
-        if (!hasNewSignals) {
+        // If no new substantive messages after watermark, skip gracefully WITHOUT polluting task history or reviving old items
+        if (!hasNewSignals || !chatBuckets.length) {
+          if (hasNewSignals && latestItemTs > watermark) {
+            await assistantStore.setWatermark('proactive_last_ts_v3', latestItemTs);
+            lastWatermarkTs = latestItemTs;
+          }
           const evolvedIdle = await evolveActiveProposals(threads, chosen?.tested ? chosen : null);
           lastCycleAt = Date.now();
           const tStr = new Date(lastCycleAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
-          lastSkipNote = `${tStr} 例行检查：无新增消息${evolvedIdle.length ? `（更新已有事件 ${evolvedIdle.length} 条）` : ''}`;
+          lastSkipNote = `${tStr} 检查完成：${skippedIrrelevantGroups ? `前置屏蔽 ${skippedIrrelevantGroups} 个无关群聊，无与我相关新消息` : '水位线之后无有效新增消息'}${evolvedIdle.length ? `（追加已有进展 ${evolvedIdle.length} 条）` : ''}`;
           runningTrace = null;
           emitTraceUpdate();
           const snapshot = await getWorkspaceState();
-          return { ok: true, skipped: true, usedModel: false, insertedCount: 0, evolvedCount: evolvedIdle.length, autoExecutedCount: 0, snapshot };
+          return { ok: true, skipped: true, skippedIrrelevantGroups, usedModel: false, insertedCount: 0, evolvedCount: evolvedIdle.length, autoExecutedCount: 0, snapshot };
         }
 
+        const mentionHits = radarItemsAfterWm.filter((r) => r.category === 'mentions');
+        const todoHits = radarItemsAfterWm.filter((r) => r.category === 'todos');
+        const docHits = radarItemsAfterWm.filter((r) => r.category === 'documents');
+        const openLoopsAll = detectOpenLoopsFromThreads(threads, nowSec).filter((l) => Number(l.message?.timestamp || 0) > watermark);
+
         lastSkipNote = '';
-        trace.progressPct = 38;
+        trace.progressPct = 35;
         trace.currentStepIndex = 2;
-        trace.summaryText = `初筛命中 ${radarItems.length} 条信号（@我 ${mentionHits.length} / 待办 ${todoHits.length} / 附件 ${docHits.length}），准备进入 AI 研判…`;
+        trace.summaryText = `锁定 ${chatBuckets.length} 个相关会话（${newMsgCount} 条新消息，@我 ${mentionHits.length} 条），准备单会话隔离研判…`;
         setStage(2, {
-          state: (radarItems.length || openLoops.length) ? 'ok' : 'skip',
-          detail: `初筛命中 ${radarItems.length} 条（@我 ${mentionHits.length} / 待办 ${todoHits.length} / 附件 ${docHits.length}），未闭环 ${openLoops.length} 条`,
-          hits: [...mentionHits, ...todoHits.filter((x) => x.priority >= 4), ...docHits].slice(0, 8).map((r) => ({
+          state: (chatBuckets.length || openLoopsAll.length) ? 'ok' : 'skip',
+          detail: `筛选后纳入 ${chatBuckets.length} 个会话共 ${newMsgCount} 条消息（@我 ${mentionHits.length} / 待办 ${todoHits.length} / 附件 ${docHits.length}）${skippedIrrelevantGroups ? `；已拦截 ${skippedIrrelevantGroups} 个既未@我也未参与的群聊` : ''}`,
+          hits: [...mentionHits, ...(strictSelfOnly ? todoHits.filter((t) => !t.isGroup) : todoHits.filter((x) => x.priority >= 4)), ...docHits].slice(0, 8).map((r) => ({
             provider: r.provider,
             chatName: r.chatName,
             sender: r.senderName,
@@ -1066,128 +1164,157 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
         });
         setStage(3, {
           state: 'running',
-          detail: chosen?.tested ? `正在准备跨源消息池并请求模型「${chosen.label || chosen.model}」…` : '未配置默认 AI 模型，准备走本地规则',
+          detail: chosen?.tested ? `正在逐会话调用模型「${chosen.label || chosen.model}」隔离分析…` : '未配置默认 AI 模型，按单会话收紧规则增量处理',
         });
-        trace.progressPct = 55;
+        trace.progressPct = 45;
         trace.currentStepIndex = 3;
         emitTraceUpdate();
 
-        // Step 1: Incrementally evolve existing open events with new messages
-        const evolved = await evolveActiveProposals(threads, chosen?.tested ? chosen : null);
-
-        const existingOpen = [
-          ...await assistantStore.listProposals({ status: 'pending', limit: 100 }),
-          ...await assistantStore.listProposals({ status: 'progressing', limit: 100 }),
-          ...await assistantStore.listProposals({ status: 'approved', limit: 60 }),
-          ...await assistantStore.listProposals({ status: 'auto_executed', limit: 60 }),
-        ];
-        const existingIdSet = new Set(existingOpen.map((p) => p.id));
-
-        let proposalsToSave = [];
-        let digestTitle = `${dayKey} 跨平台事件概览`;
-        let digestMarkdown = '';
-        let usedModel = false;
-        let modelError = '';
-        let droppedByAi = [];
+        const activeBuckets = chatBuckets.slice(0, 10);
+        const aiCoveredChatKeys = new Set();
+        const proposalsToSave = [];
+        const droppedByAi = [];
+        const modelErrors = [];
         let ignoredNoiseCount = 0;
-        let poolSize = 0;
+        let analyzedMessagesCount = 0;
+        let usedModelAny = false;
 
-        if (!chosen?.tested) {
-          setStage(3, { state: 'warn', detail: '未配置已测试通过的默认 AI 模型，仅使用本地收紧规则兜底筛选。' });
-        } else if (threads.length || radarItems.length || upcomingEvents.length) {
-          try {
-            const pool = await buildCrossSourcePool(threads, radarItems);
-            poolSize = pool.length;
-            if (pool.length) {
-              trace.summaryText = `正在由模型「${chosen.label || chosen.model}」分析 ${pool.length} 条跨源消息（含 ${mentionHits.length} 条 @我）…`;
-              setStage(3, { state: 'running', detail: `模型「${chosen.label || chosen.model}」正在研判 ${pool.length} 条跨源消息与 ${existingOpen.length} 条既有事件…` });
-              emitTraceUpdate();
+        if (chosen?.tested) {
+          for (let bi = 0; bi < activeBuckets.length; bi++) {
+            const bucket = activeBuckets[bi];
+            analyzedMessagesCount += bucket.newMessages.length;
+            const chatExisting = existingOpen.filter((p) => shareChatIdentity(p, { evidence: [{ provider: bucket.provider, chatId: bucket.chatId }] }));
+            const chatExistingIdSet = new Set(chatExisting.map((p) => p.id));
+            const chatCatalog = chatExisting.slice(0, 12).map((p) => ({
+              id: p.id,
+              kind: p.kind,
+              status: p.status,
+              title: p.title,
+              latestNote: p.payload?.resolutionNote || '',
+              lastEvidenceTime: p.evidence?.at(-1)?.timestamp ? new Date(p.evidence.at(-1).timestamp * 1000).toISOString().slice(0, 16) : '',
+            }));
 
-              const existingCatalog = existingOpen.slice(0, 24).map((p) => ({
-                id: p.id,
-                kind: p.kind,
-                status: p.status,
-                title: p.title,
-                summary: String(p.summary || '').slice(0, 140),
-                chats: [...new Set((p.evidence || []).map((e) => `${e.provider === 'wechat' ? '微信' : 'WA'}:${e.chatName}`))],
-              }));
+            trace.progressPct = Math.min(82, 45 + Math.round(((bi + 0.5) / activeBuckets.length) * 35));
+            trace.summaryText = `正在隔离研判 (${bi + 1}/${activeBuckets.length})：「${bucket.chatName}」（${bucket.newMessages.length} 条新消息）…`;
+            setStage(3, { state: 'running', detail: `模型「${chosen.label || chosen.model}」正在分析第 ${bi + 1}/${activeBuckets.length} 个会话：「${bucket.chatName}」…` });
+            emitTraceUpdate();
+
+            let chatHandledByAi = false;
+            try {
               const raw = await askModel(chosen, modelStore.credentials(chosen), GATEKEEPER_INSTRUCTION, {
                 today: dayKey,
-                userDirectives: connectors?.status?.()?.customPrompt || '',
-                existingOpenEvents: existingCatalog,
-                recentlyIgnoredByUser: ignoredPatterns.map((x) => `${x.title}${x.reason ? ` (${x.reason})` : ''}`),
-                upcomingCalendarEvents: upcomingEvents.slice(0, 6),
-                openLoopHints: openLoops.slice(0, 6).map((l) => ({ owner: l.loopOwner, chat: l.chatName, reason: l.reason, body: l.message.body })),
-                crossSourceMessages: pool.map((e) => ({
-                  ref: e.ref,
-                  platform: e.provider === 'wechat' ? '微信' : 'WhatsApp',
-                  chat: e.chatName,
+                chatInfo: {
+                  platform: bucket.provider === 'wechat' ? '微信' : 'WhatsApp',
+                  chatName: bucket.chatName,
+                  chatType: bucket.isGroup ? '群聊' : '单聊/私聊',
+                  myNames: bucket.selfName ? [bucket.selfName] : [],
+                  hasMentionMe: !!bucket.hasMentionMe,
+                  iParticipatedRecently: !!bucket.iParticipated,
+                },
+                userDirectives: customPrompt,
+                existingChatEvents: chatCatalog,
+                recentlyIgnoredByUser: ignoredPatterns.slice(0, 6).map((x) => `${x.title}${x.reason ? ` (${x.reason})` : ''}`),
+                contextMessages: bucket.contextMessages.map((e) => ({
+                  isNew: false,
                   sender: e.sender,
+                  fromMe: !!e.fromMe,
+                  mentionsMe: !!e.mentionsMe,
+                  time: e.timestamp ? new Date(e.timestamp * 1000).toISOString().slice(0, 16) : '',
+                  text: e.text,
+                })),
+                newMessages: bucket.newMessages.map((e) => ({
+                  ref: e.ref,
+                  isNew: true,
+                  sender: e.sender,
+                  fromMe: !!e.fromMe,
+                  mentionsMe: !!e.mentionsMe,
                   time: e.timestamp ? new Date(e.timestamp * 1000).toISOString().slice(0, 16) : '',
                   text: e.text,
                 })),
               }, { instructionOnly: true });
-              const aiOut = decodeGatekeeperResponse(raw, pool, existingIdSet);
+
+              const aiOut = decodeGatekeeperResponse(raw, bucket.newMessages, chatExistingIdSet);
               if (aiOut?.schemaMismatch) {
-                modelError = '模型返回了旧版摘要格式（缺少 events 字段），已降级为本地规则引擎。';
+                modelErrors.push(`「${bucket.chatName}」模型返回旧摘要格式`);
               } else if (aiOut) {
-                usedModel = true;
-                digestTitle = aiOut.digestTitle;
-                digestMarkdown = aiOut.digestMarkdown;
-                proposalsToSave = aiOut.events;
-                droppedByAi = aiOut.dropped || [];
-                ignoredNoiseCount = aiOut.ignoredNoiseCount || droppedByAi.length;
+                chatHandledByAi = true;
+                usedModelAny = true;
+                aiCoveredChatKeys.add(bucket.chatKey);
+                proposalsToSave.push(...aiOut.events);
+                if (Array.isArray(aiOut.dropped)) droppedByAi.push(...aiOut.dropped);
+                ignoredNoiseCount += Number(aiOut.ignoredNoiseCount || aiOut.dropped?.length || 0);
               } else {
-                modelError = 'AI 返回结果未能解析为有效事件 JSON，已降级为本地规则引擎。';
+                modelErrors.push(`「${bucket.chatName}」AI 响应 JSON 解析失败`);
               }
-            } else {
-              setStage(3, { state: 'skip', detail: '过滤后跨源消息池为空，未触发 AI 调用。' });
+            } catch (err) {
+              modelErrors.push(`「${bucket.chatName}」调用异常（${err?.message || '失败'}）`);
             }
-          } catch (err) {
-            modelError = `AI 调用异常（${err?.message || '请求失败'}），已降级为本地规则。`;
+
+            if (!chatHandledByAi) {
+              const chatLoops = openLoopsAll.filter((l) => l.provider === bucket.provider && l.chatId === bucket.chatId);
+              proposalsToSave.push(...buildRuleProposals({
+                radarItems: bucket.radarHits,
+                openLoops: chatLoops,
+                upcomingEvents: [],
+                strictSelfOnly,
+                threads: [{ provider: bucket.provider, connection: bucket.newMessages[0]?.connection || null, chatId: bucket.chatId, chatName: bucket.chatName, isGroup: bucket.isGroup, messages: bucket.newMessages }],
+              }));
+            }
+          }
+        } else {
+          for (const bucket of activeBuckets) {
+            const chatLoops = openLoopsAll.filter((l) => l.provider === bucket.provider && l.chatId === bucket.chatId);
+            proposalsToSave.push(...buildRuleProposals({
+              radarItems: bucket.radarHits,
+              openLoops: chatLoops,
+              upcomingEvents: [],
+              strictSelfOnly,
+              threads: [{ provider: bucket.provider, connection: bucket.newMessages[0]?.connection || null, chatId: bucket.chatId, chatName: bucket.chatName, isGroup: bucket.isGroup, messages: bucket.newMessages }],
+            }));
           }
         }
 
-        if (!usedModel) {
-          proposalsToSave = buildRuleProposals({ radarItems, openLoops, upcomingEvents, threads });
-        }
+        // Evolve existing events in any remaining chats NOT already processed by per-chat AI buckets
+        const remainingThreads = threads.filter((t) => !aiCoveredChatKeys.has(`${t.provider}:${t.chatId}`));
+        const evolved = await evolveActiveProposals(remainingThreads, chosen?.tested ? chosen : null);
 
-        if (chosen?.tested && (poolSize > 0 || modelError)) {
+        const modelError = modelErrors.join('；');
+        if (chosen?.tested) {
           const createdTitles = proposalsToSave.filter((x) => !x.mergeIntoId).map((x) => x.title);
           const mergedTitles = proposalsToSave.filter((x) => !!x.mergeIntoId).map((x) => x.title);
           setStage(3, {
             state: modelError ? 'error' : 'ok',
             detail: modelError
-              ? modelError
-              : `模型「${chosen.label || chosen.model}」完成 ${poolSize} 条跨源消息研判：新识别 ${createdTitles.length} 项、合并 ${mergedTitles.length} 项、过滤噪音 ${ignoredNoiseCount} 条`,
+              ? `${modelError}（已按单会话规则降级）`
+              : `模型「${chosen.label || chosen.model}」逐群隔离研判 ${activeBuckets.length} 个会话（${analyzedMessagesCount} 条新消息）：新建 ${createdTitles.length} 项 · 增量续接 ${mergedTitles.length} 项 · 过滤噪音 ${ignoredNoiseCount} 条`,
             created: createdTitles.slice(0, 8),
             merged: mergedTitles.slice(0, 8),
             dropped: droppedByAi.slice(0, 8),
           });
+        } else {
+          setStage(3, { state: 'warn', detail: '未配置已测试通过的默认 AI 模型，仅使用单会话收紧规则处理增量消息。' });
         }
 
-        trace.progressPct = 85;
+        trace.progressPct = 88;
         trace.currentStepIndex = 4;
-        setStage(4, { state: 'running', detail: '正在去重落库并分发状态…' });
+        setStage(4, { state: 'running', detail: '正在冻结原标题并增量追加时间线…' });
         emitTraceUpdate();
 
-        if (!digestMarkdown) {
-          digestMarkdown = chosen?.tested
-            ? `后台已实时检索微信与 WhatsApp 共 ${threads.length} 个活跃会话（${msgCount} 条近期消息），AI 守门员已过滤闲聊噪点。`
-            : `已扫描 ${threads.length} 个活跃会话，建议在「设置 → AI 能力」配置模型以开启语义噪点过滤与跨平台深度关联。`;
-        }
+        const digestTitle = `${dayKey} 单会话增量事件概览`;
+        const digestMarkdown = chosen?.tested
+          ? `已完成 ${activeBuckets.length} 个活跃会话的严格单群隔离增量研判（共 ${newMsgCount} 条新消息）。`
+          : `已按单会话增量扫描 ${activeBuckets.length} 个活跃会话，建议在「设置 → AI 能力」配置模型以开启语义守门。`;
 
-        // Only run heuristic text clustering on rule fallback; respect AI separation boundaries!
-        const dedupedCandidates = usedModel ? proposalsToSave : consolidateSimilarMatters(proposalsToSave);
+        // Strict single-chat consolidation only when heuristic fallback produced items
+        const dedupedCandidates = usedModelAny && !modelError ? proposalsToSave : consolidateSimilarMatters(proposalsToSave);
 
         const trulyNew = [];
         let mergedIntoExisting = 0;
         for (const cand of dedupedCandidates) {
           let match = null;
           if (cand.mergeIntoId) {
-            match = existingOpen.find((ex) => ex.id === cand.mergeIntoId) || null;
-          } else if (usedModel) {
-            // Strict dedup only when AI explicitly decided this is a separate event
+            match = existingOpen.find((ex) => ex.id === cand.mergeIntoId && shareChatIdentity(ex, cand)) || null;
+          } else if (usedModelAny) {
             match = existingOpen.find((ex) => (cand.dedupKey && ex.dedupKey === cand.dedupKey) || shareExactEvidence(ex, cand)) || null;
           } else {
             match = existingOpen.find((ex) => areMattersSimilar(ex, cand)) || null;
@@ -1198,15 +1325,15 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
             const nextStatus = cand.status === 'auto_resolved' && ['pending', 'progressing'].includes(match.status)
               ? 'auto_resolved'
               : (cand.status === 'progressing' && match.status === 'pending' ? 'progressing' : match.status);
-            if (grewTimeline || merged.summary !== match.summary || merged.title !== match.title || nextStatus !== match.status) {
+            const noteChanged = merged.payload?.resolutionNote && merged.payload.resolutionNote !== match.payload?.resolutionNote;
+            if (grewTimeline || nextStatus !== match.status || noteChanged) {
               const nextPayload = { ...(merged.payload || {}) };
               if (grewTimeline && !nextPayload.resolutionNote) {
-                nextPayload.resolutionNote = `已关联补充 ${merged.evidence.length - (match.evidence?.length || 0)} 条新上下文对话`;
+                nextPayload.resolutionNote = `时间线末尾新增 ${merged.evidence.length - (match.evidence?.length || 0)} 条新消息进展`;
               }
+              // Strictly preserve original title & summary on existing events!
               const updated = await assistantStore.updateProposal(match.id, {
                 status: nextStatus,
-                title: merged.title,
-                summary: merged.summary,
                 payload: nextPayload,
                 evidence: merged.evidence,
               });
@@ -1214,7 +1341,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
                 mergedIntoExisting++;
                 Object.assign(match, updated);
                 if (updated.externalRef && (grewTimeline || nextPayload.resolutionNote)) {
-                  await connectors?.appendOutcomeNote?.(updated.externalRef, `[ChatsHub 更新] ${nextPayload.resolutionNote || updated.summary.slice(0, 120)}`).catch(() => {});
+                  await connectors?.appendOutcomeNote?.(updated.externalRef, `[ChatsHub 追加] ${nextPayload.resolutionNote || ''}`).catch(() => {});
                 }
               }
             }
@@ -1228,7 +1355,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
 
         setStage(4, {
           state: (inserted.length || mergedIntoExisting || evolved.length) ? 'ok' : 'skip',
-          detail: `新增待确认 ${inserted.length} 条 · 关联合并进既有事件 ${mergedIntoExisting} 条 · 增量进展追踪更新 ${evolved.length} 条`,
+          detail: `新建待确认 ${inserted.length} 条 · 原事件末尾追加更新 ${mergedIntoExisting + evolved.length} 条（原标题与原描述已锁定不变）`,
         });
         setStage(5, {
           state: autoExecuted.length ? 'ok' : 'skip',
@@ -1243,15 +1370,15 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
           digestMarkdown,
           highlights: inserted.slice(0, 5).map((p) => p.title),
           stats: {
-            threadsScanned: threads.length,
+            threadsScanned: activeBuckets.length,
             evolvedCount: evolved.length + mergedIntoExisting,
             newProposals: inserted.length,
             autoExecuted: autoExecuted.length,
-            usedModel,
+            usedModel: usedModelAny,
           },
         });
-        if (latestItemTs > watermark && !(chosen?.tested && modelError)) {
-          await assistantStore.setWatermark('proactive_last_ts_v2', latestItemTs);
+        if (latestItemTs > watermark && !modelError) {
+          await assistantStore.setWatermark('proactive_last_ts_v3', latestItemTs);
           lastWatermarkTs = latestItemTs;
         }
 
@@ -1263,7 +1390,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
         trace.status = modelError ? 'degraded' : 'ok';
         trace.summaryText = modelError
           ? `降级完成：${modelError}（规则补充 ${inserted.length} 条）`
-          : `命中 ${radarItems.length} 信号 → 新增 ${inserted.length} · 合并 ${mergedIntoExisting} · 追踪 ${evolved.length} · 过滤噪音 ${ignoredNoiseCount}`;
+          : `隔离研判 ${activeBuckets.length} 会话｜${newMsgCount} 条新消息 → 新建 ${inserted.length} · 末尾追加 ${mergedIntoExisting + evolved.length} · 过滤 ${ignoredNoiseCount}`;
 
         traceBuffer.unshift(trace);
         if (traceBuffer.length > 20) traceBuffer = traceBuffer.slice(0, 20);
@@ -1272,7 +1399,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
 
         const snapshot = await getWorkspaceState();
         notify?.({ type: 'updated', insertedCount: inserted.length, evolvedCount: evolved.length + mergedIntoExisting, autoExecutedCount: autoExecuted.length, snapshot, traceState: getTraceState() });
-        return { ok: true, usedModel, insertedCount: inserted.length, evolvedCount: evolved.length + mergedIntoExisting, autoExecutedCount: autoExecuted.length, snapshot, trace };
+        return { ok: true, usedModel: usedModelAny, insertedCount: inserted.length, evolvedCount: evolved.length + mergedIntoExisting, autoExecutedCount: autoExecuted.length, snapshot, trace };
       } catch (err) {
         const msg = err?.message || '后台分析周期执行失败';
         lastCycleAt = Date.now();
@@ -1591,6 +1718,9 @@ module.exports = {
   extractMatterTokens,
   areMattersSimilar,
   consolidateSimilarMatters,
+  appendEvidenceChronologically,
+  shareChatIdentity,
+  wantsStrictSelfRelevance,
   normalizeTimeline,
   decodeGatekeeperResponse,
   detectOpenLoopsFromThreads,

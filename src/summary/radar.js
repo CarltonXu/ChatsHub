@@ -1,6 +1,20 @@
 'use strict';
 
 const TODO_PATTERN = /(?:请确认|请帮忙|麻烦你|帮忙看一下|尽快|截止|今天前|明天前|下周|本周|记得|别忘了|待确认|待处理|跟进一下|deadline|todo|action item|please confirm|follow up|[？?]$)/i;
+const PROMO_SPAM_RE = /(?:双12|双十一|618|大会员|永久卡|年卡|体验课|试听课|优惠券|限时优惠|拼团|秒杀|转发集赞|抽奖|福利群|下单立减)/i;
+
+function didMentionMe(m, { selfName = '', selfId = '' } = {}) {
+  if (!m || m.fromMe) return false;
+  const body = String(m.body || m.text || '').trim();
+  const mentionsMe = !!m.mentionedMe || (Array.isArray(m.mentions) && m.mentions.some((x) => {
+    if (!x) return false;
+    if (x.id === 'notify@all' || x.name === '所有人') return true;
+    if (selfId && (x.id === selfId || String(x.id).split('@')[0] === String(selfId).split('@')[0])) return true;
+    return selfName && x.name === selfName;
+  }));
+  const textMentionsMe = !!(selfName && body.includes(`@${selfName}`)) || /@(?:所有人|all)\b/i.test(body);
+  return mentionsMe || textMentionsMe;
+}
 
 function classifyRadarMessage(m, { selfName = '', selfId = '' } = {}) {
   if (!m || m.type === 'system') return null;
@@ -16,17 +30,10 @@ function classifyRadarMessage(m, { selfName = '', selfId = '' } = {}) {
     };
   }
   const body = String(m.body || '').trim();
-  const mentionsMe = !!m.mentionedMe || (Array.isArray(m.mentions) && m.mentions.some((x) => {
-    if (!x) return false;
-    if (x.id === 'notify@all' || x.name === '所有人') return true;
-    if (selfId && (x.id === selfId || String(x.id).split('@')[0] === String(selfId).split('@')[0])) return true;
-    return selfName && x.name === selfName;
-  }));
-  const textMentionsMe = !!(selfName && body.includes(`@${selfName}`)) || /@(?:所有人|all)\b/i.test(body);
-  if (!m.fromMe && (mentionsMe || textMentionsMe)) {
+  if (didMentionMe(m, { selfName, selfId })) {
     return { category: 'mentions', tag: '@我', priority: 5, reason: '群聊或对话中直接提及你' };
   }
-  if (!m.fromMe && body.length >= 4 && body.length <= 400 && TODO_PATTERN.test(body)) {
+  if (!m.fromMe && !PROMO_SPAM_RE.test(body) && body.length >= 4 && body.length <= 400 && TODO_PATTERN.test(body)) {
     return { category: 'todos', tag: '待办/确认', priority: 4, reason: '疑似请求、待确认或含时间节点' };
   }
   if (!m.fromMe && m.quote?.text) {
@@ -125,4 +132,4 @@ async function scanRadar({ getWechat, getWhatsapp, days = 3, since = 0, category
   };
 }
 
-module.exports = { classifyRadarMessage, scanRadar };
+module.exports = { didMentionMe, classifyRadarMessage, scanRadar };

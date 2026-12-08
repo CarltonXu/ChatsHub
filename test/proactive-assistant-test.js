@@ -14,6 +14,9 @@ const {
   parseRelativeSchedule,
   isBanterNoise,
   consolidateSimilarMatters,
+  appendEvidenceChronologically,
+  shareChatIdentity,
+  wantsStrictSelfRelevance,
   decodeGatekeeperResponse,
   detectOpenLoopsFromThreads,
   createProactiveEngine,
@@ -203,15 +206,14 @@ test('Proactive engine filters banter & blacklist, evolves timelines, appends ex
     assert.equal(deletedExternal.includes('ext-100'), true);
     assert.equal(await store.getProposal(evolvedProp.id), null);
 
-    // Similar event clustering: WeChat + WhatsApp discussions about the same topic merge into ONE event
-    const consolidated = consolidateSimilarMatters([
+    // Strict single-chat boundary: DIFFERENT chats NEVER merge even if sharing keywords
+    const crossChatSeparated = consolidateSimilarMatters([
       {
         dedupKey: 'k-wx',
         kind: 'reminder_todo',
         confidence: 0.78,
         title: 'v2.6 版本上线测试跟进',
-        summary: '研发微信群确认本周完成灰度测试和部署配置。',
-        payload: { analysisReason: '研发群提及' },
+        summary: '研发微信群确认本周完成灰度测试。',
         evidence: [{ id: 'w1', provider: 'wechat', chatId: 'wx-dev', chatName: '研发群', sender: '张三', timestamp: nowSec - 400, text: '周四灰度上线' }],
       },
       {
@@ -219,13 +221,49 @@ test('Proactive engine filters banter & blacklist, evolves timelines, appends ex
         kind: 'calendar_event',
         confidence: 0.88,
         title: 'v2.6 版本上线发布部署会议',
-        summary: 'WhatsApp 客户群确认 v2.6 版本上线灰度部署排期，建议周四执行。',
-        payload: { startIso: new Date(Date.now() + 86400_000).toISOString(), analysisReason: '跨源匹配' },
-        evidence: [{ id: 'wa1', provider: 'whatsapp', chatId: 'wa-client', chatName: 'Client Ops', sender: 'Alex', timestamp: nowSec - 200, text: 'Let us deploy v2.6 release on Thursday' }],
+        summary: 'WhatsApp 客户群确认 v2.6 版本上线排期。',
+        evidence: [{ id: 'wa1', provider: 'whatsapp', chatId: 'wa-client', chatName: 'Client Ops', sender: 'Alex', timestamp: nowSec - 200, text: 'Deploy v2.6 release on Thursday' }],
       },
     ]);
-    assert.equal(consolidated.length, 1);
-    assert.equal(consolidated[0].evidence.length, 2);
+    assert.equal(crossChatSeparated.length, 2);
+    assert.equal(shareChatIdentity(crossChatSeparated[0], crossChatSeparated[1]), false);
+
+    // Same chat + identical strong topic DOES consolidate while freezing original title & summary
+    const sameChatConsolidated = consolidateSimilarMatters([
+      {
+        dedupKey: 'k-s1',
+        kind: 'reminder_todo',
+        confidence: 0.78,
+        title: 'v2.6 版本上线测试跟进',
+        summary: '原始核心描述不应被修改',
+        evidence: [{ id: 's1', provider: 'wechat', chatId: 'wx-dev', chatName: '研发群', sender: '张三', timestamp: nowSec - 400, text: '周四灰度上线' }],
+      },
+      {
+        dedupKey: 'k-s2',
+        kind: 'calendar_event',
+        confidence: 0.88,
+        title: 'v2.6 版本上线最终排期确认',
+        summary: '被覆盖掉的新长描述不应替换原标题与原描述',
+        evidence: [{ id: 's2', provider: 'wechat', chatId: 'wx-dev', chatName: '研发群', sender: '李四', timestamp: nowSec - 200, text: 'v2.6 排期周四晚 8 点' }],
+      },
+    ]);
+    assert.equal(sameChatConsolidated.length, 1);
+    assert.equal(sameChatConsolidated[0].title, 'v2.6 版本上线测试跟进');
+    assert.equal(sameChatConsolidated[0].summary, '原始核心描述不应被修改');
+    assert.equal(sameChatConsolidated[0].evidence.length, 2);
+
+    // Append-Only timeline: NEVER splice older historical timestamps into middle of existing timeline
+    const appended = appendEvidenceChronologically(
+      [
+        { id: 't1', provider: 'wechat', chatId: 'c', chatName: 'G', sender: 'A', timestamp: 1000, text: 'first' },
+        { id: 't2', provider: 'wechat', chatId: 'c', chatName: 'G', sender: 'B', timestamp: 2000, text: 'second' },
+      ],
+      [
+        { id: 't-old', provider: 'wechat', chatId: 'c', chatName: 'G', sender: 'C', timestamp: 1500, text: 'older mid insert rejected' },
+        { id: 't3', provider: 'wechat', chatId: 'c', chatName: 'G', sender: 'D', timestamp: 2500, text: 'new bottom append' },
+      ],
+    );
+    assert.deepEqual(appended.map((e) => e.id), ['t1', 't2', 't3']);
 
     // Unrelated Chinese matters sharing date/filler words must NOT falsely merge
     const separated = consolidateSimilarMatters([
@@ -329,7 +367,7 @@ test('Proactive engine filters banter & blacklist, evolves timelines, appends ex
     assert.equal(idleRun.skipped, true);
     const traceAfterIdle = await engine.getTraceState();
     assert.equal(traceAfterIdle.traces.length, beforeIdleCount);
-    assert.match(traceAfterIdle.lastSkipNote, /无新增消息/);
+    assert.match(traceAfterIdle.lastSkipNote, /无有效新增消息/);
     const persistedTraces = await store.listTraces(10);
     assert.ok(persistedTraces.length >= 1);
 
@@ -347,6 +385,70 @@ test('Proactive engine filters banter & blacklist, evolves timelines, appends ex
     });
     assert.ok(Array.isArray(mcpProps.proposals));
 
+    await store.close();
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Strict self-relevance customPrompt blocks unmentioned third-party group todos and promo spam', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chatshub-selfrel-'));
+  try {
+    const store = await openAssistantStore(path.join(dir, 'assistant.db'));
+    const connectors = createConnectorManager(path.join(dir, 'connectors.json'), {
+      runScript: async () => ({}),
+    });
+    const prompt = '重点关注真实工作任务。一定是和我相关的，比如群消息@我的，我做了应答和回复的，我参与的，其余的一律不属于我的。';
+    connectors.updatePreferences({ customPrompt: prompt });
+    assert.equal(wantsStrictSelfRelevance(prompt), true);
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    const engine = createProactiveEngine({
+      assistantStore: store,
+      connectors,
+      modelStore: { list: () => ({ models: [], defaultId: '' }), get: () => null },
+      getWechat: () => ({
+        readyAt: 'wx-rel',
+        account: 'wxid_carlton',
+        service: {
+          ready: () => true,
+          profile: async () => ({ name: 'CarltonXu' }),
+          conversations: async () => ({
+            chats: [
+              { id: 'grp-other', name: 'imss 备份', isGroup: true, lastMessageTime: nowSec - 10 },
+              { id: 'dm-promo', name: '乐乐老师', isGroup: false, lastMessageTime: nowSec - 20 },
+              { id: 'grp-mine', name: 'OnePro 项目群', isGroup: true, lastMessageTime: nowSec - 30 },
+            ],
+          }),
+          messages: async (id) => {
+            if (id === 'grp-other') {
+              return {
+                ok: true,
+                messages: [{ id: 'm1', fromMe: false, senderName: 'David', timestamp: nowSec - 10, type: 'chat', body: '@郑凯少David 请确认今天KIO会议排期？' }],
+              };
+            }
+            if (id === 'dm-promo') {
+              return {
+                ok: true,
+                messages: [{ id: 'm2', fromMe: false, senderName: '乐乐老师', timestamp: nowSec - 20, type: 'chat', body: '双12活动大会员永久卡368元本周限时优惠，看看选哪个？' }],
+              };
+            }
+            return {
+              ok: true,
+              messages: [{ id: 'm3', fromMe: false, senderName: 'Carrol', timestamp: nowSec - 30, type: 'chat', body: '@CarltonXu 请确认下周上线清单' }],
+            };
+          },
+        },
+      }),
+      getWhatsapp: () => null,
+    });
+
+    const res = await engine.runCycle({ days: 3, force: false });
+    assert.equal(res.ok, true);
+    const all = res.snapshot.proposals;
+    assert.equal(all.some((p) => p.evidence?.some((e) => e.chatId === 'grp-other')), false);
+    assert.equal(all.some((p) => p.evidence?.some((e) => e.chatId === 'dm-promo')), false);
+    assert.equal(all.some((p) => p.evidence?.some((e) => e.chatId === 'grp-mine')), true);
     await store.close();
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
