@@ -13,7 +13,7 @@ window.bindWechatCredentials = ({
   change,
 }) => {
   let imageTestRun = 0, imageListRun = 0, imageListConnection, imageChats = [], imageToken, imageSaved = false, imageStorage = false;
-  let mediaSettingsRun = 0;
+  let mediaSettingsRun = 0, autoMediaBusy = false;
   let xorRun = 0, hasSavedXor = false, xorVisible = false;
 
   const concealWechatImageXorLocal = () => {
@@ -47,6 +47,8 @@ window.bindWechatCredentials = ({
     $('wxMediaResult').textContent = '测试后在此显示结果。';
     if (accountChanged) {
       mediaSettingsRun++; imageListRun++; imageListConnection = null; imageChats = []; imageStorage = imageSaved = hasSavedXor = false;
+      if ($('wxMediaAutoCancel')) $('wxMediaAutoCancel').hidden = true;
+      if ($('wxMediaAutoNote')) $('wxMediaAutoNote').textContent = '';
       $('wxMediaForm').hidden = $('wxMediaSavedKeys').hidden = $('wxMediaRevealXOR').hidden = true;
       $('wxMediaSavedAES').value = '';
       concealWechatImageXorLocal();
@@ -102,6 +104,8 @@ window.bindWechatCredentials = ({
       $('wxClearMedia').disabled = !imageSaved || mediaBusy;
       $('wxTestMedia').disabled = mediaBusy || !$('wxMediaChat').value;
       $('wxMediaSave').disabled = !imageStorage || mediaBusy || !imageToken;
+      if ($('wxMediaAutoDetect')) $('wxMediaAutoDetect').disabled = mediaBusy || autoMediaBusy || !r.connected || typeof window.bridge.wxMediaAuto !== 'function';
+      if ($('wxMediaAutoCancel')) $('wxMediaAutoCancel').hidden = !autoMediaBusy;
       $('wxMediaKeyState').textContent = r.configured ? (r.verified ? '已配置并验证' : '已配置') : r.saved ? '已保存，未加载' : '未配置';
       $('wxMediaKeyState').className = r.configured && r.verified ? 'is-ok' : '';
       $('wxMediaAccount').textContent = r.account || (r.connected ? '当前账号信息不可用' : '微信未连接');
@@ -139,6 +143,60 @@ window.bindWechatCredentials = ({
   $('wxMediaKind').onchange = () => drawImageChats();
   $('wxMediaChat').onchange = () => resetImageTest();
   for (const id of ['wxImageAES', 'wxImageXOR']) $(id).oninput = () => resetImageTest();
+
+  if ($('wxMediaAutoDetect')) {
+    $('wxMediaAutoDetect').onclick = async () => {
+      const connectionId = getStatus()?.connectionId;
+      if (!connectionId || getMediaBusy() || autoMediaBusy || typeof window.bridge.wxMediaAuto !== 'function') return;
+      resetImageTest();
+      const run = imageTestRun;
+      autoMediaBusy = true;
+      setMediaBusy(true);
+      $('wxMediaAutoDetect').disabled = true;
+      if ($('wxMediaAutoCancel')) $('wxMediaAutoCancel').hidden = false;
+      $('wxTestMedia').disabled = $('wxClearMedia').disabled = true;
+      const autoNote = $('wxMediaAutoNote');
+      if (autoNote) autoNote.textContent = window.bridge.platform === 'win32'
+        ? '正在从本机缓存推导图片密钥（若缓存未命中将自动扫描微信内存）…'
+        : '正在从本机微信缓存推导并验证图片密钥…';
+      const unsubscribe = typeof window.bridge.onWxMediaKeyStatus === 'function'
+        ? window.bridge.onWxMediaKeyStatus((ev) => {
+            if (autoMediaBusy && getStatus()?.connectionId === connectionId && ev?.connectionId === connectionId && ev.message && autoNote) {
+              autoNote.textContent = ev.message;
+            }
+          })
+        : () => {};
+      try {
+        const r = await window.bridge.wxMediaAuto({ connectionId, save: true });
+        if (run !== imageTestRun || getStatus()?.connectionId !== connectionId) return;
+        if (r?.ok) {
+          if (/^data:image\/(?:png|jpeg|gif|webp);base64,/.test(r.url || '')) {
+            $('wxMediaSample').src = r.url;
+            $('wxMediaSample').hidden = false;
+          }
+          $('wxMediaResult').textContent = '自动获取并验证通过 · 本机样本图片解码正常';
+          $('wxMediaNote').textContent = r.warning ? `已自动获取并应用图片密钥（${r.warning}）` : '已自动获取、验证并加密保存图片密钥。';
+          if (autoNote) autoNote.textContent = r.saved ? '已自动生成、验证并加密保存当前账号图片密钥。' : '已自动生成并验证图片密钥（仅本次会话生效）。';
+          onMediaUpdated();
+        } else {
+          if (autoNote) autoNote.textContent = r?.error || '未能自动获取图片密钥，请先在微信中打开一张图片后重试。';
+        }
+      } catch {
+        if (run === imageTestRun && autoNote) autoNote.textContent = '自动获取图片密钥未完成，请重试。';
+      } finally {
+        autoMediaBusy = false;
+        setMediaBusy(false);
+        unsubscribe();
+        if ($('wxMediaAutoCancel')) $('wxMediaAutoCancel').hidden = true;
+        void refreshMediaSettings();
+      }
+    };
+  }
+  if ($('wxMediaAutoCancel')) {
+    $('wxMediaAutoCancel').onclick = () => {
+      if (autoMediaBusy) void window.bridge.wxMediaAutoCancel?.(getStatus()?.connectionId);
+    };
+  }
 
   $('wxMediaForm').onsubmit = async (event) => {
     event.preventDefault();

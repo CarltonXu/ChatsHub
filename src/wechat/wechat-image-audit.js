@@ -24,28 +24,67 @@ async function readEntries(folder, within, limit, handle) {
     }
   } catch { /* A missing or unreadable cache is not an empty chat. */ }
 }
-function cacheLocations(root, home) {
-  const base = path.join(home,'Library','Containers','com.tencent.xinWeChat','Data');
+function cacheLocations(root, home, { platform = process.platform, env = process.env } = {}) {
   const dirs = new Map();
-  function add(scope, rel) { dirs.set(path.join(scope,...rel),scope); }
-  if (confined(base,root)) {
-    for (const rel of [ ['Documents','app_data','net','kvcomm'], ['Documents','xwechat','net','kvcomm'],
-      ['Library','Application Support','com.tencent.xinWeChat','net','kvcomm'], ['Library','Application Support','com.tencent.xinWeChat','xwechat','net','kvcomm'] ]) add(base,rel);
+  function add(scope, rel) {
+    if (!scope) return;
+    dirs.set(path.join(scope, ...rel), scope);
+  }
+  if (home) {
+    const base = path.join(home, 'Library', 'Containers', 'com.tencent.xinWeChat', 'Data');
+    for (const rel of [
+      ['Documents', 'app_data', 'net', 'kvcomm'],
+      ['Documents', 'xwechat', 'net', 'kvcomm'],
+      ['Library', 'Application Support', 'com.tencent.xinWeChat', 'net', 'kvcomm'],
+      ['Library', 'Application Support', 'com.tencent.xinWeChat', 'xwechat', 'net', 'kvcomm'],
+    ]) add(base, rel);
+  }
+  const normalizedRoot = String(root || '').replaceAll('\\', '/');
+  const verMatch = normalizedRoot.match(/^(.*\/com\.tencent\.xinWeChat\/(?:\d+\.\d+b\d+\.\d+|\d+\.\d+\.\d+))(\/|$)/i);
+  if (verMatch) {
+    const verBase = verMatch[1];
+    add(verBase, ['net', 'kvcomm']);
+    add(verBase, ['xwechat', 'net', 'kvcomm']);
   }
   const parts = root.split(path.sep), at = parts.lastIndexOf('xwechat_files');
   if (at > 0 && at === parts.length - 2) {
-    const parent = parts.slice(0,at).join(path.sep) || path.sep;
-    add(parent,['app_data','net','kvcomm']);
-    add(parent,['xwechat','net','kvcomm']);
+    const parent = parts.slice(0, at).join(path.sep) || path.sep;
+    add(parent, ['app_data', 'net', 'kvcomm']);
+    add(parent, ['xwechat', 'net', 'kvcomm']);
+  }
+  if (platform === 'win32') {
+    const roaming = env?.APPDATA;
+    const local = env?.LOCALAPPDATA;
+    if (roaming) {
+      const tencentRoaming = path.join(roaming, 'Tencent');
+      add(tencentRoaming, ['xwechat', 'net', 'kvcomm']);
+      add(tencentRoaming, ['xwechat_files', 'app_data', 'net', 'kvcomm']);
+    }
+    if (local) {
+      const tencentLocal = path.join(local, 'Tencent');
+      add(tencentLocal, ['xwechat', 'net', 'kvcomm']);
+      add(tencentLocal, ['xwechat_files', 'app_data', 'net', 'kvcomm']);
+      add(tencentLocal, ['WeChat', 'xwechat', 'net', 'kvcomm']);
+    }
+    let cursor = root;
+    for (let depth = 0; cursor && depth < 6; depth++) {
+      add(cursor, ['net', 'kvcomm']);
+      add(cursor, ['app_data', 'net', 'kvcomm']);
+      add(cursor, ['xwechat', 'net', 'kvcomm']);
+      const parent = path.dirname(cursor);
+      if (parent === cursor) break;
+      cursor = parent;
+    }
   }
   return dirs;
 }
 
-async function readHints(root,home) {
+async function readHints(root, home, envOpts, signal) {
   const hints = new Set();
-  for (const [dir,scope] of cacheLocations(root,home)) {
-    await readEntries(dir,scope,6000,(item) => {
-      if (hints.size >= 192) return false;
+  for (const [dir, scope] of cacheLocations(root, home, envOpts)) {
+    signal?.throwIfAborted();
+    await readEntries(dir, scope, 6000, (item) => {
+      if (signal?.aborted || hints.size >= 192) return false;
       if (!item.isFile()) return;
       const m = /^key_(\d{1,10})_.+\.statistic$/i.exec(item.name);
       const n = Number(m?.[1]);
@@ -58,30 +97,44 @@ async function accountDirs(root, segments) {
   try { const dir = await fs.realpath(path.join(root,...segments)); return confined(root,dir) && (await fs.stat(dir)).isDirectory() ? dir : null; }
   catch { return null; }
 }
-async function samplesAt(root, dirs) {
+async function samplesAt(root, dirs, maxSamples = 8, signal) {
   const thumbnails = [], others = [];
   const queue = dirs.filter(Boolean).map((dir)=>({dir,depth:0}));
   const visited = new Set();
-  for (let scanned = 0; queue.length && scanned < 240 && thumbnails.length < 32; scanned++) {
+  for (let scanned = 0; queue.length && scanned < 1200 && thumbnails.length < 64; scanned++) {
+    signal?.throwIfAborted();
     const {dir,depth} = queue.shift();
     if (visited.has(dir)) continue;
     visited.add(dir);
     await readEntries(dir,root,2400,(entry,file)=> {
-      if (entry.isDirectory() && depth < 5 && queue.length < 500) queue.push({dir:file,depth:depth+1});
+      if (signal?.aborted) return false;
+      if (entry.isDirectory() && depth < 5 && queue.length < 2000) queue.push({dir:file,depth:depth+1});
       if (entry.isFile() && /\.dat$/i.test(entry.name)) {
         const list = /(?:_t|_t_m|_b|_thumb|\.thumb)\.dat$/i.test(entry.name) ? thumbnails : others;
-        if (list.length < 32) list.push(file);
+        if (list.length < 64) list.push(file);
       }
     });
   }
+  signal?.throwIfAborted();
+  const sortByMtimeDesc = async (files) => {
+    const withTime = await Promise.all(files.map(async (file) => {
+      try { return { file, mtime: (await fs.stat(file)).mtimeMs }; }
+      catch { return { file, mtime: 0 }; }
+    }));
+    withTime.sort((a, b) => b.mtime - a.mtime);
+    return withTime.map((item) => item.file);
+  };
+  const ordered = [...await sortByMtimeDesc(thumbnails), ...await sortByMtimeDesc(others)];
   const samples = [];
   let bytes = 0;
-  for (const file of [...thumbnails,...others]) {
-    if (samples.length >= 8 || bytes >= 12 * 1024 ** 2) break;
+  for (const file of ordered) {
+    signal?.throwIfAborted();
+    if (samples.length >= maxSamples || bytes >= 12 * 1024 ** 2) break;
     let handle;
     try {
       const canonical = await fs.realpath(file);
-      if (!confined(root,canonical) || !/^(?:msg\/attach|cache)\//i.test(path.relative(root,canonical))) continue;
+      const rel = path.relative(root, canonical).replaceAll('\\', '/');
+      if (!confined(root, canonical) || !/^(?:msg\/attach|cache)\//i.test(rel)) continue;
       handle = await fs.open(canonical, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
       const st = await handle.stat();
       if (!st.isFile() || st.size < 31 || st.size > CAP || bytes + st.size > 16 * 1024 ** 2) continue;
@@ -106,12 +159,13 @@ function* candidateKeys(root, account, hints) {
     yield { aes: createHash('md5').update(`${code}${id}`).digest('hex').slice(0,16), xor: String(code & 255) };
   }
 }
-function matchesHeader(sample, key) {
+function matchesHeader(sample, key, { allowWxgf = false } = {}) {
   try {
     const aes = createDecipheriv('aes-128-ecb',key,null); aes.setAutoPadding(false);
     const head = aes.update(sample.subarray(15,31));
     return head.subarray(0,3).toString('hex') === 'ffd8ff' || head.subarray(0,8).toString('hex') === '89504e470d0a1a0a'
-      || /^GIF8[79]a$/.test(head.toString('ascii',0,6)) || (head.toString('ascii',0,4) === 'RIFF' && head.toString('ascii',8,12) === 'WEBP');
+      || /^GIF8[79]a$/.test(head.toString('ascii',0,6)) || (head.toString('ascii',0,4) === 'RIFF' && head.toString('ascii',8,12) === 'WEBP')
+      || (allowWxgf && head.toString('ascii',0,4) === 'wxgf');
   } catch { return false; }
 }
 function safeDimensions(mime, bytes) {
@@ -153,9 +207,51 @@ function checkDecoded(url) {
   return false;
 }
 
-async function auditWechatImages(root, { account, home, action, keys, isPreviewable = checkDecoded }) {
+function inferXorFromSamples(samples) {
+  const votes = new Map();
+  let hasXorTail = false;
+  for (const data of samples) {
+    if (!Buffer.isBuffer(data) || data.length < 31) continue;
+    const xorSize = data.readUInt32LE(10);
+    if (xorSize < 2) continue;
+    hasXorTail = true;
+    const x = data[data.length - 2];
+    const y = data[data.length - 1];
+    const k = x ^ 0xff;
+    if (k === (y ^ 0xd9)) {
+      votes.set(k, (votes.get(k) || 0) + 1);
+    }
+  }
+  let best = null;
+  let bestCount = 0;
+  for (const [k, count] of votes) {
+    if (count > bestCount) {
+      best = k;
+      bestCount = count;
+    }
+  }
+  if (best !== null) return best;
+  return hasXorTail ? null : 0;
+}
+
+async function findImageScanTemplate(root, signal) {
+  const [attachments, cache] = await Promise.all([accountDirs(root, ['msg', 'attach']), accountDirs(root, ['cache'])]);
+  const samples = await samplesAt(root, [cache, attachments], 32, signal);
+  signal?.throwIfAborted();
+  const first = samples.find((data) => Buffer.isBuffer(data) && data.length >= 31 && data.subarray(0, 6).equals(V4));
+  return {
+    ciphertextHex: first ? first.subarray(15, 31).toString('hex') : null,
+    xorHint: inferXorFromSamples(samples),
+    sampleCount: samples.length,
+    attachments: !!attachments,
+    cache: !!cache,
+  };
+}
+
+async function auditWechatImages(root, { account, home, action, keys, platform = process.platform, env = process.env, isPreviewable = checkDecoded, signal }) {
   const [attachments,cache] = await Promise.all([accountDirs(root,['msg','attach']),accountDirs(root,['cache'])]);
-  const [hints,samples] = await Promise.all([readHints(root,home),samplesAt(root,[cache,attachments])]);
+  const [hints,samples] = await Promise.all([readHints(root, home, { platform, env }, signal), samplesAt(root, [cache, attachments], 8, signal)]);
+  signal?.throwIfAborted();
   const resources = { attachments: !!attachments, cache: !!cache, hintCount: hints.size, sampleCount: samples.length };
   if (action === 'inspect') return { resources };
   if (action === 'detect' && !hints.size) return { resources, problem: 'media_no_hints' };
@@ -169,7 +265,12 @@ async function auditWechatImages(root, { account, home, action, keys, isPreviewa
     for (const sample of samples) { const url = validate(sample, keys); if (url) return { resources, url }; }
     return { resources, problem: 'media_unverified' };
   }
+  let checked = 0;
   for (const keys of candidateKeys(root,account,hints)) {
+    if (signal && checked++ % 32 === 0) {
+      await new Promise((resolve) => setImmediate(resolve));
+      signal.throwIfAborted();
+    }
     const aes = Buffer.from(keys.aes,'ascii');
     try {
       for (const sample of samples) if (validate(sample,{aes,xor:Number(keys.xor)})) return { resources, keys };
@@ -177,4 +278,4 @@ async function auditWechatImages(root, { account, home, action, keys, isPreviewa
   }
   return { resources, problem: 'media_unverified' };
 }
-module.exports = { auditWechatImages };
+module.exports = { auditWechatImages, findImageScanTemplate, cacheLocations, readHints, inferXorFromSamples };

@@ -308,3 +308,64 @@ test('WhatsApp Desktop onboarding is available on macOS without decryption and h
   assert.deepEqual(events,['whatsapp']);
   assert.deepEqual(calls,[['setSource','desktop'],['disk'],['chooseDesktopDb'],['probeDesktop']]);
 });
+
+test('WeChat onboarding runs automatic image key step, supports retry and skip on macOS and Windows', async () => {
+  for (const platform of ['darwin', 'win32']) {
+    let mediaAttempts = 0;
+    const mediaCalls = [];
+    const { get, events } = richFixture(platform, {
+      wxDiscover: async () => ({ accounts: ['账号 A'], hasRuntime: true, autoKeySupported: true, secureStorage: true }),
+      wxEnvironment: async () => platform === 'darwin'
+        ? ({ host: { platform: 'darwin', clientRunning: true }, sipStatus: 'disabled', macKeyFlow: 'apple-silicon' })
+        : ({ host: { platform: 'win32', clientRunning: true }, windowsRuntime: { readerReady: true, keyHelperReady: true } }),
+      wxAutoKey: async () => ({ ok: true, connected: true, connectionId: 'cid-1' }),
+      wxMediaStatus: async () => ({ ok: true, connected: true, configured: false, verified: false }),
+      wxMediaAuto: async (input) => {
+        mediaCalls.push(input);
+        mediaAttempts += 1;
+        if (mediaAttempts === 1) {
+          return { ok: false, code: 'media_no_sample', error: '请先在微信中打开一张图片' };
+        }
+        return { ok: true, verified: true, saved: true, url: 'data:image/png;base64,iVBORw0KGgo=' };
+      },
+    });
+    get('wechat').onclick();
+    await get('wizardDiscover').onclick();
+    await get('wizardNext').onclick();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await get('wizardAutoKeyBtn').onclick();
+    assert.equal(get('media').hidden, false);
+    assert.equal(get('wizardMediaRetry').hidden, false);
+    assert.equal(get('wizardMediaSkip').hidden, false);
+    assert.equal(get('done').hidden, true);
+    assert.equal(mediaCalls.length, 1);
+
+    await get('wizardMediaRetry').onclick();
+    assert.equal(mediaCalls.length, 2);
+    assert.equal(get('wizardMediaNext').hidden, false);
+    assert.equal(get('wizardMediaSample').hidden, false);
+    get('wizardMediaNext').onclick();
+    assert.equal(get('done').hidden, false);
+    assert.match(get('wizardDoneText').textContent, /图片解密密钥已自动配置/);
+    get('wizardFinish').onclick();
+    assert.deepEqual(events, ['wechat']);
+  }
+
+  let canceled = false;
+  const skipFlow = richFixture('win32', {
+    wxDiscover: async () => ({ accounts: ['账号 B'], hasRuntime: true, autoKeySupported: true, secureStorage: true }),
+    wxAutoKey: async () => ({ ok: true, connected: true, connectionId: 'cid-2' }),
+    wxMediaStatus: async () => ({ ok: true, connected: true, configured: false, verified: false }),
+    wxMediaAuto: async () => ({ ok: false, code: 'media_no_hints', error: '未命中缓存' }),
+    wxMediaAutoCancel: async () => { canceled = true; return { ok: true }; },
+  });
+  skipFlow.get('wechat').onclick();
+  await skipFlow.get('wizardDiscover').onclick();
+  await skipFlow.get('wizardNext').onclick();
+  await skipFlow.get('wizardAutoKeyBtn').onclick();
+  assert.equal(skipFlow.get('media').hidden, false);
+  skipFlow.get('wizardMediaSkip').onclick();
+  assert.equal(canceled, false);
+  assert.equal(skipFlow.get('done').hidden, false);
+  assert.match(skipFlow.get('wizardDoneText').textContent, /图片解密暂未配置/);
+});

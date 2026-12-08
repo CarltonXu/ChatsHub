@@ -9,10 +9,11 @@ function createSourceWizard({ document, bridge, onFinish, onSkip }) {
   const supportsAutoPlatform = mac || win;
   const supportsDesktopMode = mac && typeof bridge.setSource === 'function';
   let panel = 'choose', provider, lastWhatsApp;
-  let busy = false, autoKeyBusy = false, canRemember = false;
+  let busy = false, autoKeyBusy = false, mediaAutoBusy = false, canRemember = false;
   let autoKeySupported = supportsAutoPlatform && typeof bridge.wxAutoKey === 'function';
   let denied = false, connected = false, desktopDenied = false, waLaunchPending = false;
   let hostEnv = null, checkingEnv = false, keyTab = 'auto', waMode = 'web';
+  let mediaConnectionId = null, mediaConfigured = false, mediaResult = null, pendingWxWarning = '';
 
   const setHidden = (id, value) => {
     const el = $(id);
@@ -419,7 +420,7 @@ function createSourceWizard({ document, bridge, onFinish, onSkip }) {
 
   function updateControls() {
     setHidden('wizardPermission', !mac || !denied || panel !== 'account');
-    setHidden('wizardBack', panel === 'choose' || panel === 'done');
+    setHidden('wizardBack', panel === 'choose' || panel === 'media' || panel === 'done');
     setHidden('wizardSkip', panel === 'done');
 
     const isScanPanel = panel === 'scan';
@@ -473,6 +474,28 @@ function createSourceWizard({ document, bridge, onFinish, onSkip }) {
     }
 
     setHidden('wizardAutoCancel', !activeAutoPane || !autoKeyBusy);
+    if (panel === 'media') {
+      const badge = $('wizardMediaBadge');
+      const ok = mediaConfigured;
+      const failed = !mediaAutoBusy && !ok && mediaResult && mediaResult.ok === false;
+      if (badge) {
+        badge.textContent = mediaAutoBusy ? '获取中' : ok ? '已自动配置' : failed ? '待重试' : '检测中';
+        toggleClass(badge, 'is-ready', ok);
+        toggleClass(badge, 'is-warn', failed);
+      }
+      setHidden('wizardMediaNext', !ok);
+      setHidden('wizardMediaRetry', mediaAutoBusy || ok);
+      setHidden('wizardMediaCancel', !mediaAutoBusy);
+      setHidden('wizardMediaSkip', ok);
+      const retryBtn = $('wizardMediaRetry');
+      if (retryBtn) retryBtn.disabled = busy || mediaAutoBusy;
+      const nextBtn = $('wizardMediaNext');
+      if (nextBtn) nextBtn.disabled = busy || mediaAutoBusy || !ok;
+      const cancelBtn = $('wizardMediaCancel');
+      if (cancelBtn) cancelBtn.disabled = !mediaAutoBusy;
+      const skipBtn = $('wizardMediaSkip');
+      if (skipBtn) skipBtn.disabled = ok;
+    }
     setText(
       'wizardKeyHint',
       showAuto
@@ -507,6 +530,7 @@ function createSourceWizard({ document, bridge, onFinish, onSkip }) {
       choose: ['1 / 3 · 选择来源', '欢迎使用 ChatsHub'],
       account: ['2 / 3 · 环境与账号', '连接微信'],
       key: [autoKeySupported ? '3 / 3 · 获取密钥并连接' : '3 / 3 · 验证连接', autoKeySupported ? '连接微信数据库' : '填写数据库密钥'],
+      media: ['3 / 3 · 自动配置图片解密', '配置图片解密'],
       scan: [waMode === 'desktop' && supportsDesktopMode ? '2 / 3 · Mac 桌面端（无需解密）' : '2 / 3 · 手机扫码', waMode === 'desktop' && supportsDesktopMode ? '连接 WhatsApp Desktop' : '连接 WhatsApp'],
       done: ['3 / 3 · 配置完成', '已连接'],
     }[next];
@@ -522,7 +546,7 @@ function createSourceWizard({ document, bridge, onFinish, onSkip }) {
     if (busy || !dialog.open) return;
     busy = true;
     const controls = [...dialog.querySelectorAll('button, input, select')].filter(
-      el => !el.disabled && el !== $('wizardAutoCancel') && el !== $('wizardSkip')
+      el => !el.disabled && el !== $('wizardAutoCancel') && el !== $('wizardMediaCancel') && el !== $('wizardMediaSkip') && el !== $('wizardSkip')
     );
     controls.forEach(el => { el.disabled = true; });
     let nextFocus;
@@ -545,8 +569,101 @@ function createSourceWizard({ document, bridge, onFinish, onSkip }) {
       : waMode === 'desktop'
         ? 'WhatsApp Desktop 本机数据库'
         : 'WhatsApp Web';
-    setText('wizardDoneText', `已验证 ${sourceLabel} 连接。你也可以稍后在设置里添加另一个来源。`);
+    const mediaSuffix = provider === 'wechat' && typeof bridge.wxMediaAuto === 'function'
+      ? (mediaConfigured ? '图片解密密钥已自动配置，聊天图片可直接显示。' : '图片解密暂未配置，可稍后在「设置 → 数据源 → 高级设置 → 图片解密」中自动获取。')
+      : '你也可以稍后在设置里添加另一个来源。';
+    setText('wizardDoneText', `已验证 ${sourceLabel} 连接。${mediaSuffix}`);
     show('done', warning || '');
+  }
+
+  async function performMediaAutoDetect() {
+    if (!mediaConnectionId || typeof bridge.wxMediaAuto !== 'function') {
+      ready(pendingWxWarning);
+      return;
+    }
+    mediaAutoBusy = true;
+    mediaConfigured = false;
+    mediaResult = null;
+    setHidden('wizardMediaPreviewWrap', true);
+    const sample = $('wizardMediaSample');
+    if (sample) { sample.hidden = true; sample.removeAttribute?.('src'); }
+    setText(
+      'wizardMediaDesc',
+      mac
+        ? '正在扫描本机微信缓存（kvcomm）与图片样本，自动生成并验证图片密钥…'
+        : '正在从本机缓存推导图片密钥；若缓存未命中，将自动扫描运行中的微信内存…'
+    );
+    updateControls();
+    const unsubscribe = typeof bridge.onWxMediaKeyStatus === 'function'
+      ? bridge.onWxMediaKeyStatus((ev) => {
+          if (mediaAutoBusy && dialog.open && ev?.connectionId === mediaConnectionId && ev.message) setText('wizardMediaDesc', ev.message);
+        })
+      : () => {};
+    try {
+      const res = await bridge.wxMediaAuto({ connectionId: mediaConnectionId, save: true });
+      if (!dialog.open || panel !== 'media') return;
+      mediaResult = res;
+      if (res?.ok) {
+        mediaConfigured = true;
+        setText(
+          'wizardMediaDesc',
+          res.warning
+            ? `已自动生成并验证图片密钥（${res.warning}）。`
+            : '已自动生成、验证并加密保存图片密钥，聊天中的加密图片可直接查看。'
+        );
+        if (sample && /^data:image\/(?:png|jpeg|gif|webp);base64,/.test(res.url || '')) {
+          sample.src = res.url;
+          sample.hidden = false;
+          setHidden('wizardMediaPreviewWrap', false);
+        }
+        note(pendingWxWarning || '');
+        return $('wizardMediaNext');
+      }
+      const errText = res?.error || '未能自动生成图片密钥。请先在微信中打开 1-2 张图片大图后再试。';
+      setText('wizardMediaDesc', `${errText}\n如暂不需要查看图片，可点击下方「跳过」。`);
+      note('');
+      return $('wizardMediaRetry');
+    } catch {
+      mediaResult = { ok: false };
+      if (dialog.open && panel === 'media') {
+        setText('wizardMediaDesc', '自动获取图片密钥未完成。请先在微信中打开一张图片后重试，或点击「跳过」。');
+      }
+      return $('wizardMediaRetry');
+    } finally {
+      mediaAutoBusy = false;
+      unsubscribe();
+      if (dialog.open) updateControls();
+    }
+  }
+
+  async function enterWechatAfterDbConnect(result) {
+    mediaConfigured = false;
+    mediaResult = null;
+    mediaConnectionId = result?.connectionId || null;
+    pendingWxWarning = result?.warning || '';
+    if (typeof bridge.wxMediaAuto !== 'function') {
+      ready(result?.warning);
+      return;
+    }
+    if (!mediaConnectionId && typeof bridge.wxStatus === 'function') {
+      try { mediaConnectionId = (await bridge.wxStatus())?.connectionId || null; } catch {}
+    }
+    if (!mediaConnectionId) {
+      ready(result?.warning);
+      return;
+    }
+    if (typeof bridge.wxMediaStatus === 'function') {
+      try {
+        const st = await bridge.wxMediaStatus(mediaConnectionId, true);
+        if (st?.configured && st?.verified) {
+          mediaConfigured = true;
+          ready(result?.warning);
+          return;
+        }
+      } catch {}
+    }
+    show('media', result?.warning || '');
+    return await performMediaAutoDetect();
   }
 
   function choose(providerName) {
@@ -677,7 +794,10 @@ function createSourceWizard({ document, bridge, onFinish, onSkip }) {
         : () => {};
       try {
         const result = await bridge.wxAutoKey(Number($('wizardAccount').value), canRemember && $('wizardRemember').checked);
-        if (result?.ok && result.connected) { ready(result.warning); return; }
+        if (result?.ok && result.connected) {
+          autoKeyBusy = false;
+          return await enterWechatAfterDbConnect(result);
+        }
         if (result?.code === 'permission_denied') { show('account'); accountError(result); return; }
         note(result?.error || '未能自动获取数据库密钥，可尝试手动填写密钥。', true);
       } finally {
@@ -700,11 +820,27 @@ function createSourceWizard({ document, bridge, onFinish, onSkip }) {
       $('wizardKey').value = '';
       note('正在验证数据库…');
       const result = await bridge.wxOpen(Number($('wizardAccount').value), key, canRemember && $('wizardRemember').checked);
-      if (result?.ok && result.connected) ready(result.warning);
+      if (result?.ok && result.connected) return await enterWechatAfterDbConnect(result);
       else if (result?.code === 'permission_denied') { show('account'); accountError(result); }
       else note(result?.error || '验证未通过，请检查账号与密钥。', true);
     });
   };
+
+  if ($('wizardMediaRetry')) {
+    $('wizardMediaRetry').onclick = () => work(() => performMediaAutoDetect());
+  }
+  if ($('wizardMediaCancel')) {
+    $('wizardMediaCancel').onclick = () => { if (mediaAutoBusy) void bridge.wxMediaAutoCancel?.(mediaConnectionId); };
+  }
+  if ($('wizardMediaNext')) {
+    $('wizardMediaNext').onclick = () => { if (!mediaAutoBusy) ready(pendingWxWarning); };
+  }
+  if ($('wizardMediaSkip')) {
+    $('wizardMediaSkip').onclick = () => {
+      if (mediaAutoBusy) void bridge.wxMediaAutoCancel?.(mediaConnectionId);
+      ready(pendingWxWarning);
+    };
+  }
 
   if ($('wizardWaTabWeb')) {
     $('wizardWaTabWeb').onclick = () => {
@@ -823,7 +959,8 @@ function createSourceWizard({ document, bridge, onFinish, onSkip }) {
 
   function close(finish) {
     if (autoKeyBusy && !finish) void bridge.wxAutoKeyCancel?.();
-    if ((busy && !autoKeyBusy) || !dialog.open || finish !== connected) return;
+    if (mediaAutoBusy) void bridge.wxMediaAutoCancel?.(mediaConnectionId);
+    if ((busy && !autoKeyBusy && !mediaAutoBusy) || !dialog.open || finish !== connected) return;
     $('wizardKey').value = '';
     dialog.close();
     if (finish) onFinish(provider); else onSkip();
@@ -836,8 +973,10 @@ function createSourceWizard({ document, bridge, onFinish, onSkip }) {
   return {
     open() {
       if (dialog.open) return;
-      connected = denied = desktopDenied = autoKeyBusy = checkingEnv = waLaunchPending = false;
+      connected = denied = desktopDenied = autoKeyBusy = mediaAutoBusy = mediaConfigured = checkingEnv = waLaunchPending = false;
       hostEnv = null;
+      mediaConnectionId = mediaResult = null;
+      pendingWxWarning = '';
       keyTab = 'auto';
       waMode = 'web';
       setText('wizardWaChooseTitle', supportsDesktopMode ? 'WhatsApp · 网页扫码 / 桌面库' : 'WhatsApp · 网页扫码');

@@ -10,7 +10,8 @@ const { safeWebUrl } = require('./wechat-rich');
 const {decodeVoiceInWorker}=require('./wechat-voice');
 const {transcribeWechatVoice}=require('./wechat-transcribe');
 const { inspectWechatHost, readSipStatus } = require('./wechat-preflight');
-const { getWindowsDrives, scanWindowsDbRoots, getWindowsRootCandidates, inspectWindowsKeyEnvironment, startWindowsAutoKey } = require('./wechat-key');
+const { getWindowsDrives, scanWindowsDbRoots, getWindowsRootCandidates, inspectWindowsKeyEnvironment, startWindowsAutoKey, startWindowsImageKeyScan } = require('./wechat-key');
+const { findImageScanTemplate } = require('./wechat-image-audit');
 const { getMacArchSnapshot, getIntelEnvironmentStatus, installIntelKeyRuntime, startMacAutoKey } = require('./wechat-key-mac');
 
 // Watch directories, not individual files: SQLite may replace or create WALs.
@@ -29,13 +30,13 @@ function watchWechatChanges(directory, notify, watchDirectory = watch) {
   return () => { for (const watcher of watchers) watcher.close(); };
 }
 
-function registerWechat({ ipcMain, dialog, window, shell, registry, resources, credentials, mediaCredentials, videos, stickers, validateMediaSample, documentsDir, userDataDir, logDir, platform = process.platform, logLine = () => {}, autoKey = startWindowsAutoKey, macAutoKey = startMacAutoKey, onKeyStatus = () => {}, onSearchProgress = () => {}, onStatus = () => {}, onChange = () => {}, onShareChange = () => {}, onVoiceTranscript = () => {}, openSource = createWechatSource }) {
+function registerWechat({ ipcMain, dialog, window, shell, registry, resources, credentials, mediaCredentials, videos, stickers, validateMediaSample, documentsDir, userDataDir, logDir, platform = process.platform, logLine = () => {}, autoKey = startWindowsAutoKey, winImageKey = startWindowsImageKeyScan, macAutoKey = startMacAutoKey, onKeyStatus = () => {}, onMediaKeyStatus = () => {}, onSearchProgress = () => {}, onStatus = () => {}, onChange = () => {}, onShareChange = () => {}, onVoiceTranscript = () => {}, openSource = createWechatSource }) {
   let source, unregister, accounts = [], busy = false, closing = false, connectionId = null, unreadAccount = null;
   let restoreState='idle',restoreError=null,restoreStarted=false,permissionDenied=false;
   const denied=e=>['EACCES','EPERM','permission_denied'].includes(e?.code||e?.message);
   let mediaAudit, mediaDraft, mediaProof, keyProof, activeDirectory;
   let historySearch, configuredRoot, selecting = false, closingSearch = Promise.resolve();
-  let autoKeyJob = null, cachedWinRoots = null;
+  let autoKeyJob = null, mediaAutoJob = null, cachedWinRoots = null;
   function stopHistorySearch(job=historySearch) {
     if(!job)return Promise.resolve();
     if(historySearch===job)historySearch=null;
@@ -129,6 +130,7 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
     media_no_hints: '本机缓存没有可用的图片检测线索。可在微信里打开这个账号近期的图片后再试，或手动配置。',
     media_no_sample: '没有在当前账号找到可验证的加密图片样本。请先在微信打开一张近期图片再试。',
     media_unverified: '未能解开支持的样本；可能是密钥不匹配、样本损坏或格式不同。没有替换现有密钥。',
+    media_canceled: '已取消图片密钥检测。没有替换现有密钥。',
     image_key_required: '此图片需要该微信账号的图片密钥。',
     image_key_invalid: '图片密钥或附件校验失败。',
     image_key_format: 'AES 图片密钥必须为 16 个可见 ASCII 字符；XOR 值须为 0–255 或 0x00–0xFF。',
@@ -176,6 +178,7 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
   const unshare = () => { unregister?.(); unregister = null; };
   let stopWatching, changeTimer, nativeMonitor;
   const close = async () => {
+    mediaAutoJob?.cancel();
     stopWatching?.(); stopWatching = null;
     const monitor=nativeMonitor;nativeMonitor=null;
     clearTimeout(changeTimer); changeTimer = null;
@@ -708,6 +711,131 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
     if (!expected || expected !== connectionId || !source?.ready()) return stale();
     const saved = mediaCredentials?.read(source.mediaAccount());
     return typeof saved?.xor === 'string' && saved.xor !== '' ? { ok: true, xor: saved.xor } : { ok: false };
+  });
+  handle('bridge:wx-media-auto-cancel', (_event, expected) => {
+    if (!expected || expected !== connectionId) return stale();
+    if (mediaAutoJob?.connectionId === expected) mediaAutoJob.cancel();
+    return { ok: true };
+  });
+  handle('bridge:wx-media-auto', async (_event, input) => {
+    if (!source || !input?.connectionId || input.connectionId !== connectionId) return stale();
+    const current = source;
+    if (mediaAudit === current || mediaAutoJob) return { ok: false, error: '图片检测正在运行，请稍等。' };
+    mediaAudit = current;
+    const controller = new AbortController();
+    const { signal } = controller;
+    let helper;
+    const operation = { connectionId, cancel() {
+      if (signal.aborted) return;
+      controller.abort();
+      helper?.cancel();
+    } };
+    mediaAutoJob = operation;
+    const interruption = () => {
+      if (closing || source !== current || operation.connectionId !== connectionId) return stale();
+      if (signal.aborted) return { ok: false, code: 'media_canceled', error: failure.media_canceled };
+      return null;
+    };
+    const emitMediaStatus = (phase, message) => {
+      if (!interruption()) {
+        onMediaKeyStatus({ phase, message, connectionId: operation.connectionId });
+      }
+    };
+    try {
+      emitMediaStatus('scanning', '正在从本机缓存推导图片密钥…');
+      const detectRes = await read((s) => s.auditImages('detect', validateMediaSample, undefined, signal));
+      let interrupted = interruption();
+      if (interrupted) return interrupted;
+      if (detectRes?.ok === false && !detectRes.problem) return detectRes;
+
+      let foundKeys = detectRes?.keys || null;
+      let resourcesReport = detectRes?.resources || null;
+      if (!foundKeys && platform === 'win32' && input.localOnly !== true) {
+        if (detectRes?.problem === 'media_no_sample') {
+          return { ok: false, code: 'media_no_sample', resources: resourcesReport, error: failure.media_no_sample };
+        }
+        emitMediaStatus('scanning', '本机缓存未命中，准备扫描微信内存中的图片密钥…');
+        const tpl = await read((s) => typeof s.findImageScanTemplate === 'function'
+          ? s.findImageScanTemplate(signal)
+          : findImageScanTemplate(s.mediaAccount(), signal));
+        interrupted = interruption();
+        if (interrupted) return interrupted;
+        if (tpl?.ok === false) return tpl;
+        if (!tpl?.ciphertextHex) {
+          return { ok: false, code: 'media_no_sample', resources: resourcesReport, error: failure.media_no_sample };
+        }
+        if (!Number.isInteger(tpl.xorHint)) {
+          return {
+            ok: false,
+            code: 'media_xor_missing',
+            resources: resourcesReport,
+            error: '未能从本机图片模板推导出 XOR 值，请先在微信中打开 2-3 张不同图片大图后再试。',
+          };
+        }
+        helper = winImageKey({
+          resources,
+          ciphertextHex: tpl.ciphertextHex,
+          timeoutMs: 60000,
+          onStatus: (message, raw) => emitMediaStatus(raw?.phase || 'scanning_image', message),
+        });
+        let scanned;
+        try { scanned = await helper.promise; }
+        finally { helper = null; }
+        interrupted = interruption();
+        if (interrupted) return interrupted;
+        if (!scanned?.ok || !scanned.aes) {
+          return {
+            ok: false,
+            code: scanned?.code || 'timeout',
+            resources: resourcesReport,
+            error: scanned?.error || '未能从微信内存获取图片密钥。',
+          };
+        }
+        foundKeys = { aes: scanned.aes, xor: String(tpl.xorHint) };
+      }
+      if (!foundKeys) {
+        const problemCode = detectRes?.problem || 'media_unverified';
+        return { ok: false, code: problemCode, resources: resourcesReport, error: failure[problemCode] || failure.media_unverified };
+      }
+      const verifyRes = await read((s) => s.auditImages('test', validateMediaSample, foundKeys, signal));
+      interrupted = interruption();
+      if (interrupted) return interrupted;
+      if (verifyRes?.ok === false && !verifyRes.problem) return verifyRes;
+      resourcesReport = verifyRes?.resources || resourcesReport;
+      if (verifyRes?.problem || !verifyRes?.url) {
+        const problemCode = verifyRes?.problem || 'media_unverified';
+        return { ok: false, code: problemCode, resources: resourcesReport, error: failure[problemCode] || failure.media_unverified };
+      }
+      const previewUrl = verifyRes.url;
+
+      if (input.save !== false) {
+        current.setImageKeys(foundKeys.aes, foundKeys.xor, true);
+        let saved = false;
+        let warning;
+        if (mediaCredentials?.available()) {
+          try {
+            mediaCredentials.save(current.mediaAccount(), { ...foundKeys, verified: true, verifiedAt: new Date().toISOString() });
+            saved = true;
+          } catch {
+            warning = failure.secure_storage_unavailable;
+          }
+        } else {
+          warning = failure.secure_storage_unavailable;
+        }
+        mediaProof = mediaDraft = null;
+        logLine(`[wechat] 图片密钥已自动获取并验证${saved ? '（已加密保存）' : '（仅本次会话生效）'}`);
+        return { ok: true, verified: true, saved, url: previewUrl, resources: resourcesReport, ...(warning ? { warning } : {}) };
+      }
+
+      mediaProof = null;
+      stageDraft(foundKeys);
+      return { ok: true, verified: true, saved: false, draft: true, url: previewUrl, resources: resourcesReport };
+    } catch {
+      return interruption() || { ok: false, code: 'media_unverified', error: failure.media_unverified };
+    } finally {
+      if (mediaAutoJob === operation) mediaAutoJob = null;
+      if (mediaAudit === current) mediaAudit = null;
+    }
   });
   handle('bridge:wx-media-audit', async (_event, input) => {
     if (!source || !input?.connectionId || input.connectionId !== connectionId) return { ok: false, error: '微信来源已切换。' };

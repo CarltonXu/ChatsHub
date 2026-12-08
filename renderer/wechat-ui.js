@@ -330,6 +330,28 @@ function bindWechat() {
     showMode(true);
     $('wxAccount').focus();
   };
+  async function autoSetupMediaAfterConnect(connectionId) {
+    if (!connectionId || typeof window.bridge.wxMediaAuto !== 'function') return null;
+    try {
+      if (typeof window.bridge.wxMediaStatus === 'function') {
+        const st = await window.bridge.wxMediaStatus(connectionId, true);
+        if (st?.configured) return { ok: true, alreadyConfigured: true };
+      }
+      const res = await window.bridge.wxMediaAuto({ connectionId, save: true, localOnly: true });
+      if (status?.connectionId !== connectionId) return null;
+      if (res?.ok) {
+        mediaRevision++;
+        mediaCache.clear();
+        if (currentPage === 'settings' && !$('wxConfig').hidden && $('wxAdvanced').open) {
+          void creds?.refreshMediaSettings(true);
+        }
+        return { ok: true, saved: res.saved };
+      }
+      return { ok: false, code: res?.code };
+    } catch {
+      return null;
+    }
+  }
   async function runAutoKeyConnect(index, remember, fromManual = false) {
     if (autoKeyBusy || changing || index === null || !autoKeyAvailable()) return;
     autoKeyBusy = true;
@@ -350,7 +372,15 @@ function bindWechat() {
       const result = await window.bridge.wxAutoKey(index, remember);
       if (result?.accounts) present(result);
       const ok = !!result?.ok && !!result?.connected;
-      const msg = ok ? (result.warning || '微信账号库已验证，可以打开会话。') : (result?.error || '未能自动获取数据库密钥，请重试。');
+      let msg = ok ? (result.warning || '微信账号库已验证，可以打开会话。') : (result?.error || '未能自动获取数据库密钥，请重试。');
+      if (ok && result?.connectionId) {
+        const mediaRes = await autoSetupMediaAfterConnect(result.connectionId);
+        if (mediaRes?.ok && !mediaRes.alreadyConfigured) {
+          msg = `${msg} 图片密钥已自动获取并验证。`;
+        } else if (mediaRes && !mediaRes.ok) {
+          msg = `${msg} 如需解密图片，请在下方「高级设置 → 图片解密」中点击自动获取。`;
+        }
+      }
       $('wxAutoKeyState').textContent = ok ? '已连接' : '未完成';
       $('wxAutoStepKey').dataset.state = ok ? 'done' : 'error';
       $('wxAutoKeyNote').textContent = msg;
@@ -403,8 +433,16 @@ function bindWechat() {
     if (manual) { verifying = true; verification = null; renderSetup(); }
     try {
       const result = await change(action, headline);
-      const message = result?.ok ? result.warning || '微信账号库已验证，可以打开会话。'
+      let message = result?.ok ? result.warning || '微信账号库已验证，可以打开会话。'
         : result?.error || '未能完成验证，请重试。';
+      if (result?.ok && result?.connectionId) {
+        const mediaRes = await autoSetupMediaAfterConnect(result.connectionId);
+        if (mediaRes?.ok && !mediaRes.alreadyConfigured) {
+          message = `${message} 图片密钥已自动获取并验证。`;
+        } else if (mediaRes && !mediaRes.ok) {
+          message = `${message} 如需解密图片，请在下方「高级设置 → 图片解密」中点击自动获取。`;
+        }
+      }
       if (manual) verification = { failed: !result?.ok, message };
       $('wxNote').textContent = message;
     } finally { verifying = false; renderSetup(); }

@@ -4,7 +4,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const os = require('node:os');
 const { createHash, createCipheriv } = require('node:crypto');
-const { auditWechatImages } = require('../src/wechat/wechat-image-audit');
+const { auditWechatImages, findImageScanTemplate, cacheLocations } = require('../src/wechat/wechat-image-audit');
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aZ4sAAAAASUVORK5CYII=', 'base64');
 
 function fixtureDat(data, aes, xor) {
@@ -36,6 +36,10 @@ async function main() {
     await fs.writeFile(path.join(stat,`key_${code}_fixture.statistic`),'contents not needed');
     assert.equal((await auditWechatImages(own,{...options,action:'detect'})).problem,'media_no_sample');
     const file = path.join(dir,'fixture_t.dat'); await fs.writeFile(file,sample);
+    const controller = new AbortController();
+    controller.abort();
+    await assert.rejects(auditWechatImages(own, { ...options, action: 'detect', signal: controller.signal }), { name: 'AbortError' });
+    await assert.rejects(findImageScanTemplate(own, controller.signal), { name: 'AbortError' });
     const inspected = await auditWechatImages(own,{...options,action:'inspect'});
     assert.deepEqual(inspected,{resources:{attachments:false,cache:true,hintCount:1,sampleCount:1}});
     const hit = await auditWechatImages(own,{...options,action:'detect'});
@@ -49,6 +53,29 @@ async function main() {
     assert.equal(rejected.problem,'media_unverified');
     assert.equal(rejected.keys,undefined);
     assert.deepEqual(await fs.readFile(file),sample);
+
+    const tpl = await findImageScanTemplate(own);
+    assert.equal(tpl.ciphertextHex, sample.subarray(15, 31).toString('hex'));
+    assert.equal(tpl.sampleCount, 1);
+
+    const jpg = Buffer.concat([Buffer.from('ffd8ffe000104a46494600010101000100010000', 'hex'), Buffer.alloc(16, 0x11), Buffer.from('ffd9', 'hex')]);
+    const jpgDat = fixtureDat(jpg, keys.aes, 0x4b);
+    const jpgDir = path.join(own, 'msg', 'attach', 'a'.repeat(32), '2025-01', 'Img');
+    await fs.mkdir(jpgDir, { recursive: true });
+    await fs.writeFile(path.join(jpgDir, 'photo_t.dat'), jpgDat);
+    const jpgTpl = await findImageScanTemplate(own);
+    assert.equal(jpgTpl.xorHint, 0x4b);
+
+    const macLocs = [...cacheLocations('/Users/demo/Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files/wxid_a_1234', '/Users/demo', { platform: 'darwin' }).keys()];
+    assert.ok(macLocs.some((p) => p.endsWith(path.join('Documents', 'app_data', 'net', 'kvcomm'))));
+    const verLocs = [...cacheLocations('/Users/demo/Library/Application Support/com.tencent.xinWeChat/4.1.13/xwechat_files/wxid_a_1234', '/Users/demo', { platform: 'darwin' }).keys()];
+    assert.ok(verLocs.some((p) => p.includes(path.join('4.1.13', 'net', 'kvcomm'))));
+    const winLocs = [...cacheLocations('D:\\WeChat\\xwechat_files\\wxid_a_1234', 'C:\\Users\\Demo', {
+      platform: 'win32',
+      env: { APPDATA: 'C:\\Users\\Demo\\AppData\\Roaming', LOCALAPPDATA: 'C:\\Users\\Demo\\AppData\\Local' },
+    }).keys()];
+    assert.ok(winLocs.some((p) => p.includes('Roaming') && p.endsWith(path.join('Tencent', 'xwechat', 'net', 'kvcomm'))));
+    assert.ok(winLocs.some((p) => p.includes('Local') && p.endsWith(path.join('Tencent', 'WeChat', 'xwechat', 'net', 'kvcomm'))));
   } finally { await fs.rm(temp,{recursive:true,force:true}); }
   console.log('WeChat image audit: bounded lookup, cross-account exclusion, full sample verification, unsupported and missing branches.');
 }

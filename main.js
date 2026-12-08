@@ -871,6 +871,7 @@ function registerIpc() {
     validateMediaSample: (url) => !nativeImage.createFromDataURL(url).isEmpty(),
     mediaCredentials: openWechatMediaCredentials(path.join(app.getPath('userData'), 'wechat-media-keys'), safeStorage),
     onKeyStatus: (event) => push('bridge:wx-key-status', event),
+    onMediaKeyStatus: (event) => push('bridge:wx-media-key-status', event),
     onSearchProgress: (event) => push('bridge:wx-search-progress', event),
     onStatus: (event) => { wechatStorage?.revoke(); push('bridge:wx-status-changed', event); backup?.wake(); },
     onChange:event=>{push('bridge:wx-data-changed',event);searchIndex?.invalidate('wechat',event.chatId);searchIndex?.wake();proactiveEngine?.scheduleLiveCheck?.(18_000,{provider:'wechat',reason:event?.transport||'db-change',chatId:event?.chatId||''});},

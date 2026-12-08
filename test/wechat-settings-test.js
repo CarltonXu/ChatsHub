@@ -17,6 +17,7 @@ async function main() {
     const root=await fs.realpath(temp), dir=path.join(root,'fixture'), session=path.join(dir,'db_storage','session','session.db');
     await fs.mkdir(path.dirname(session),{recursive:true}); await fs.writeFile(session,'fixture');
     await fs.writeFile(path.join(root,'wechat-reader'),'',{mode:0o700});
+    await fs.writeFile(path.join(root,'wechat-reader.exe'),'');
     const dbKey='a1'.repeat(32), candidate={aes:'1234567890123456',xor:'64'};
     const ts=1760000000, date=new Date(ts*1000), month=`${date.getFullYear()}-${String(date.getMonth()+1).padStart(2,'0')}`;
     const team='team@chatroom', plain='plain', missing='missing', blank='blank';
@@ -48,13 +49,14 @@ async function main() {
     const credentials=openWechatCredentials(path.join(root,'test-config.json'),storage);
     const media=openWechatMediaCredentials(path.join(root,'keys'),storage);
     credentials.remember(dir,dbKey);
-    const create=()=>{
+    const create=(auditImages)=>{
       const handlers=new Map(),registry=createSourceRegistry();
       const frame={}, webContents={mainFrame:frame}, event={sender:webContents,senderFrame:frame};
       const app=registerWechat({ipcMain:{handle:(name,fn)=>handlers.set(name,fn)},resources:root,credentials,mediaCredentials:media,registry,
         validateMediaSample:(url)=>url===dataUrl,openSource:async(opts)=>{
           if(opts.key!==dbKey) throw new Error('db_open_failed');
-          return createWechatSource({...opts,reader});
+          const live = await createWechatSource({...opts,reader});
+          return auditImages ? { ...live, auditImages } : live;
         }, dialog:{},window:()=>({webContents})});
       return { app,registry,call:(name,...args)=>handlers.get('bridge:wx-'+name)(event,...args) };
     };
@@ -92,9 +94,143 @@ async function main() {
       assert.notEqual((await call('account-status')).connectionId,connectionId);
       assert.deepEqual(registry.list(),[]);
       assert.equal((await call('account-autoconnect',false)).autoConnect,false);
+
+      // Test automatic image key detection (macOS/kvcomm + Windows memory-scan fallback)
+      const statDir = path.join(root, 'Library', 'Containers', 'com.tencent.xinWeChat', 'Data', 'Documents', 'app_data', 'net', 'kvcomm');
+      await fs.mkdir(statDir, { recursive: true });
+      const code = 2048 + 0x40;
+      const autoAes = createHash('md5').update(`${code}fixture`).digest('hex').slice(0, 16);
+      const autoXor = code & 255;
+      const autoCipher = createCipheriv('aes-128-ecb', Buffer.from(autoAes), null);
+      const autoHdr = Buffer.alloc(15); Buffer.from('070856320807', 'hex').copy(autoHdr);
+      autoHdr.writeUInt32LE(18, 6); autoHdr.writeUInt32LE(6, 10);
+      const autoCrypt = Buffer.concat([autoHdr, autoCipher.update(png.subarray(0, 18)), autoCipher.final(), png.subarray(18, -6), Buffer.from(png.subarray(-6).map((v) => v ^ autoXor))]);
+      const cacheDir = path.join(dir, 'cache', '2025-02', 'Message', 'auto', 'Bubble');
+      await fs.mkdir(cacheDir, { recursive: true });
+      const autoFile = path.join(cacheDir, 'auto_t.dat');
+      await fs.writeFile(autoFile, autoCrypt);
+      // Use a fresh source with no existing media keys
+      const media2 = openWechatMediaCredentials(path.join(root, 'keys2'), storage);
+      const handlers2 = new Map();
+      const frame2 = {}, webContents2 = { mainFrame: frame2 }, event2 = { sender: webContents2, senderFrame: frame2 };
+      const winScanCalls = [];
+      const app2 = registerWechat({
+        ipcMain: { handle: (name, fn) => handlers2.set(name, fn) },
+        resources: root,
+        credentials,
+        mediaCredentials: media2,
+        registry: createSourceRegistry(),
+        platform: 'win32',
+        validateMediaSample: (url) => url === dataUrl,
+        winImageKey: ({ ciphertextHex }) => {
+          winScanCalls.push(ciphertextHex);
+          return { promise: Promise.resolve({ ok: true, aes: autoAes }), cancel() {} };
+        },
+        openSource: async (opts) => createWechatSource({ ...opts, reader }),
+        dialog: {},
+        window: () => ({ webContents: webContents2 }),
+      });
+      try {
+        const reconnect2 = await handlers2.get('bridge:wx-reconnect')(event2);
+        assert.equal(reconnect2.ok, true, reconnect2.error);
+        const { connectionId: cid2 } = reconnect2;
+        // Without kvcomm file in Windows default paths, falls back to winImageKey + JPEG/PNG template;
+        // first test localOnly: true skips memory scan and fails cleanly:
+        const localMiss = await handlers2.get('bridge:wx-media-auto')(event2, { connectionId: cid2, save: true, localOnly: true });
+        assert.equal(localMiss.ok, false);
+        assert.match(localMiss.code, /^media_(no_hints|unverified)$/);
+        assert.equal(winScanCalls.length, 0);
+
+        // Now write a valid JPEG _t.dat sample (with SOF0 1x1 dimensions) so xorHint can be inferred from trailing 0xFF 0xD9:
+        const jpg = Buffer.from('ffd8ffe000104a46494600010101000100010000ffc0000b080001000101011100ffda0008010100003f00d2cf20ffd9', 'hex');
+        const jpgCipher = createCipheriv('aes-128-ecb', Buffer.from(autoAes), null);
+        const jpgHdr = Buffer.alloc(15); Buffer.from('070856320807', 'hex').copy(jpgHdr);
+        jpgHdr.writeUInt32LE(24, 6); jpgHdr.writeUInt32LE(8, 10);
+        const jpgDat = Buffer.concat([jpgHdr, jpgCipher.update(jpg.subarray(0, 24)), jpgCipher.final(), jpg.subarray(24, -8), Buffer.from(jpg.subarray(-8).map((v) => v ^ autoXor))]);
+        await fs.writeFile(autoFile, jpgDat);
+        const jpgUrl = `data:image/jpeg;base64,${jpg.toString('base64')}`;
+        const media3 = openWechatMediaCredentials(path.join(root, 'keys3'), storage);
+        const handlers3 = new Map();
+        const app3 = registerWechat({
+          ipcMain: { handle: (name, fn) => handlers3.set(name, fn) },
+          resources: root,
+          credentials,
+          mediaCredentials: media3,
+          registry: createSourceRegistry(),
+          platform: 'win32',
+          validateMediaSample: (url) => url === jpgUrl,
+          winImageKey: ({ ciphertextHex }) => {
+            winScanCalls.push(ciphertextHex);
+            return { promise: Promise.resolve({ ok: true, aes: autoAes }), cancel() {} };
+          },
+          openSource: async (opts) => createWechatSource({ ...opts, reader }),
+          dialog: {},
+          window: () => ({ webContents: webContents2 }),
+        });
+        try {
+          const reconnect3 = await handlers3.get('bridge:wx-reconnect')(event2);
+          assert.equal(reconnect3.ok, true, reconnect3.error);
+          const { connectionId: cid3 } = reconnect3;
+          const winAuto = await handlers3.get('bridge:wx-media-auto')(event2, { connectionId: cid3, save: true });
+          assert.equal(winAuto.ok, true, winAuto.error);
+          assert.equal(winAuto.saved, true);
+          assert.equal(winAuto.url, jpgUrl);
+          assert.equal(winScanCalls.length, 1);
+          assert.doesNotMatch(JSON.stringify(winAuto), new RegExp(autoAes));
+          assert.equal(media3.saved(dir), true);
+          const st3 = await handlers3.get('bridge:wx-media-status')(event2, cid3);
+          assert.equal(st3.configured, true);
+          assert.equal(st3.verified, true);
+          assert.equal(st3.aes, autoAes);
+        } finally { await app3.stop(); }
+      } finally { await app2.stop(); }
     } finally { await app.stop(); }
     const next=create(); await next.app.restore(); assert.equal((await next.call('account-status')).connected,false);
     await next.app.stop();
+
+    const detectedKeys = { aes: 'FixtureKey123456', xor: '2' };
+    let blockedPhase, enterPhase, releasePhase, activeSignal, verifyResult;
+    const fixture = create(async (action, _preview, keys, signal) => {
+      if (action === 'test') assert.deepEqual(keys, detectedKeys);
+      if (action === blockedPhase) {
+        activeSignal = signal;
+        enterPhase();
+        await new Promise((resolve) => { releasePhase = resolve; });
+      }
+      return action === 'detect' ? { keys: detectedKeys } : verifyResult;
+    });
+    try {
+      const connection = await fixture.call('reconnect');
+      assert.equal(connection.ok, true, connection.error);
+      const { connectionId } = connection;
+      const beforeKeys = media.read(dir);
+      verifyResult = { problem: 'media_no_sample' };
+      for (const save of [true, false]) {
+        const failed = await fixture.call('media-auto', { connectionId, save });
+        assert.equal(failed.code, 'media_no_sample');
+        assert.equal(failed.draft, undefined);
+        assert.deepEqual(media.read(dir), beforeKeys);
+      }
+      verifyResult = { url: dataUrl };
+      for (const phase of ['detect', 'test']) {
+        blockedPhase = phase;
+        const entered = new Promise((resolve) => { enterPhase = resolve; });
+        const running = fixture.call('media-auto', { connectionId });
+        await entered;
+        assert.equal((await fixture.call('media-auto-cancel', 'old-connection')).ok, false);
+        assert.equal(activeSignal.aborted, false);
+        assert.equal((await fixture.call('media-auto-cancel', connectionId)).ok, true);
+        assert.equal(activeSignal.aborted, true);
+        releasePhase();
+        assert.equal((await running).code, 'media_canceled');
+        assert.deepEqual(media.read(dir), beforeKeys);
+      }
+      blockedPhase = null;
+      const retry = await fixture.call('media-auto', { connectionId });
+      assert.equal(retry.verified, true);
+      assert.equal(retry.url, dataUrl);
+      assert.equal(media.read(dir).aes, detectedKeys.aes);
+    } finally { await fixture.app.stop(); }
   } finally { await fs.rm(temp,{recursive:true,force:true}); }
   console.log('WeChat settings: message-scoped media proof, safe save, database validation, restore toggle and no implicit sharing.');
 }

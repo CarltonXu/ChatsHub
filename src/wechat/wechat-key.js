@@ -226,6 +226,135 @@ function startWindowsAutoKey({ resources, timeoutMs = 60000, onStatus = () => {}
   return { promise, cancel };
 }
 
+function formatImageKeyStatus(event) {
+  if (event?.message) return event.message;
+  const pidText = event?.pid ? ` (PID: ${event.pid})` : '';
+  switch (event?.phase) {
+    case 'searching': return '正在查找微信进程…';
+    case 'scanning_image': return `第 ${event.level || 1} 次扫描微信内存${pidText}，请在微信中打开图片大图…`;
+    case 'success': return '已捕获图片 AES 密钥，正在验证本机图片…';
+    default: return '正在扫描微信内存获取图片密钥…';
+  }
+}
+
+function formatImageKeyFailure(code, detail = '') {
+  switch (code) {
+    case 'not_found':
+      return '未找到运行中的微信进程。请先打开并登录微信客户端，再重试。';
+    case 'access_denied':
+      return '权限不足：无法读取微信进程内存。请以管理员身份运行 ChatsHub，或先在微信中打开图片后重试。';
+    case 'cancelled':
+      return '已取消自动获取图片密钥。';
+    case 'helper_missing':
+      return '当前安装包缺少 Windows 取钥助手（wechat-key.exe），请使用完整安装包或手动填写图片密钥。';
+    case 'invalid_template':
+      return '未找到有效的 V4 加密图片模板，请先在微信中查看一张图片后再试。';
+    case 'timeout':
+    default:
+      return detail || '60 秒内未扫描到图片密钥。请确保已在微信中打开 2-3 张不同图片大图后再试。';
+  }
+}
+
+function imageKeyScanLaunch(resources, ciphertextHex, timeoutMs = 60000) {
+  const dir = path.resolve(resources);
+  const bin = path.join(dir, 'wechat-key.exe');
+  const systemRoot = process.env.SystemRoot || 'C:\\Windows';
+  const env = { SystemRoot: systemRoot, PATH: `${dir};${path.join(systemRoot, 'System32')}` };
+  return {
+    bin,
+    args: ['scan-image', String(ciphertextHex || '').toLowerCase(), String(timeoutMs)],
+    options: { stdio: ['pipe', 'pipe', 'ignore'], cwd: dir, env, windowsHide: true },
+  };
+}
+
+function startWindowsImageKeyScan({ resources, ciphertextHex, timeoutMs = 60000, onStatus = () => {}, spawnHelper = spawn } = {}) {
+  let child = null;
+  let cancelled = false;
+  let settled = false;
+
+  const promise = (async () => {
+    if (!/^[a-f0-9]{32}$/i.test(String(ciphertextHex || ''))) {
+      return { ok: false, code: 'invalid_template', error: formatImageKeyFailure('invalid_template') };
+    }
+    const { bin, args, options } = imageKeyScanLaunch(resources, ciphertextHex, timeoutMs);
+    try {
+      await fsPromises.access(bin, fs.constants.F_OK);
+    } catch {
+      return { ok: false, code: 'helper_missing', error: formatImageKeyFailure('helper_missing') };
+    }
+
+    return new Promise((resolve) => {
+      const finish = (result) => {
+        if (settled) return;
+        settled = true;
+        resolve(result);
+      };
+      child = spawnHelper(bin, args, options);
+      let buffer = '';
+      let finalResult = null;
+
+      const handleLine = (line) => {
+        const trimmed = line.trim();
+        if (!trimmed) return;
+        let parsed;
+        try { parsed = JSON.parse(trimmed); }
+        catch { return; }
+        if (parsed.type === 'status') {
+          onStatus(formatImageKeyStatus(parsed), parsed);
+        } else if (parsed.type === 'result') {
+          finalResult = parsed;
+        }
+      };
+
+      child.stdout?.on('data', (chunk) => {
+        buffer += chunk.toString('utf8');
+        let idx = buffer.indexOf('\n');
+        while (idx >= 0) {
+          handleLine(buffer.slice(0, idx));
+          buffer = buffer.slice(idx + 1);
+          idx = buffer.indexOf('\n');
+        }
+      });
+
+      child.once('error', () => {
+        finish({ ok: false, code: 'helper_missing', error: formatImageKeyFailure('helper_missing') });
+      });
+
+      child.once('close', () => {
+        if (buffer.trim()) handleLine(buffer);
+        if (cancelled) {
+          finish({ ok: false, code: 'cancelled', error: formatImageKeyFailure('cancelled') });
+          return;
+        }
+        if (finalResult?.ok && /^[\x21-\x7e]{16}$/.test(finalResult.aes || '')) {
+          finish({ ok: true, aes: finalResult.aes });
+          return;
+        }
+        if (finalResult && finalResult.ok === false) {
+          const errCode = finalResult.code || 'timeout';
+          finish({ ok: false, code: errCode, error: formatImageKeyFailure(errCode, finalResult.detail) });
+          return;
+        }
+        finish({ ok: false, code: 'timeout', error: formatImageKeyFailure('timeout') });
+      });
+    });
+  })();
+
+  const cancel = () => {
+    cancelled = true;
+    if (!child || settled) return;
+    try { child.stdin?.write('cancel\n'); } catch {}
+    const timer = setTimeout(() => {
+      if (!settled) {
+        try { child.kill(); } catch {}
+      }
+    }, 500);
+    timer.unref?.();
+  };
+
+  return { promise, cancel };
+}
+
 function inspectWindowsKeyEnvironment({ resources, existsSync = fs.existsSync } = {}) {
   const dir = resources ? path.resolve(resources) : '';
   const has = (name) => !!dir && existsSync(path.join(dir, name));
@@ -248,4 +377,8 @@ module.exports = {
   formatKeyFailure,
   keyHelperLaunch,
   startWindowsAutoKey,
+  formatImageKeyStatus,
+  formatImageKeyFailure,
+  imageKeyScanLaunch,
+  startWindowsImageKeyScan,
 };

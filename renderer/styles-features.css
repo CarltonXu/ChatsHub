@@ -1414,3 +1414,43 @@ button.settings-danger-btn:hover:not(:disabled) { background: var(--red-wash); b
 .platform-win32 [data-macos-only] { display: none !important; }
 .storage-windows-note { display: none; }
 .platform-win32 .storage-windows-note { display: block; padding-inline: var(--workspace-gutter); }
+
+.tm-media-preview-wrap {
+  display: grid;
+  gap: 8px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--tm-border);
+}
+.tm-media-sample {
+  max-width: 100%;
+  max-height: 160px;
+  width: auto;
+  border-radius: 8px;
+  border: 1px solid var(--tm-border);
+  object-fit: contain;
+  background: var(--surface);
+}
+.wx-media-auto-box {
+  padding: 12px 14px;
+  margin-bottom: 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--paper);
+  display: grid;
+  gap: 8px;
+}
+.wx-media-auto-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.wx-media-auto-head h3 {
+  margin: 0 0 4px;
+  font-size: 14px;
+}
+.wx-media-auto-head p {
+  margin: 0;
+}

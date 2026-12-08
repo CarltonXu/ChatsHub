@@ -11,7 +11,7 @@ const {md5:conversationMd5}=require('../api/conversation-directory');
 const { searchWechatWorkspace, readWechatSummaryHistory } = require('./wechat-history');
 const { locateWechatDocument, locateWechatDocumentForView, canOpenWechatDocument } = require('./wechat-document');
 const { videoLocator, createWechatVideoIndex, locateWechatVideo } = require('./wechat-video');
-const { auditWechatImages } = require('./wechat-image-audit');
+const { auditWechatImages, findImageScanTemplate } = require('./wechat-image-audit');
 const { imageMonths, imageLocator, loadWechatImage, parseImageKeys, decodeStoredImage } = require('./wechat-image');
 const { parseWechatMessage, messageType } = require('./wechat-message');
 const { countConversations } = require('../../renderer/conversation-list');
@@ -946,16 +946,23 @@ async function createWechatSource({ directory, resources, staging, key, reader, 
         imageKeys?.aes.fill(0);
         imageKeys = next; imageVerified = verified === true;
       },
-      auditImages(action, isPreviewable) {
+      auditImages(action, isPreviewable, candidateKeys, signal) {
         return read(async () => {
           if (!root) throw new Error('media_no_sample');
           const saved = imageKeys;
-          const keys = saved && { aes: Buffer.from(saved.aes), xor: saved.xor };
+          const parsedCandidate = candidateKeys ? parseImageKeys(candidateKeys.aes, candidateKeys.xor) : null;
+          const keys = parsedCandidate || (saved && { aes: Buffer.from(saved.aes), xor: saved.xor });
           try {
-            const result = await auditWechatImages(root, { account, home: require('node:os').homedir(), action, keys, isPreviewable });
-            if (action === 'test' && result.url && active && imageKeys === saved) imageVerified = true;
+            const result = await auditWechatImages(root, { account, home: require('node:os').homedir(), action, keys, isPreviewable, signal });
+            if (action === 'test' && !parsedCandidate && result.url && active && imageKeys === saved) imageVerified = true;
             return result;
           } finally { keys?.aes.fill(0); }
+        });
+      },
+      findImageScanTemplate(signal) {
+        return read(async () => {
+          if (!root) throw new Error('media_no_sample');
+          return findImageScanTemplate(root, signal);
         });
       },
       async testConversationImage(chatId, candidate, validate) {

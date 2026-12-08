@@ -303,6 +303,49 @@ test('Windows WeChat root discovery, non-ASCII path handling, and auto-key IPC f
     assert.equal(failed.code, 'account_mismatch');
     assert.match(failed.error, /不匹配/);
     await wechat.stop();
+
+    const { startWindowsImageKeyScan } = require('../src/wechat/wechat-key');
+    const scanStatuses = [];
+    const scanJob = startWindowsImageKeyScan({
+      resources: dir,
+      ciphertextHex: '00112233445566778899aabbccddeeff',
+      onStatus: (msg) => scanStatuses.push(msg),
+      spawnHelper: () => {
+        const child = new EventEmitter();
+        child.stdout = new EventEmitter();
+        child.stdin = { write() {} };
+        queueMicrotask(() => {
+          child.stdout.emit('data', Buffer.from('{"type":"status","phase":"searching","pid":0,"message":"","level":0}\n'));
+          child.stdout.emit('data', Buffer.from('{"type":"status","phase":"scanning_image","pid":88,"message":"","level":2}\n'));
+          child.stdout.emit('data', Buffer.from('{"type":"result","ok":true,"aes":"AbCdEfGh12345678"}\n'));
+          child.emit('close', 0);
+        });
+        return child;
+      },
+    });
+    const scanResult = await scanJob.promise;
+    assert.equal(scanResult.ok, true);
+    assert.equal(scanResult.aes, 'AbCdEfGh12345678');
+    assert.ok(scanStatuses.some((line) => line.includes('第 2 次扫描微信内存')));
+
+    const deniedScan = startWindowsImageKeyScan({
+      resources: dir,
+      ciphertextHex: '00112233445566778899aabbccddeeff',
+      spawnHelper: () => {
+        const child = new EventEmitter();
+        child.stdout = new EventEmitter();
+        child.stdin = { write() {} };
+        queueMicrotask(() => {
+          child.stdout.emit('data', Buffer.from('{"type":"result","ok":false,"code":"access_denied","detail":""}\n'));
+          child.emit('close', 0);
+        });
+        return child;
+      },
+    });
+    const deniedResult = await deniedScan.promise;
+    assert.equal(deniedResult.ok, false);
+    assert.equal(deniedResult.code, 'access_denied');
+    assert.match(deniedResult.error, /管理员身份/);
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }
