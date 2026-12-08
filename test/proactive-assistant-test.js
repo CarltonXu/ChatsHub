@@ -18,6 +18,7 @@ const {
   shareChatIdentity,
   wantsStrictSelfRelevance,
   decodeGatekeeperResponse,
+  chunkBucketForModel,
   detectOpenLoopsFromThreads,
   createProactiveEngine,
 } = require('../src/assistant/proactive-engine');
@@ -451,6 +452,129 @@ test('Strict self-relevance customPrompt blocks unmentioned third-party group to
     assert.equal(all.some((p) => p.evidence?.some((e) => e.chatId === 'grp-mine')), true);
     await store.close();
   } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Gatekeeper supports compact droppedRefs, overlap chunking, and per-chat watermark checkpoints after partial timeout', async () => {
+  const msgs = Array.from({ length: 20 }, (_, i) => ({
+    id: `msg-${i + 1}`,
+    provider: 'wechat',
+    chatId: 'big-chat',
+    chatName: '大群',
+    sender: 'Member',
+    timestamp: 1000 + i,
+    text: `第 ${i + 1} 条讨论：项目迁移计划确认内容 ${'详情'.repeat(40)}`,
+  }));
+  const chunks = chunkBucketForModel(msgs, [{ text: '前置消息' }], { maxChars: 1400, maxMessages: 8, overlap: 2 });
+  assert.ok(chunks.length >= 3);
+  assert.equal(chunks[0].contextMessages[0].text, '前置消息');
+  assert.equal(chunks[1].contextMessages.length, 2);
+  assert.equal(chunks[1].contextMessages[0].id, chunks[0].newMessages.at(-2).id);
+  assert.equal(chunks[1].contextMessages[1].id, chunks[0].newMessages.at(-1).id);
+
+  const compact = decodeGatekeeperResponse(
+    JSON.stringify({
+      ignoredNoiseCount: 4,
+      droppedRefs: [1, 2, 3, 4],
+      droppedSamples: [{ ref: 2, reason: '纯闲聊' }],
+      events: [{ kind: 'reminder_todo', title: '确认合同签署', summary: '需要今天完成确认', refs: [5] }],
+    }),
+    msgs.slice(0, 6),
+  );
+  assert.equal(compact.events.length, 1);
+  assert.equal(compact.ignoredNoiseCount, 4);
+  assert.equal(compact.dropped.length, 4);
+  assert.equal(compact.dropped.find((d) => d.ref === 2).reason, '纯闲聊');
+
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chatshub-perchat-wm-'));
+  const origFetch = global.fetch;
+  try {
+    const store = await openAssistantStore(path.join(dir, 'assistant.db'));
+    const connectors = createConnectorManager(path.join(dir, 'connectors.json'), { runScript: async () => ({}) });
+    const seenChatsByCycle = [];
+    let failChatB = true;
+
+    global.fetch = async (_url, options) => {
+      const body = JSON.parse(options.body);
+      const userData = JSON.parse(body.input[1].content);
+      const chatName = userData.chatInfo?.chatName;
+      seenChatsByCycle.push(chatName);
+      if (failChatB && chatName === '超时大群B') {
+        throw Object.assign(new Error('timeout'), { name: 'TimeoutError' });
+      }
+      const reply = JSON.stringify({
+        ignoredNoiseCount: 0,
+        droppedRefs: [],
+        events: [{
+          kind: 'reminder_todo',
+          title: `${chatName}跟进`,
+          summary: `处理 ${chatName} 消息`,
+          refs: [1],
+        }],
+      });
+      return new Response(JSON.stringify({ output_text: reply }), { status: 200 });
+    };
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    const engine = createProactiveEngine({
+      assistantStore: store,
+      connectors,
+      modelStore: {
+        list: () => ({ models: [{ id: 'm1', tested: true }], defaultId: 'm1' }),
+        get: () => ({ id: 'm1', type: 'openai', base: 'https://api.openai.com/v1', model: 'gpt-5', tested: true }),
+        credentials: () => 'sk-test',
+      },
+      getWechat: () => ({
+        readyAt: 'wx-wm',
+        account: 'wx-me',
+        service: {
+          ready: () => true,
+          profile: async () => ({ name: 'Me' }),
+          conversations: async () => ({
+            chats: [
+              { id: 'chat-a', name: '稳定群A', isGroup: false, lastMessageTime: nowSec - 10 },
+              { id: 'chat-b', name: '超时大群B', isGroup: false, lastMessageTime: nowSec - 20 },
+            ],
+          }),
+          messages: async (id) => ({
+            ok: true,
+            messages: [{
+              id: `msg-${id}`,
+              fromMe: false,
+              senderName: '张三',
+              timestamp: id === 'chat-a' ? nowSec - 10 : nowSec - 20,
+              type: 'chat',
+              body: `请今日下午前确认 ${id} 的交付安排`,
+            }],
+          }),
+        },
+      }),
+      getWhatsapp: () => null,
+    });
+
+    const cycle1 = await engine.runCycle({ days: 3, force: false });
+    assert.equal(cycle1.ok, true);
+    assert.equal(cycle1.trace.status, 'degraded');
+    assert.ok(seenChatsByCycle.includes('稳定群A'));
+    assert.ok(seenChatsByCycle.includes('超时大群B'));
+
+    seenChatsByCycle.length = 0;
+    failChatB = false;
+    const cycle2 = await engine.runCycle({ days: 3, force: false });
+    assert.equal(cycle2.ok, true);
+    assert.equal(cycle2.trace.status, 'ok');
+    assert.equal(seenChatsByCycle.includes('稳定群A'), false, 'chat-a checkpoint already saved so it must not be re-analyzed');
+    assert.deepEqual(seenChatsByCycle, ['超时大群B']);
+
+    seenChatsByCycle.length = 0;
+    const cycle3 = await engine.runCycle({ days: 3, force: false });
+    assert.equal(cycle3.skipped, true);
+    assert.equal(seenChatsByCycle.length, 0);
+
+    await store.close();
+  } finally {
+    global.fetch = origFetch;
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

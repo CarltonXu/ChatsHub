@@ -143,6 +143,8 @@ async function safeHttpError(response, url) {
   else if (code === 'model_not_found' || /(?:model.{0,60}(?:not found|does not exist|not available)|模型.{0,16}(?:不存在|未找到))/.test(message)) hint = '服务未找到该模型，请核对平台给出的模型 ID 与授权范围。';
   else if ((status === 400 || status === 422) && (/messages\[0\]\.role|messages\.0\.role/.test(field) || /system.{0,70}(?:not supported|unsupported|not allowed|not permitted)|(?:unsupported|does not support|invalid role).{0,70}system/.test(message))) {
     kind = 'system_role'; hint = '服务不接受 system 消息角色。';
+  } else if ((status === 400 || status === 422) && (/reasoning/.test(field) || /reasoning(?:_effort|\.effort)?/.test(message))) {
+    kind = 'reasoning_param'; hint = '服务不支持指定的推理参数。';
   } else if (/context_length_exceeded/.test(code) || /maximum context length|context window.{0,20}exceeded/.test(message)) hint = '请求超过模型上下文长度，请缩小摘要范围或更换模型。';
   else if (status === 404) hint = '找不到接口，请核对基础地址和接口协议。';
   else if (status === 400 || status === 422) hint = endpoint === '/models' ? '服务拒绝列出模型，可按平台文档手动填写模型 ID。' : '服务拒绝请求，请核对接口协议、基础地址与模型 ID 是否匹配。';
@@ -150,23 +152,160 @@ async function safeHttpError(response, url) {
   return Object.assign(new Error(`${hint}（HTTP ${status}，${endpoint}）`, { cause: 'http' }), { kind });
 }
 
-async function requestJson(url, options, fetcher, signal) {
-  try {
-    const r = await fetcher(url, { ...options, redirect: 'error', signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(60000)]) : AbortSignal.timeout(60000) });
-    if (!r.ok) throw await safeHttpError(r, url);
-    const chunks = [];
-    let bytes = 0;
-    for await (const chunk of r.body) {
-      bytes += chunk.length;
-      if (bytes > 2_000_000) throw new Error('模型响应过大。', { cause: 'http' });
-      chunks.push(Buffer.from(chunk));
+function combineTimeoutSignal(signal, timeoutMs, idleTimeoutMs) {
+  const controller = new AbortController();
+  let timedOut = false;
+  let totalTimer = null;
+  let idleTimer = null;
+  const cleanup = () => {
+    clearTimeout(totalTimer);
+    clearTimeout(idleTimer);
+    signal?.removeEventListener?.('abort', onExternalAbort);
+  };
+  const onExternalAbort = () => {
+    cleanup();
+    controller.abort(signal.reason);
+  };
+  if (signal?.aborted) {
+    controller.abort(signal.reason);
+  } else if (signal) {
+    signal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+  const triggerTimeout = () => {
+    timedOut = true;
+    cleanup();
+    controller.abort(Object.assign(new Error('timeout'), { name: 'TimeoutError' }));
+  };
+  const touch = () => {
+    if (!idleTimeoutMs || idleTimeoutMs <= 0) return;
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(triggerTimeout, idleTimeoutMs);
+    idleTimer.unref?.();
+  };
+  if (timeoutMs > 0) {
+    totalTimer = setTimeout(triggerTimeout, timeoutMs);
+    totalTimer.unref?.();
+  }
+  touch();
+  return { signal: controller.signal, touch, cleanup, isTimeout: () => timedOut || controller.signal.reason?.name === 'TimeoutError' };
+}
+
+function extractResponseText(r, protocol, type) {
+  if (!r || typeof r !== 'object') return null;
+  if (protocol === RESPONSES) {
+    if (typeof r.output_text === 'string') return r.output_text;
+    const joined = (r.output || []).flatMap((o) => o.type === 'message' ? o.content || [] : [])
+      .filter((c) => c.type === 'output_text' && typeof c.text === 'string').map((c) => c.text).join('');
+    return joined || null;
+  }
+  if (type === 'ollama') return typeof r.message?.content === 'string' ? r.message.content : null;
+  return typeof r.choices?.[0]?.message?.content === 'string' ? r.choices[0].message.content : null;
+}
+
+function parseSseText(rawText, protocol, type) {
+  const lines = rawText.split(/\r?\n/);
+  let eventName = '';
+  let deltaText = '';
+  let fallbackText = '';
+  let completedPayload = null;
+  for (const line of lines) {
+    if (!line.trim()) { eventName = ''; continue; }
+    if (line.startsWith('event:')) { eventName = line.slice(6).trim(); continue; }
+    if (!line.startsWith('data:')) continue;
+    const payloadStr = line.slice(5).trim();
+    if (!payloadStr || payloadStr === '[DONE]') continue;
+    let obj;
+    try { obj = JSON.parse(payloadStr); } catch { continue; }
+    if (protocol === RESPONSES) {
+      const evType = obj.type || eventName;
+      if (evType === 'response.output_text.delta' && typeof obj.delta === 'string') {
+        deltaText += obj.delta;
+      } else if (evType === 'response.output_text.done' && typeof obj.text === 'string') {
+        fallbackText = obj.text;
+      } else if (evType === 'response.completed' && obj.response) {
+        completedPayload = obj.response;
+      }
+    } else if (type === 'ollama') {
+      if (typeof obj.message?.content === 'string') deltaText += obj.message.content;
+    } else {
+      const chunk = obj.choices?.[0]?.delta?.content;
+      if (typeof chunk === 'string') deltaText += chunk;
+      else if (typeof obj.choices?.[0]?.message?.content === 'string') fallbackText = obj.choices[0].message.content;
     }
-    try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); }
+  }
+  if (deltaText) return deltaText;
+  if (fallbackText) return fallbackText;
+  if (completedPayload) return extractResponseText(completedPayload, protocol, type);
+  return null;
+}
+
+async function readBoundedBody(response, watchdog) {
+  const chunks = [];
+  let bytes = 0;
+  for await (const chunk of response.body) {
+    watchdog.touch();
+    bytes += chunk.length;
+    if (bytes > 2_000_000) throw new Error('模型响应过大。', { cause: 'http' });
+    chunks.push(Buffer.from(chunk));
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+async function requestJson(url, options, fetcher, signal, { timeoutMs = 60000, idleTimeoutMs = 60000 } = {}) {
+  const watchdog = combineTimeoutSignal(signal, timeoutMs, idleTimeoutMs);
+  try {
+    const r = await fetcher(url, { ...options, redirect: 'error', signal: watchdog.signal });
+    if (!r.ok) throw await safeHttpError(r, url);
+    const raw = await readBoundedBody(r, watchdog);
+    try { return JSON.parse(raw); }
     catch { throw new Error('模型服务没有返回有效 JSON 响应。', { cause: 'http' }); }
   } catch (e) {
     if (signal?.aborted) throw new Error('操作已取消。');
     if (e.cause === 'http') throw e;
-    throw new Error(e.name === 'TimeoutError' ? '模型响应超时，请重试或换一个模型。' : '无法连接模型服务，请检查地址、网络或本机进程。');
+    throw new Error((e.name === 'TimeoutError' || watchdog.isTimeout()) ? '模型响应超时，请重试或换一个模型。' : '无法连接模型服务，请检查地址、网络或本机进程。');
+  } finally {
+    watchdog.cleanup();
+  }
+}
+
+async function requestModelRaw(url, options, fetcher, signal, { protocol, type, stream = false, timeoutMs = 60000, idleTimeoutMs = 60000 } = {}) {
+  const watchdog = combineTimeoutSignal(signal, timeoutMs, idleTimeoutMs);
+  try {
+    const r = await fetcher(url, { ...options, redirect: 'error', signal: watchdog.signal });
+    if (!r.ok) throw await safeHttpError(r, url);
+    const contentType = String(r.headers?.get?.('content-type') || '').toLowerCase();
+    const raw = await readBoundedBody(r, watchdog);
+    if (stream || contentType.includes('text/event-stream')) {
+      if (contentType.includes('text/event-stream') || /^\s*(?:event:|data:)/m.test(raw)) {
+        const sseResult = parseSseText(raw, protocol, type);
+        if (typeof sseResult === 'string' && sseResult.trim()) return sseResult;
+      }
+      if (type === 'ollama' && !raw.trim().startsWith('{')) {
+        // Handle optional NDJSON lines from Ollama streaming mode.
+        let combined = '';
+        for (const line of raw.split(/\r?\n/)) {
+          if (!line.trim()) continue;
+          try {
+            const obj = JSON.parse(line);
+            if (typeof obj.message?.content === 'string') combined += obj.message.content;
+          } catch { /* ignore malformed ndjson line */ }
+        }
+        if (combined.trim()) return combined;
+      }
+    }
+    let parsed;
+    try { parsed = JSON.parse(raw); }
+    catch { throw new Error('模型服务没有返回有效 JSON 响应。', { cause: 'http' }); }
+    const result = extractResponseText(parsed, protocol, type);
+    if (typeof result !== 'string') throw new Error('模型没有返回可用文本，请检查接口兼容性。', { cause: 'http' });
+    return result;
+  } catch (e) {
+    if (signal?.aborted) throw new Error('操作已取消。');
+    if (e.cause === 'http') throw e;
+    if (e.message === '模型没有返回可用文本，请检查接口兼容性。') throw e;
+    throw new Error((e.name === 'TimeoutError' || watchdog.isTimeout()) ? '模型响应超时，请重试或换一个模型。' : '无法连接模型服务，请检查地址、网络或本机进程。');
+  } finally {
+    watchdog.cleanup();
   }
 }
 
@@ -177,26 +316,73 @@ async function modelList(record, key, fetcher = fetch, signal) {
   return (result.data || []).map((m) => text(m.id)).filter((id) => id && id.length <= 160);
 }
 
-async function askModel(record, key, instruction, data, { fetcher = fetch, signal, instructionOnly = false } = {}) {
+async function askModel(record, key, instruction, data, {
+  fetcher = fetch,
+  signal,
+  instructionOnly = false,
+  stream = false,
+  timeoutMs = stream ? 120000 : 90000,
+  idleTimeoutMs = 60000,
+  reasoningEffort = null,
+  retryOnTimeout = 0,
+} = {}) {
   const instructions = instructionOnly ? instruction : `${instruction}\n${SCHEMA}`;
   const input = record.userOnly ? [{ role: 'user', content: `${instructions}\n\n以下是待分析的数据：\n${JSON.stringify(data)}` }]
     : [{ role: 'system', content: instructions }, { role: 'user', content: JSON.stringify(data) }];
   const { model, type } = record;
   const { base, protocol, endpoint } = connectionRoute(record);
   const headers = { 'Content-Type': 'application/json', ...(key ? { Authorization: `Bearer ${key}` } : {}) };
-  let body;
-  if (protocol === RESPONSES) {
-    body = { model, input, store: false, ...(type === 'openai' ? { max_output_tokens: 4000, text: { format: { type: 'json_object' } } } : {}) };
-  } else if (type === 'ollama') {
-    body = { model, messages: input, stream: false, format: 'json', options: { num_ctx: 16384, num_predict: 2200 } };
-  } else {
-    body = { model, messages: input, stream: false };
+
+  const buildBody = (allowReasoning) => {
+    const effort = allowReasoning && ['none', 'minimal', 'low', 'medium', 'high'].includes(reasoningEffort) ? reasoningEffort : null;
+    if (protocol === RESPONSES) {
+      return {
+        model,
+        input,
+        store: false,
+        ...(stream ? { stream: true } : {}),
+        ...(effort ? { reasoning: { effort } } : {}),
+        ...(type === 'openai' ? { max_output_tokens: 8000, text: { format: { type: 'json_object' } } } : {}),
+      };
+    }
+    if (type === 'ollama') {
+      return { model, messages: input, stream: !!stream, format: 'json', options: { num_ctx: 16384, num_predict: 2600 } };
+    }
+    return {
+      model,
+      messages: input,
+      stream: !!stream,
+      ...(effort ? { reasoning_effort: effort } : {}),
+    };
+  };
+
+  let allowReasoning = !!reasoningEffort;
+  let attemptsLeft = Math.max(0, Number(retryOnTimeout || 0)) + 1;
+  while (attemptsLeft > 0) {
+    attemptsLeft--;
+    try {
+      const result = await requestModelRaw(
+        base + endpoint,
+        { method: 'POST', headers, body: JSON.stringify(buildBody(allowReasoning)) },
+        fetcher,
+        signal,
+        { protocol, type, stream, timeoutMs, idleTimeoutMs },
+      );
+      return result.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
+    } catch (err) {
+      if (allowReasoning && err?.kind === 'reasoning_param') {
+        allowReasoning = false;
+        attemptsLeft++;
+        continue;
+      }
+      if (attemptsLeft > 0 && !signal?.aborted && /超时|无法连接/.test(err?.message || '')) {
+        await new Promise((r) => setTimeout(r, 600));
+        continue;
+      }
+      throw err;
+    }
   }
-  const r = await requestJson(base + endpoint, { method: 'POST', headers, body: JSON.stringify(body) }, fetcher, signal);
-  const result = protocol === RESPONSES ? (typeof r.output_text === 'string' ? r.output_text : (r.output || []).flatMap((o) => o.type === 'message' ? o.content || [] : []).filter((c) => c.type === 'output_text').map((c) => c.text).join(''))
-    : type === 'ollama' ? r.message?.content : r.choices?.[0]?.message?.content;
-  if (typeof result !== 'string') throw new Error('模型没有返回可用文本，请检查接口兼容性。');
-  return result.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
+  throw new Error('模型响应超时，请重试或换一个模型。');
 }
 
 async function testConnection(record, key, opts = {}) {

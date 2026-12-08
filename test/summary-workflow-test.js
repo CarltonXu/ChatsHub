@@ -150,6 +150,44 @@ async function main() {
     assert.equal((await invoke('summary-history',owned)).records.length,0);
     assert.equal((await invoke('summary-task-target',wxInput.operationId)).ok,false);
     workflow.invalidate();
+
+    // SSE streaming + reasoningEffort auto-fallback + timeout retry verification
+    const ssePayloads = [];
+    const sseOut = await askModel(endpointRecord, 'fixture', 'test', [{ ref: 1, text: 'hello' }], {
+      stream: true,
+      reasoningEffort: 'low',
+      fetcher: async (_url, options) => {
+        const body = JSON.parse(options.body);
+        ssePayloads.push(body);
+        if (ssePayloads.length === 1) {
+          return new Response(JSON.stringify({ error: { param: 'reasoning', message: 'Unsupported parameter: reasoning' } }), { status: 400 });
+        }
+        const streamBody = [
+          'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"{\\"events\\":"}\n\n',
+          'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"[]}"}\n\n',
+          'event: response.completed\ndata: {"type":"response.completed","response":{"output_text":"{\\"events\\":[]}"}}\n\n',
+        ].join('');
+        return new Response(streamBody, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+      },
+    });
+    assert.equal(sseOut, '{"events":[]}');
+    assert.deepEqual(ssePayloads[0].reasoning, { effort: 'low' });
+    assert.equal(ssePayloads[1].reasoning, undefined, 'retries automatically without unsupported reasoning param');
+
+    let timeoutTries = 0;
+    const retriedOut = await askModel(fields, 'fixture', 'test', [{ ref: 1, text: 'hi' }], {
+      stream: true,
+      retryOnTimeout: 1,
+      fetcher: async () => {
+        timeoutTries++;
+        if (timeoutTries === 1) throw Object.assign(new Error('timeout'), { name: 'TimeoutError' });
+        const chatSse = 'data: {"choices":[{"delta":{"content":"{\\"events\\":"}}]}\n\ndata: {"choices":[{"delta":{"content":"[]}"}}]}\n\ndata: [DONE]\n\n';
+        return new Response(chatSse, { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+      },
+    });
+    assert.equal(retriedOut, '{"events":[]}');
+    assert.equal(timeoutTries, 2);
+
     console.log('Summary workflow passed: secure store contract, adapters, batching, confirmation, expired source, evidence.');
   } finally { global.fetch = originalFetch; fs.rmSync(tmp, { recursive: true, force: true }); }
 }

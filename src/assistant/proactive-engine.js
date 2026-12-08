@@ -584,9 +584,45 @@ const GATEKEEPER_INSTRUCTION = [
   '2. **严格只针对 newMessages（ref: 1..N）研判**：绝对不要针对 contextMessages 或旧内容重复生成事件！',
   '3. **既有事件增量追加（不可更改原标题与原描述！）**：先核对 existingChatEvents。如果某几条新消息是在延续、答复、改期或完成**本会话已有事件**，设 `"mergeIntoId": "<对应id>"`、填入新消息的 `refs`、给出新状态 `"progressing"` 或 `"resolved"` 以及简短最新动态备注 `outcomeNote`。**不要推翻已有事件的 title 和 summary！**',
   '4. **新建事件（mergeIntoId: null）与同群多主题分离**：只有当新消息明显开启了与我相关且有实质交付动作的新事项时才新建事件。不同主题必须拆开，禁止把无关对话混在同一条 events[].refs 里。新建事件的 `title` 必须是提炼后的明确动作/事项名称，`analysisReason` 与 `summary` 必须是综合提炼的完整结论。',
-  '5. 只返回合法 JSON（无 markdown 代码块）：',
-  '{"ignoredNoiseCount":0,"dropped":[{"ref":2,"reason":"不符合userDirectives：群聊未@我也未参与"}],"events":[{"mergeIntoId":null,"kind":"reminder_todo","topicKey":"contract-sign","confidence":0.9,"status":"pending","title":"提炼后的明确事项标题","analysisReason":"完整研判依据","summary":"综合提炼后的完整事件描述与建议动作","outcomeNote":"","refs":[1],"payload":{"title":"写入外部应用的精简标题","startIso":"","dueIso":"","targetConnector":"reminders"}}]}',
+  '5. **精简丢弃字段以提升速度**：不要逐条编写冗长的丢弃说明！所有被过滤/丢弃的 newMessages 只需将编号放入 `droppedRefs` 数组，最多挑选 2 条代表写入 `droppedSamples` 简短说明原因即可。',
+  '6. 只返回合法 JSON（无 markdown 代码块）：',
+  '{"ignoredNoiseCount":0,"droppedRefs":[2],"droppedSamples":[{"ref":2,"reason":"未@我且与工作交付无关"}],"events":[{"mergeIntoId":null,"kind":"reminder_todo","topicKey":"contract-sign","confidence":0.9,"status":"pending","title":"提炼后的明确事项标题","analysisReason":"完整研判依据","summary":"综合提炼后的完整事件描述与建议动作","outcomeNote":"","refs":[1],"payload":{"title":"写入外部应用的精简标题","startIso":"","dueIso":"","targetConnector":"reminders"}}]}',
 ].join('\n');
+
+function clampMessageForPrompt(text, maxChars = 3200) {
+  const s = String(text || '').trim();
+  if (s.length <= maxChars) return s;
+  const head = Math.floor(maxChars * 0.6);
+  const tail = maxChars - head - 24;
+  return `${s.slice(0, head)}\n...[长文省略中间部分]...\n${s.slice(s.length - tail)}`;
+}
+
+function chunkBucketForModel(newMessages = [], initialContext = [], { maxChars = 4200, maxMessages = 16, overlap = 2 } = {}) {
+  if (!Array.isArray(newMessages) || !newMessages.length) return [];
+  const totalChars = newMessages.reduce((acc, m) => acc + clampMessageForPrompt(m?.text || '').length, 0);
+  if (newMessages.length <= maxMessages && totalChars <= maxChars) {
+    return [{ contextMessages: initialContext, newMessages }];
+  }
+  const chunks = [];
+  let start = 0;
+  while (start < newMessages.length) {
+    let end = start;
+    let chars = 0;
+    while (end < newMessages.length && (end - start) < maxMessages) {
+      const len = clampMessageForPrompt(newMessages[end]?.text || '').length + 80;
+      if (end > start && chars + len > maxChars) break;
+      chars += len;
+      end++;
+    }
+    const slice = newMessages.slice(start, end);
+    const contextMessages = start === 0
+      ? initialContext
+      : newMessages.slice(Math.max(0, start - overlap), start);
+    chunks.push({ contextMessages, newMessages: slice });
+    start = end;
+  }
+  return chunks;
+}
 
 const EVOLUTION_INSTRUCTION = [
   '你是 ChatsHub 的事件进展状态追踪器。请基于【既有事件】以及【刚刚新增的消息】判断状态进展与备注。',
@@ -647,24 +683,37 @@ function decodeGatekeeperResponse(raw, evidence, existingIds = new Set()) {
       evidence: timeline,
     });
   }
-  const dropped = [];
-  for (const drop of Array.isArray(parsed?.dropped) ? parsed.dropped.slice(0, 12) : []) {
-    const idx = Number(drop?.ref);
+  const droppedByRef = new Map();
+  const addDropped = (idx, reasonText) => {
     const ev = Number.isSafeInteger(idx) && idx >= 1 && idx <= evidence.length ? evidence[idx - 1] : null;
-    if (!ev) continue;
-    dropped.push({
+    if (!ev || droppedByRef.has(idx)) return;
+    droppedByRef.set(idx, {
       ref: idx,
       provider: ev.provider,
       chatName: ev.chatName,
       sender: ev.sender,
       snippet: String(ev.text || '').slice(0, 80),
-      reason: String(drop.reason || 'AI 守门员判定为噪点/非待办').slice(0, 120),
+      reason: String(reasonText || 'AI 守门员判定为噪点/非待办').slice(0, 120),
     });
+  };
+  for (const drop of [
+    ...(Array.isArray(parsed?.dropped) ? parsed.dropped.slice(0, 12) : []),
+    ...(Array.isArray(parsed?.droppedSamples) ? parsed.droppedSamples.slice(0, 6) : []),
+  ]) {
+    addDropped(Number(drop?.ref), drop?.reason);
   }
+  const droppedRefList = Array.isArray(parsed?.droppedRefs)
+    ? [...new Set(parsed.droppedRefs.map((x) => Number(x)).filter((n) => Number.isSafeInteger(n) && n >= 1 && n <= evidence.length))]
+    : [];
+  for (const idx of droppedRefList) {
+    if (droppedByRef.size >= 8) break;
+    addDropped(idx, '不符合 userDirectives 或非个人工作待办');
+  }
+  const dropped = [...droppedByRef.values()];
   return {
     digestTitle: typeof parsed?.digestTitle === 'string' && parsed.digestTitle.trim() ? parsed.digestTitle.trim().slice(0, 120) : `${localDayKey()} 跨平台事件概览`,
     digestMarkdown: typeof parsed?.digestMarkdown === 'string' ? parsed.digestMarkdown.trim().slice(0, 6000) : '',
-    ignoredNoiseCount: Number(parsed?.ignoredNoiseCount || dropped.length || 0),
+    ignoredNoiseCount: Math.max(Number(parsed?.ignoredNoiseCount || 0), droppedRefList.length, dropped.length),
     dropped,
     events,
   };
@@ -814,7 +863,9 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
     return threads;
   }
 
-  function buildPerChatBuckets(threads = [], radarItemsAfterWm = [], watermark = 0, { strictSelfOnly = false, existingOpen = [] } = {}) {
+  const chatWatermarkKey = (provider, chatId) => `proactive_chat_ts_v1:${stableHash(`${provider}:${chatId}`)}`;
+
+  function buildPerChatBuckets(threads = [], radarItemsAfterWm = [], watermark = 0, { strictSelfOnly = false, existingOpen = [], chatWatermarks = new Map() } = {}) {
     const radarByChat = new Map();
     for (const r of radarItemsAfterWm) {
       const k = `${r.provider}:${r.chatId}`;
@@ -827,6 +878,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
     for (const thread of threads) {
       if (isBlacklisted(thread.provider, thread.chatId)) continue;
       const chatKey = `${thread.provider}:${thread.chatId}`;
+      const chatWm = Math.max(watermark, Number(chatWatermarks.get(chatKey) || 0));
       const sorted = [...(thread.messages || [])].sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
 
       const rawNew = [];
@@ -846,7 +898,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
           timestamp: Number(m.timestamp || 0),
           text: txt,
         };
-        if (entry.timestamp > watermark) rawNew.push(entry);
+        if (entry.timestamp > chatWm) rawNew.push(entry);
         else rawBefore.push(entry);
       }
 
@@ -854,7 +906,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
       const chatRadar = radarByChat.get(chatKey) || [];
       const seenNewIds = new Set(rawNew.map((x) => String(x.id)));
       for (const r of chatRadar) {
-        if (Number(r.timestamp || 0) > watermark && !seenNewIds.has(String(r.id))) {
+        if (Number(r.timestamp || 0) > chatWm && !seenNewIds.has(String(r.id))) {
           seenNewIds.add(String(r.id));
           rawNew.push({
             id: r.id,
@@ -972,7 +1024,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
             customPrompt,
             existingEvent: { status: prop.status, title: prop.title, summary: prop.summary, outcomeNote: nextPayload.resolutionNote || '' },
             newMessages: newMessages.slice(0, 12),
-          }, { instructionOnly: true });
+          }, { instructionOnly: true, stream: true, timeoutMs: 90000, idleTimeoutMs: 60000, reasoningEffort: 'low', retryOnTimeout: 1 });
           const parsed = JSON.parse(extractJsonObjectText(raw));
           if (parsed && ['pending', 'progressing', 'resolved'].includes(parsed.status)) {
             aiUpdated = true;
@@ -1090,8 +1142,22 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
           assistantStore.listIgnoredPatterns(10).catch(() => []),
         ]);
 
-        // Enforce strict watermark cutoff: NEVER re-scan or regenerate events from messages <= watermark
-        const radarItemsAfterWm = (rawRadar.items || []).filter((i) => !isBlacklisted(i.provider, i.chatId) && Number(i.timestamp || 0) > watermark);
+        const chatWatermarks = new Map();
+        const wmEntries = await Promise.all(
+          threads.map(async (t) => {
+            const k = `${t.provider}:${t.chatId}`;
+            const chatWm = await assistantStore?.getWatermark?.(chatWatermarkKey(t.provider, t.chatId)).catch(() => 0);
+            return [k, Math.max(lastWatermarkTs, Number(chatWm || 0))];
+          }),
+        );
+        for (const [k, ts] of wmEntries) chatWatermarks.set(k, ts);
+
+        // Enforce strict per-chat watermark cutoff: NEVER re-scan completed chats or old messages
+        const radarItemsAfterWm = (rawRadar.items || []).filter((i) => {
+          if (isBlacklisted(i.provider, i.chatId)) return false;
+          const chatWm = Math.max(lastWatermarkTs, Number(chatWatermarks.get(`${i.provider}:${i.chatId}`) || 0));
+          return Number(i.timestamp || 0) > chatWm;
+        });
         const modelsInfo = modelStore?.list?.() || { models: [], defaultId: '' };
         const chosen = modelStore?.get?.(modelsInfo.defaultId);
 
@@ -1107,11 +1173,14 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
         const latestItemTs = Math.max(
           0,
           ...radarItemsAfterWm.map((i) => Number(i.timestamp || 0)),
-          ...threads.flatMap((t) => (t.messages || []).map((m) => Number(m.timestamp || 0))),
+          ...threads.flatMap((t) => {
+            const chatWm = Math.max(lastWatermarkTs, Number(chatWatermarks.get(`${t.provider}:${t.chatId}`) || 0));
+            return (t.messages || []).map((m) => Number(m.timestamp || 0)).filter((ts) => ts > chatWm);
+          }),
         );
-        const hasNewSignals = latestItemTs > watermark;
+        const hasNewSignals = latestItemTs > lastWatermarkTs;
         const bucketResult = hasNewSignals
-          ? buildPerChatBuckets(threads, radarItemsAfterWm, watermark, { strictSelfOnly, existingOpen })
+          ? buildPerChatBuckets(threads, radarItemsAfterWm, lastWatermarkTs, { strictSelfOnly, existingOpen, chatWatermarks })
           : { buckets: [], skippedIrrelevantGroups: 0 };
         const chatBuckets = bucketResult.buckets;
         const skippedIrrelevantGroups = Number(bucketResult.skippedIrrelevantGroups || 0);
@@ -1172,6 +1241,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
 
         const activeBuckets = chatBuckets.slice(0, 10);
         const aiCoveredChatKeys = new Set();
+        const succeededBuckets = [];
         const proposalsToSave = [];
         const droppedByAi = [];
         const modelErrors = [];
@@ -1179,29 +1249,41 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
         let analyzedMessagesCount = 0;
         let usedModelAny = false;
 
-        if (chosen?.tested) {
-          for (let bi = 0; bi < activeBuckets.length; bi++) {
-            const bucket = activeBuckets[bi];
-            analyzedMessagesCount += bucket.newMessages.length;
-            const chatExisting = existingOpen.filter((p) => shareChatIdentity(p, { evidence: [{ provider: bucket.provider, chatId: bucket.chatId }] }));
-            const chatExistingIdSet = new Set(chatExisting.map((p) => p.id));
-            const chatCatalog = chatExisting.slice(0, 12).map((p) => ({
-              id: p.id,
-              kind: p.kind,
-              status: p.status,
-              title: p.title,
-              latestNote: p.payload?.resolutionNote || '',
-              lastEvidenceTime: p.evidence?.at(-1)?.timestamp ? new Date(p.evidence.at(-1).timestamp * 1000).toISOString().slice(0, 16) : '',
-            }));
+        async function analyzeBucketWithModel(bucket) {
+          const chatExisting = existingOpen.filter((p) => shareChatIdentity(p, { evidence: [{ provider: bucket.provider, chatId: bucket.chatId }] }));
+          const chatExistingIdSet = new Set(chatExisting.map((p) => p.id));
+          const chatCatalog = chatExisting.slice(0, 12).map((p) => ({
+            id: p.id,
+            kind: p.kind,
+            status: p.status,
+            title: p.title,
+            latestNote: p.payload?.resolutionNote || '',
+            lastEvidenceTime: p.evidence?.at(-1)?.timestamp ? new Date(p.evidence.at(-1).timestamp * 1000).toISOString().slice(0, 16) : '',
+          }));
 
-            trace.progressPct = Math.min(82, 45 + Math.round(((bi + 0.5) / activeBuckets.length) * 35));
-            trace.summaryText = `正在隔离研判 (${bi + 1}/${activeBuckets.length})：「${bucket.chatName}」（${bucket.newMessages.length} 条新消息）…`;
-            setStage(3, { state: 'running', detail: `模型「${chosen.label || chosen.model}」正在分析第 ${bi + 1}/${activeBuckets.length} 个会话：「${bucket.chatName}」…` });
-            emitTraceUpdate();
+          const chunks = chunkBucketForModel(bucket.newMessages, bucket.contextMessages);
+          const pendingNewMap = new Map();
+          const bucketEvents = [];
+          const bucketDropped = [];
+          let bucketIgnored = 0;
 
-            let chatHandledByAi = false;
+          const runSingleChunk = async (chunk, allowSplitOnTimeout) => {
+            const numberedChunk = chunk.newMessages.map((e, idx) => ({ ...e, ref: idx + 1 }));
+            const dynamicCatalog = [
+              ...chatCatalog,
+              ...[...pendingNewMap.entries()].map(([tempId, ev]) => ({
+                id: tempId,
+                kind: ev.kind,
+                status: ev.status,
+                title: ev.title,
+                latestNote: ev.payload?.resolutionNote || '',
+                lastEvidenceTime: ev.evidence?.at(-1)?.timestamp ? new Date(ev.evidence.at(-1).timestamp * 1000).toISOString().slice(0, 16) : '',
+              })),
+            ];
+            const dynamicIds = new Set([...chatExistingIdSet, ...pendingNewMap.keys()]);
+            let raw;
             try {
-              const raw = await askModel(chosen, modelStore.credentials(chosen), GATEKEEPER_INSTRUCTION, {
+              raw = await askModel(chosen, modelStore.credentials(chosen), GATEKEEPER_INSTRUCTION, {
                 today: dayKey,
                 chatInfo: {
                   platform: bucket.provider === 'wechat' ? '微信' : 'WhatsApp',
@@ -1212,55 +1294,125 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
                   iParticipatedRecently: !!bucket.iParticipated,
                 },
                 userDirectives: customPrompt,
-                existingChatEvents: chatCatalog,
+                existingChatEvents: dynamicCatalog,
                 recentlyIgnoredByUser: ignoredPatterns.slice(0, 6).map((x) => `${x.title}${x.reason ? ` (${x.reason})` : ''}`),
-                contextMessages: bucket.contextMessages.map((e) => ({
+                contextMessages: chunk.contextMessages.map((e) => ({
                   isNew: false,
                   sender: e.sender,
                   fromMe: !!e.fromMe,
                   mentionsMe: !!e.mentionsMe,
                   time: e.timestamp ? new Date(e.timestamp * 1000).toISOString().slice(0, 16) : '',
-                  text: e.text,
+                  text: clampMessageForPrompt(e.text),
                 })),
-                newMessages: bucket.newMessages.map((e) => ({
+                newMessages: numberedChunk.map((e) => ({
                   ref: e.ref,
                   isNew: true,
                   sender: e.sender,
                   fromMe: !!e.fromMe,
                   mentionsMe: !!e.mentionsMe,
                   time: e.timestamp ? new Date(e.timestamp * 1000).toISOString().slice(0, 16) : '',
-                  text: e.text,
+                  text: clampMessageForPrompt(e.text),
                 })),
-              }, { instructionOnly: true });
+              }, {
+                instructionOnly: true,
+                stream: true,
+                timeoutMs: 120000,
+                idleTimeoutMs: 60000,
+                reasoningEffort: 'low',
+                retryOnTimeout: 1,
+              });
+            } catch (err) {
+              if (allowSplitOnTimeout && /超时/.test(err?.message || '') && chunk.newMessages.length >= 6) {
+                const mid = Math.ceil(chunk.newMessages.length / 2);
+                const firstHalf = { contextMessages: chunk.contextMessages, newMessages: chunk.newMessages.slice(0, mid) };
+                const secondHalf = {
+                  contextMessages: chunk.newMessages.slice(Math.max(0, mid - 2), mid),
+                  newMessages: chunk.newMessages.slice(mid),
+                };
+                await runSingleChunk(firstHalf, false);
+                await runSingleChunk(secondHalf, false);
+                return;
+              }
+              throw err;
+            }
 
-              const aiOut = decodeGatekeeperResponse(raw, bucket.newMessages, chatExistingIdSet);
-              if (aiOut?.schemaMismatch) {
-                modelErrors.push(`「${bucket.chatName}」模型返回旧摘要格式`);
-              } else if (aiOut) {
+            const aiOut = decodeGatekeeperResponse(raw, numberedChunk, dynamicIds);
+            if (aiOut?.schemaMismatch) throw Object.assign(new Error('模型返回旧摘要格式'), { isFormatError: true });
+            if (!aiOut) throw Object.assign(new Error('AI 响应 JSON 解析失败'), { isFormatError: true });
+
+            for (const ev of aiOut.events) {
+              if (ev.mergeIntoId && pendingNewMap.has(ev.mergeIntoId)) {
+                const target = pendingNewMap.get(ev.mergeIntoId);
+                Object.assign(target, mergeTwoMatters(target, { ...ev, mergeIntoId: null }));
+                continue;
+              }
+              if (!ev.mergeIntoId) {
+                const dup = [...pendingNewMap.values()].find((p) => p.dedupKey === ev.dedupKey);
+                if (dup) {
+                  Object.assign(dup, mergeTwoMatters(dup, ev));
+                  continue;
+                }
+                const tempId = `chunk-ev-${pendingNewMap.size + 1}`;
+                pendingNewMap.set(tempId, ev);
+                bucketEvents.push(ev);
+              } else {
+                bucketEvents.push(ev);
+              }
+            }
+            if (Array.isArray(aiOut.dropped)) bucketDropped.push(...aiOut.dropped);
+            bucketIgnored += Number(aiOut.ignoredNoiseCount || aiOut.dropped?.length || 0);
+          };
+
+          for (const chunk of chunks) {
+            await runSingleChunk(chunk, true);
+          }
+          return { bucketEvents, bucketDropped, bucketIgnored };
+        }
+
+        if (chosen?.tested) {
+          let completedBuckets = 0;
+          const workerCount = Math.min(2, activeBuckets.length);
+          let cursor = 0;
+          const runWorker = async () => {
+            while (cursor < activeBuckets.length) {
+              const bi = cursor++;
+              const bucket = activeBuckets[bi];
+              analyzedMessagesCount += bucket.newMessages.length;
+
+              trace.progressPct = Math.min(84, 45 + Math.round((completedBuckets / Math.max(1, activeBuckets.length)) * 37));
+              trace.summaryText = `正在隔离研判 (${completedBuckets + 1}/${activeBuckets.length})：「${bucket.chatName}」（${bucket.newMessages.length} 条新消息）…`;
+              setStage(3, { state: 'running', detail: `模型「${chosen.label || chosen.model}」正在并发研判第 ${completedBuckets + 1}/${activeBuckets.length} 个会话：「${bucket.chatName}」…` });
+              emitTraceUpdate();
+
+              let chatHandledByAi = false;
+              try {
+                const { bucketEvents, bucketDropped, bucketIgnored } = await analyzeBucketWithModel(bucket);
                 chatHandledByAi = true;
                 usedModelAny = true;
                 aiCoveredChatKeys.add(bucket.chatKey);
-                proposalsToSave.push(...aiOut.events);
-                if (Array.isArray(aiOut.dropped)) droppedByAi.push(...aiOut.dropped);
-                ignoredNoiseCount += Number(aiOut.ignoredNoiseCount || aiOut.dropped?.length || 0);
-              } else {
-                modelErrors.push(`「${bucket.chatName}」AI 响应 JSON 解析失败`);
+                succeededBuckets.push(bucket);
+                proposalsToSave.push(...bucketEvents);
+                droppedByAi.push(...bucketDropped);
+                ignoredNoiseCount += bucketIgnored;
+              } catch (err) {
+                modelErrors.push(`「${bucket.chatName}」${err?.isFormatError ? err.message : `调用异常（${err?.message || '失败'}）`}`);
+              } finally {
+                completedBuckets++;
               }
-            } catch (err) {
-              modelErrors.push(`「${bucket.chatName}」调用异常（${err?.message || '失败'}）`);
-            }
 
-            if (!chatHandledByAi) {
-              const chatLoops = openLoopsAll.filter((l) => l.provider === bucket.provider && l.chatId === bucket.chatId);
-              proposalsToSave.push(...buildRuleProposals({
-                radarItems: bucket.radarHits,
-                openLoops: chatLoops,
-                upcomingEvents: [],
-                strictSelfOnly,
-                threads: [{ provider: bucket.provider, connection: bucket.newMessages[0]?.connection || null, chatId: bucket.chatId, chatName: bucket.chatName, isGroup: bucket.isGroup, messages: bucket.newMessages }],
-              }));
+              if (!chatHandledByAi) {
+                const chatLoops = openLoopsAll.filter((l) => l.provider === bucket.provider && l.chatId === bucket.chatId);
+                proposalsToSave.push(...buildRuleProposals({
+                  radarItems: bucket.radarHits,
+                  openLoops: chatLoops,
+                  upcomingEvents: [],
+                  strictSelfOnly,
+                  threads: [{ provider: bucket.provider, connection: bucket.newMessages[0]?.connection || null, chatId: bucket.chatId, chatName: bucket.chatName, isGroup: bucket.isGroup, messages: bucket.newMessages }],
+                }));
+              }
             }
-          }
+          };
+          await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
         } else {
           for (const bucket of activeBuckets) {
             const chatLoops = openLoopsAll.filter((l) => l.provider === bucket.provider && l.chatId === bucket.chatId);
@@ -1377,9 +1529,22 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
             usedModel: usedModelAny,
           },
         });
-        if (latestItemTs > watermark && !modelError) {
-          await assistantStore.setWatermark('proactive_last_ts_v3', latestItemTs);
-          lastWatermarkTs = latestItemTs;
+        // Save per-chat watermark checkpoints for every AI-verified chat even if another chat failed
+        if (chosen?.tested && succeededBuckets.length) {
+          await Promise.all(
+            succeededBuckets
+              .filter((b) => Number(b.latestTs || 0) > 0)
+              .map((b) => assistantStore.setWatermark(chatWatermarkKey(b.provider, b.chatId), b.latestTs)),
+          );
+        }
+        const completedMaxTs = Math.max(
+          latestItemTs,
+          ...succeededBuckets.map((b) => Number(b.latestTs || 0)),
+          ...chatWatermarks.values(),
+        );
+        if (completedMaxTs > watermark && !modelError) {
+          await assistantStore.setWatermark('proactive_last_ts_v3', completedMaxTs);
+          lastWatermarkTs = completedMaxTs;
         }
 
         lastCycleAt = Date.now();
@@ -1465,7 +1630,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
         currentEvent: { title: nextTitle, summary: nextSummary, status: prop.status },
         userDirective: cleanInst,
         timeline: timeline.map((e) => ({ platform: e.provider, chat: e.chatName, sender: e.sender, time: e.timestamp ? new Date(e.timestamp * 1000).toISOString().slice(0, 16) : '', text: e.text })),
-      }, { instructionOnly: true });
+      }, { instructionOnly: true, stream: true, timeoutMs: 120000, idleTimeoutMs: 60000, reasoningEffort: 'low', retryOnTimeout: 1 });
       let parsed = null;
       try { parsed = JSON.parse(extractJsonObjectText(raw)); } catch { parsed = null; }
       if (!parsed) throw new Error('模型未能返回有效分析结果，请重试。');
@@ -1723,6 +1888,7 @@ module.exports = {
   wantsStrictSelfRelevance,
   normalizeTimeline,
   decodeGatekeeperResponse,
+  chunkBucketForModel,
   detectOpenLoopsFromThreads,
   buildRuleProposals,
   createProactiveEngine,
