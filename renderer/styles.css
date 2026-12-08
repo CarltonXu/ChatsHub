@@ -886,27 +886,45 @@ button.access-action[data-action='revoke']:hover:not(:disabled) { background: va
 .assistant-live-badge.is-running { background: var(--ui-accent-wash); border-color: color-mix(in srgb, var(--ui-accent) 40%, transparent); color: var(--ui-accent-ink); }
 .assistant-live-badge.is-error { background: var(--red-wash); border-color: color-mix(in srgb, var(--red) 35%, transparent); color: var(--red); }
 .live-pulse { width: 7px; height: 7px; border-radius: 50%; background: currentColor; flex: none; }
-.shadow-drawer { display: grid; gap: 12px; margin: 0; padding: 14px 16px; border-radius: 14px; border: 1px solid var(--control-line); background: var(--surface); box-shadow: 0 6px 20px rgb(0 0 0 / 5%); max-height: 46vh; overflow-y: auto; flex: none; }
-.shadow-drawer-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
-.shadow-drawer-head strong { font-size: 14px; color: var(--ink); }
-.shadow-heartbeats { margin-top: 3px; font-size: 11.5px; color: var(--ink-soft); font-variant-numeric: tabular-nums; }
+.shadow-drawer { display: grid; gap: 10px; margin: 0; padding: 12px 16px; border-radius: 14px; border: 1px solid var(--control-line); background: var(--surface); box-shadow: 0 6px 20px rgb(0 0 0 / 5%); max-height: 44vh; overflow-y: auto; flex: none; }
+.shadow-drawer-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+.shadow-drawer-head strong { font-size: 13.5px; color: var(--ink); }
+.shadow-heartbeats { margin-top: 2px; font-size: 11.5px; color: var(--ink-soft); font-variant-numeric: tabular-nums; }
 .shadow-drawer-actions { display: flex; align-items: center; gap: 8px; flex: none; }
-.shadow-drawer-actions button { min-height: 30px; padding: 4px 12px; font-size: 12px; }
-.shadow-trace-list { display: grid; gap: 10px; }
-.shadow-trace-card { display: grid; gap: 7px; padding: 11px 13px; border-radius: 10px; border: 1px solid var(--line); background: var(--paper); }
-.shadow-trace-card.is-error, .shadow-trace-card.is-degraded { border-color: color-mix(in srgb, var(--red) 28%, transparent); background: color-mix(in srgb, var(--red-wash) 45%, var(--paper)); }
-.shadow-trace-card.is-pending, .shadow-trace-card.is-running { border-color: color-mix(in srgb, var(--ui-accent) 32%, transparent); }
-.shadow-trace-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
-.shadow-trace-head strong { font-size: 12.5px; color: var(--ink); font-variant-numeric: tabular-nums; }
-.shadow-trace-status { padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; background: var(--raised); color: var(--ink-soft); }
+.shadow-drawer-actions button { min-height: 28px; padding: 3px 11px; font-size: 12px; }
+.shadow-trace-list { display: grid; gap: 6px; }
+.shadow-task-row { border-radius: 10px; border: 1px solid var(--line); background: var(--paper); overflow: hidden; }
+.shadow-task-row.is-running { border-color: color-mix(in srgb, var(--ui-accent) 42%, transparent); background: color-mix(in srgb, var(--ui-accent-wash) 25%, var(--paper)); }
+.shadow-task-row.is-pending { border-color: color-mix(in srgb, var(--amber) 36%, transparent); background: color-mix(in srgb, var(--amber-wash) 28%, var(--paper)); }
+.shadow-task-row.is-error, .shadow-task-row.is-degraded { border-color: color-mix(in srgb, var(--red) 32%, transparent); background: color-mix(in srgb, var(--red-wash) 35%, var(--paper)); }
+.shadow-task-summary-line { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 36px; height: auto; padding: 6px 11px; text-align: start; font-weight: 400; border-radius: 0; }
+.shadow-task-summary-line:hover:not(:disabled) { background: var(--hover-surface); }
+.shadow-task-summary-line strong { flex: none; font-size: 12px; color: var(--ink); font-variant-numeric: tabular-nums; }
+.shadow-task-brief { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--ink-soft); }
+.shadow-task-meter { display: inline-flex; align-items: center; gap: 6px; flex: none; }
+.shadow-meter-track { width: 64px; height: 6px; border-radius: 999px; background: var(--raised); overflow: hidden; }
+.shadow-meter-fill { display: block; height: 100%; border-radius: 999px; background: var(--ui-accent); transition: width .2s ease; }
+.shadow-task-row.is-error .shadow-meter-fill, .shadow-task-row.is-degraded .shadow-meter-fill { background: var(--red); }
+.shadow-meter-pct { font-size: 11px; font-weight: 600; color: var(--ink); font-variant-numeric: tabular-nums; min-width: 30px; text-align: right; }
+.shadow-task-elapsed { flex: none; font-size: 11.5px; color: var(--ink-faint); font-variant-numeric: tabular-nums; min-width: 62px; text-align: right; }
+.shadow-task-chev { flex: none; font-size: 11px; color: var(--ink-faint); }
+.shadow-trace-status { flex: none; padding: 1px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; background: var(--raised); color: var(--ink-soft); }
 .shadow-trace-status.is-ok { background: var(--success-wash); color: var(--success-ink); }
 .shadow-trace-status.is-error, .shadow-trace-status.is-degraded { background: var(--red-wash); color: var(--red); }
 .shadow-trace-status.is-running { background: var(--ui-accent-wash); color: var(--ui-accent-ink); }
-.shadow-trace-summary { margin: 0; font-size: 12px; color: var(--ink-soft); }
-.shadow-stages { display: grid; gap: 5px; border-top: 1px dashed var(--line); padding-top: 7px; }
-.shadow-stage { display: grid; grid-template-columns: 118px minmax(0, 1fr); gap: 8px; align-items: start; font-size: 12px; }
-.shadow-stage-key { display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 6px; font-size: 11px; font-weight: 600; background: var(--surface); border: 1px solid var(--line); color: var(--ink-soft); white-space: nowrap; }
+.shadow-trace-status.is-pending { background: var(--amber-wash); color: var(--amber); }
+.shadow-task-detail { display: grid; gap: 8px; padding: 8px 12px 11px; border-top: 1px solid var(--line); background: var(--surface); }
+.shadow-stepper { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.shadow-step-pill { padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; border: 1px solid var(--line); background: var(--paper); color: var(--ink-faint); }
+.shadow-step-pill.is-ok { border-color: color-mix(in srgb, #16a34a 32%, transparent); background: var(--success-wash); color: #15803d; }
+.shadow-step-pill.is-running { border-color: color-mix(in srgb, var(--ui-accent) 45%, transparent); background: var(--ui-accent-wash); color: var(--ui-accent-ink); }
+.shadow-step-pill.is-warn { border-color: color-mix(in srgb, var(--amber) 32%, transparent); background: var(--amber-wash); color: var(--amber); }
+.shadow-step-pill.is-error { border-color: color-mix(in srgb, var(--red) 35%, transparent); background: var(--red-wash); color: var(--red); }
+.shadow-stages { display: grid; gap: 5px; }
+.shadow-stage { display: grid; grid-template-columns: 98px minmax(0, 1fr); gap: 8px; align-items: start; font-size: 12px; }
+.shadow-stage-key { display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 6px; font-size: 11px; font-weight: 600; background: var(--paper); border: 1px solid var(--line); color: var(--ink-soft); white-space: nowrap; }
 .shadow-stage.is-ok .shadow-stage-key { border-color: color-mix(in srgb, #16a34a 30%, transparent); color: #15803d; background: var(--success-wash); }
+.shadow-stage.is-running .shadow-stage-key { border-color: color-mix(in srgb, var(--ui-accent) 40%, transparent); color: var(--ui-accent-ink); background: var(--ui-accent-wash); }
 .shadow-stage.is-warn .shadow-stage-key { border-color: color-mix(in srgb, var(--amber) 30%, transparent); color: var(--amber); background: var(--amber-wash); }
 .shadow-stage.is-error .shadow-stage-key { border-color: color-mix(in srgb, var(--red) 30%, transparent); color: var(--red); background: var(--red-wash); }
 .shadow-stage-body p { margin: 0; font-size: 12px; line-height: 1.45; color: var(--ink); overflow-wrap: anywhere; }

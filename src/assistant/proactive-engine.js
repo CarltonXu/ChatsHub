@@ -563,19 +563,31 @@ const EVOLUTION_INSTRUCTION = [
   '只返回合法 JSON：{"status":"pending|progressing|resolved","title":"更新后的提炼标题(可不变)","analysisReason":"更新后的完整判断理由与依据","summary":"整合新进展后的完整全局结论与建议","outcomeNote":"简明进展/结果备注","startIso":"","dueIso":""}',
 ].join('\n');
 
+function extractJsonObjectText(raw) {
+  const s = String(raw || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim();
+  const start = s.indexOf('{');
+  const end = s.lastIndexOf('}');
+  if (start >= 0 && end > start) return s.slice(start, end + 1);
+  return s;
+}
+
 function decodeGatekeeperResponse(raw, evidence, existingIds = new Set()) {
   let parsed;
-  const cleaned = String(raw || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
   try {
-    parsed = JSON.parse(cleaned);
+    parsed = JSON.parse(extractJsonObjectText(raw));
   } catch {
     return null;
+  }
+  if (!parsed || typeof parsed !== 'object') return null;
+  // Detect accidental legacy schema {"conclusions":[],"todos":[]} instead of {"events":[]}
+  if (!('events' in parsed) && !('digestTitle' in parsed) && ('todos' in parsed || 'conclusions' in parsed)) {
+    return { schemaMismatch: true, events: [], dropped: [], digestTitle: '', digestMarkdown: '' };
   }
   const allowedKinds = new Set(['calendar_event', 'reminder_todo', 'open_loop', 'conflict_alert', 'meeting_briefing', 'note_digest']);
   const events = [];
   for (const ev of Array.isArray(parsed?.events) ? parsed.events.slice(0, 14) : []) {
     if (!ev || !allowedKinds.has(ev.kind) || typeof ev.title !== 'string' || !ev.title.trim()) continue;
-    const refs = [...new Set(Array.isArray(ev.refs) ? ev.refs : [])]
+    const refs = [...new Set(Array.isArray(ev.refs) ? ev.refs.map((x) => Number(x)) : [])]
       .map((n) => Number.isSafeInteger(n) && n >= 1 && n <= evidence.length ? evidence[n - 1] : null)
       .filter(Boolean);
     if (!refs.length) continue;
@@ -636,6 +648,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
   let lastWatermarkTs = 0;
   let lastError = '';
   let lastCycleAt = 0;
+  let lastSkipNote = '';
   const sourceHeartbeats = {
     wechat: { lastEventAt: 0, lastChatId: '', lastChatName: '', reason: '' },
     whatsapp: { lastEventAt: 0, lastChatId: '', lastChatName: '', reason: '' },
@@ -651,10 +664,11 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
       intervalMinutes: Number(prefs.autoIntervalMinutes || 30),
       watermarkTs: lastWatermarkTs,
       lastCycleAt,
+      lastSkipNote,
       lastError,
       pendingTrigger,
       runningTrace,
-      traces: traceBuffer.slice(0, 35),
+      traces: traceBuffer.slice(0, 20),
       heartbeats: {
         wechat: {
           connected: !!wx?.service?.ready?.(),
@@ -677,12 +691,12 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
     traceHydrated = true;
     try {
       const [wm, saved] = await Promise.all([
-        assistantStore?.getWatermark?.('proactive_last_ts').catch(() => 0),
-        assistantStore?.listTraces?.(35).catch(() => []),
+        assistantStore?.getWatermark?.('proactive_last_ts_v2').catch(() => 0),
+        assistantStore?.listTraces?.(20).catch(() => []),
       ]);
       if (wm) lastWatermarkTs = Number(wm || 0);
       if (Array.isArray(saved) && saved.length && !traceBuffer.length) {
-        traceBuffer = saved;
+        traceBuffer = saved.filter((t) => t && t.status !== 'skipped');
       }
     } catch { /* ignore store hydration issues */ }
   }
@@ -881,9 +895,8 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
             customPrompt,
             existingEvent: { status: prop.status, title: prop.title, summary: prop.summary, outcomeNote: nextPayload.resolutionNote || '' },
             newMessages: newMessages.slice(0, 12),
-          });
-          const cleaned = String(raw || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
-          const parsed = JSON.parse(cleaned);
+          }, { instructionOnly: true });
+          const parsed = JSON.parse(extractJsonObjectText(raw));
           if (parsed && ['pending', 'progressing', 'resolved'].includes(parsed.status)) {
             aiUpdated = true;
             if (['pending', 'progressing'].includes(prop.status)) {
@@ -967,15 +980,17 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
         force: !!force,
         startedAt,
         finishedAt: null,
+        progressPct: 12,
+        currentStepIndex: 1,
         status: 'running',
-        summaryText: '正在扫描数据源并准备分析…',
+        summaryText: '正在采集微信与 WhatsApp 会话并检查水位线…',
         stages: [
-          { key: 'S1', name: '监听捕获', state: 'ok', detail: `触发方式：${trigger}${force ? '（强制重扫）' : ''}` },
-          { key: 'S2', name: '范围与水位', state: 'running', detail: '正在读取微信与 WhatsApp 会话列表…' },
-          { key: 'S3', name: '初筛命中', state: 'pending', detail: '等待数据源采集完成' },
-          { key: 'S4', name: 'AI 研判与归属', state: 'pending', detail: '待进入研判' },
-          { key: 'S5', name: '入库分流', state: 'pending', detail: '待处理' },
-          { key: 'S6', name: '外部联动回写', state: 'pending', detail: '待检查' },
+          { key: 'S1', name: '监听捕获', state: 'ok', detail: `触发：${trigger}${force ? '（手动全量诊断）' : ''}` },
+          { key: 'S2', name: '范围与水位', state: 'running', detail: '正在扫描活跃会话…' },
+          { key: 'S3', name: '初筛命中', state: 'pending', detail: '等待筛选' },
+          { key: 'S4', name: 'AI 研判', state: 'pending', detail: '等待进入大模型' },
+          { key: 'S5', name: '入库分流', state: 'pending', detail: '等待落库' },
+          { key: 'S6', name: '外部联动', state: 'pending', detail: '等待同步策略' },
         ],
       };
       const setStage = (idx, patch) => {
@@ -985,14 +1000,14 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
       emitTraceUpdate();
 
       try {
-        const watermark = await assistantStore.getWatermark('proactive_last_ts');
+        const watermark = await assistantStore.getWatermark('proactive_last_ts_v2');
         lastWatermarkTs = Number(watermark || 0);
 
         const wxConnected = !!getWechat?.()?.service?.ready?.();
         const waConnected = !!getWhatsapp?.()?.service;
         setStage(0, {
           state: (wxConnected || waConnected) ? 'ok' : 'warn',
-          detail: `触发：${trigger}${force ? '（强制扫描）' : ''}｜微信：${wxConnected ? '在线' : '未连接'} · WhatsApp：${waConnected ? '在线' : '未连接'}`,
+          detail: `微信 ${wxConnected ? '在线' : '离线'} · WhatsApp ${waConnected ? '在线' : '离线'}`,
         });
 
         const [rawRadar, threads, upcomingEvents, ignoredPatterns] = await Promise.all([
@@ -1013,7 +1028,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
 
         setStage(1, {
           state: hasNewSignals ? 'ok' : 'skip',
-          detail: `扫描活跃会话 ${threads.length} 个（${msgCount} 条近期消息），黑名单跳过 ${Number(rawRadar.skippedBlacklist || 0)} 个会话｜最新消息时间 ${latestItemTs ? new Date(latestItemTs * 1000).toLocaleTimeString('zh-CN', { hour12: false }) : '无'} vs 水位线 ${watermark ? new Date(watermark * 1000).toLocaleTimeString('zh-CN', { hour12: false }) : '无'}${hasNewSignals ? ' → 进入研判' : ' → 无新消息跳过模型调用'}`,
+          detail: `扫描 ${threads.length} 个会话（${msgCount} 条消息），黑名单跳过 ${Number(rawRadar.skippedBlacklist || 0)} 个｜最新消息 ${latestItemTs ? new Date(latestItemTs * 1000).toLocaleTimeString('zh-CN', { hour12: false }) : '无'} vs 水位 ${watermark ? new Date(watermark * 1000).toLocaleTimeString('zh-CN', { hour12: false }) : '无'}`,
         });
 
         const mentionHits = radarItems.filter((r) => r.category === 'mentions');
@@ -1021,9 +1036,25 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
         const docHits = radarItems.filter((r) => r.category === 'documents');
         const openLoops = detectOpenLoopsFromThreads(threads, nowSec);
 
+        // If idle check found NO new messages (and not forced), skip gracefully WITHOUT polluting task history!
+        if (!hasNewSignals) {
+          const evolvedIdle = await evolveActiveProposals(threads, chosen?.tested ? chosen : null);
+          lastCycleAt = Date.now();
+          const tStr = new Date(lastCycleAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+          lastSkipNote = `${tStr} 例行检查：无新增消息${evolvedIdle.length ? `（更新已有事件 ${evolvedIdle.length} 条）` : ''}`;
+          runningTrace = null;
+          emitTraceUpdate();
+          const snapshot = await getWorkspaceState();
+          return { ok: true, skipped: true, usedModel: false, insertedCount: 0, evolvedCount: evolvedIdle.length, autoExecutedCount: 0, snapshot };
+        }
+
+        lastSkipNote = '';
+        trace.progressPct = 38;
+        trace.currentStepIndex = 2;
+        trace.summaryText = `初筛命中 ${radarItems.length} 条信号（@我 ${mentionHits.length} / 待办 ${todoHits.length} / 附件 ${docHits.length}），准备进入 AI 研判…`;
         setStage(2, {
           state: (radarItems.length || openLoops.length) ? 'ok' : 'skip',
-          detail: `规则初筛命中 ${radarItems.length} 条（@我 ${mentionHits.length} / 待办关键词 ${todoHits.length} / 附件 ${docHits.length}），未闭环承诺 ${openLoops.length} 条`,
+          detail: `初筛命中 ${radarItems.length} 条（@我 ${mentionHits.length} / 待办 ${todoHits.length} / 附件 ${docHits.length}），未闭环 ${openLoops.length} 条`,
           hits: [...mentionHits, ...todoHits.filter((x) => x.priority >= 4), ...docHits].slice(0, 8).map((r) => ({
             provider: r.provider,
             chatName: r.chatName,
@@ -1033,6 +1064,12 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
             text: String(r.body || '').slice(0, 90),
           })),
         });
+        setStage(3, {
+          state: 'running',
+          detail: chosen?.tested ? `正在准备跨源消息池并请求模型「${chosen.label || chosen.model}」…` : '未配置默认 AI 模型，准备走本地规则',
+        });
+        trace.progressPct = 55;
+        trace.currentStepIndex = 3;
         emitTraceUpdate();
 
         // Step 1: Incrementally evolve existing open events with new messages
@@ -1055,15 +1092,17 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
         let ignoredNoiseCount = 0;
         let poolSize = 0;
 
-        if (!hasNewSignals) {
-          setStage(3, { state: 'skip', detail: '未检测到晚于水位线的新增消息，本次未调用大模型（0 Token 消耗）。' });
-        } else if (!chosen?.tested) {
+        if (!chosen?.tested) {
           setStage(3, { state: 'warn', detail: '未配置已测试通过的默认 AI 模型，仅使用本地收紧规则兜底筛选。' });
         } else if (threads.length || radarItems.length || upcomingEvents.length) {
           try {
             const pool = await buildCrossSourcePool(threads, radarItems);
             poolSize = pool.length;
             if (pool.length) {
+              trace.summaryText = `正在由模型「${chosen.label || chosen.model}」分析 ${pool.length} 条跨源消息（含 ${mentionHits.length} 条 @我）…`;
+              setStage(3, { state: 'running', detail: `模型「${chosen.label || chosen.model}」正在研判 ${pool.length} 条跨源消息与 ${existingOpen.length} 条既有事件…` });
+              emitTraceUpdate();
+
               const existingCatalog = existingOpen.slice(0, 24).map((p) => ({
                 id: p.id,
                 kind: p.kind,
@@ -1087,9 +1126,11 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
                   time: e.timestamp ? new Date(e.timestamp * 1000).toISOString().slice(0, 16) : '',
                   text: e.text,
                 })),
-              });
+              }, { instructionOnly: true });
               const aiOut = decodeGatekeeperResponse(raw, pool, existingIdSet);
-              if (aiOut) {
+              if (aiOut?.schemaMismatch) {
+                modelError = '模型返回了旧版摘要格式（缺少 events 字段），已降级为本地规则引擎。';
+              } else if (aiOut) {
                 usedModel = true;
                 digestTitle = aiOut.digestTitle;
                 digestMarkdown = aiOut.digestMarkdown;
@@ -1097,7 +1138,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
                 droppedByAi = aiOut.dropped || [];
                 ignoredNoiseCount = aiOut.ignoredNoiseCount || droppedByAi.length;
               } else {
-                modelError = 'AI 返回结果不是合法 JSON，已降级为本地规则引擎。';
+                modelError = 'AI 返回结果未能解析为有效事件 JSON，已降级为本地规则引擎。';
               }
             } else {
               setStage(3, { state: 'skip', detail: '过滤后跨源消息池为空，未触发 AI 调用。' });
@@ -1107,23 +1148,28 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
           }
         }
 
-        if (!usedModel && hasNewSignals) {
+        if (!usedModel) {
           proposalsToSave = buildRuleProposals({ radarItems, openLoops, upcomingEvents, threads });
         }
 
-        if (hasNewSignals && chosen?.tested && (poolSize > 0 || modelError)) {
+        if (chosen?.tested && (poolSize > 0 || modelError)) {
           const createdTitles = proposalsToSave.filter((x) => !x.mergeIntoId).map((x) => x.title);
           const mergedTitles = proposalsToSave.filter((x) => !!x.mergeIntoId).map((x) => x.title);
           setStage(3, {
             state: modelError ? 'error' : 'ok',
             detail: modelError
               ? modelError
-              : `模型「${chosen.label || chosen.model}」分析 ${poolSize} 条跨源消息：新识别 ${createdTitles.length} 项、合并进已有事件 ${mergedTitles.length} 项、守门员过滤闲聊噪音 ${ignoredNoiseCount} 条`,
+              : `模型「${chosen.label || chosen.model}」完成 ${poolSize} 条跨源消息研判：新识别 ${createdTitles.length} 项、合并 ${mergedTitles.length} 项、过滤噪音 ${ignoredNoiseCount} 条`,
             created: createdTitles.slice(0, 8),
             merged: mergedTitles.slice(0, 8),
             dropped: droppedByAi.slice(0, 8),
           });
         }
+
+        trace.progressPct = 85;
+        trace.currentStepIndex = 4;
+        setStage(4, { state: 'running', detail: '正在去重落库并分发状态…' });
+        emitTraceUpdate();
 
         if (!digestMarkdown) {
           digestMarkdown = chosen?.tested
@@ -1204,23 +1250,23 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
             usedModel,
           },
         });
-        if (latestItemTs > watermark) {
-          await assistantStore.setWatermark('proactive_last_ts', latestItemTs);
+        if (latestItemTs > watermark && !(chosen?.tested && modelError)) {
+          await assistantStore.setWatermark('proactive_last_ts_v2', latestItemTs);
           lastWatermarkTs = latestItemTs;
         }
 
         lastCycleAt = Date.now();
         lastError = modelError || '';
         trace.finishedAt = lastCycleAt;
-        trace.status = modelError ? 'degraded' : (!hasNewSignals ? 'skipped' : 'ok');
+        trace.progressPct = 100;
+        trace.currentStepIndex = 6;
+        trace.status = modelError ? 'degraded' : 'ok';
         trace.summaryText = modelError
-          ? `降级完成：${modelError}`
-          : (!hasNewSignals
-            ? `跳过重复扫描（无新消息）；追踪已有事件更新 ${evolved.length} 条`
-            : `扫描 ${threads.length} 会话｜命中 ${radarItems.length} 信号 → 新增 ${inserted.length} / 合并 ${mergedIntoExisting} / 过滤噪音 ${ignoredNoiseCount}`);
+          ? `降级完成：${modelError}（规则补充 ${inserted.length} 条）`
+          : `命中 ${radarItems.length} 信号 → 新增 ${inserted.length} · 合并 ${mergedIntoExisting} · 追踪 ${evolved.length} · 过滤噪音 ${ignoredNoiseCount}`;
 
         traceBuffer.unshift(trace);
-        if (traceBuffer.length > 40) traceBuffer = traceBuffer.slice(0, 40);
+        if (traceBuffer.length > 20) traceBuffer = traceBuffer.slice(0, 20);
         runningTrace = null;
         await assistantStore?.saveTrace?.(trace).catch(() => {});
 
@@ -1237,7 +1283,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
         const badIdx = trace.stages.findIndex((s) => s.state === 'running' || s.state === 'pending');
         if (badIdx >= 0) setStage(badIdx, { state: 'error', detail: msg });
         traceBuffer.unshift(trace);
-        if (traceBuffer.length > 40) traceBuffer = traceBuffer.slice(0, 40);
+        if (traceBuffer.length > 20) traceBuffer = traceBuffer.slice(0, 20);
         runningTrace = null;
         await assistantStore?.saveTrace?.(trace).catch(() => {});
         emitTraceUpdate();
@@ -1292,10 +1338,9 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
         currentEvent: { title: nextTitle, summary: nextSummary, status: prop.status },
         userDirective: cleanInst,
         timeline: timeline.map((e) => ({ platform: e.provider, chat: e.chatName, sender: e.sender, time: e.timestamp ? new Date(e.timestamp * 1000).toISOString().slice(0, 16) : '', text: e.text })),
-      });
-      const cleaned = String(raw || '').trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
+      }, { instructionOnly: true });
       let parsed = null;
-      try { parsed = JSON.parse(cleaned); } catch { parsed = null; }
+      try { parsed = JSON.parse(extractJsonObjectText(raw)); } catch { parsed = null; }
       if (!parsed) throw new Error('模型未能返回有效分析结果，请重试。');
       if (typeof parsed.title === 'string' && parsed.title.trim()) {
         nextTitle = parsed.title.trim().slice(0, 200);

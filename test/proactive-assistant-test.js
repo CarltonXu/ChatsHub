@@ -311,12 +311,25 @@ test('Proactive engine filters banter & blacklist, evolves timelines, appends ex
     assert.equal(radarRes.items[0].chatId, 'real-chat');
     assert.equal(radarRes.items[0].category, 'mentions');
 
-    // Trace state captures source heartbeats, 6 pipeline stages, and persists run history
+    // Legacy schema mismatch detection + string refs extraction
+    const mismatchOut = decodeGatekeeperResponse('{"conclusions":[{"text":"c","refs":[1]}],"todos":[{"text":"t","refs":[1]}]}', [{ id: 'ev-1', provider: 'wechat', chatId: 'c1', chatName: '群', sender: 'A', timestamp: nowSec, text: 'hi' }]);
+    assert.equal(mismatchOut.schemaMismatch, true);
+    const wrappedOut = decodeGatekeeperResponse('分析完成如下：\n```json\n{"events":[{"kind":"reminder_todo","title":"处理报价单","summary":"需要核对并回复","refs":["1"]}]}\n```', [{ id: 'ev-1', provider: 'wechat', chatId: 'c1', chatName: '群', sender: 'A', timestamp: nowSec, text: 'hi' }]);
+    assert.equal(wrappedOut.events.length, 1);
+
+    // Trace state captures source heartbeats, 6 pipeline stages, progressPct, and does NOT bloat with idle skips
     engine.recordSourceSignal({ provider: 'wechat', reason: 'db-change', chatId: 'g1', chatName: '核心客户合同群' });
     const traceAfter = await engine.getTraceState();
     assert.equal(traceAfter.heartbeats.wechat.lastChatName, '核心客户合同群');
     assert.ok(traceAfter.traces.length >= 1);
     assert.equal(traceAfter.traces[0].stages.length, 6);
+    assert.equal(traceAfter.traces[0].progressPct, 100);
+    const beforeIdleCount = traceAfter.traces.length;
+    const idleRun = await engine.runCycle({ days: 3, force: false });
+    assert.equal(idleRun.skipped, true);
+    const traceAfterIdle = await engine.getTraceState();
+    assert.equal(traceAfterIdle.traces.length, beforeIdleCount);
+    assert.match(traceAfterIdle.lastSkipNote, /无新增消息/);
     const persistedTraces = await store.listTraces(10);
     assert.ok(persistedTraces.length >= 1);
 
