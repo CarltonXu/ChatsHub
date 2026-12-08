@@ -39,6 +39,29 @@ async function main() {
     assert.equal(connectionRoute({ ...official, base: 'https://api.openai.com/v1', protocol: 'openai/chat_completions' }).endpoint, '/chat/completions');
     assert.equal(modelConfig({ ...fields, base: 'https://fixture.test/v1/chat/completions', protocol: 'openai/responses' }).protocol, 'openai/chat_completions');
     const reply = '{"conclusions":[{"text":"确认周五开会","refs":[1]}],"todos":[]}';
+    const anthropic = modelConfig({ ...fields, base: 'https://fixture.test/relay/v1/messages/' });
+    assert.deepEqual(connectionRoute(anthropic), { base: 'https://fixture.test/relay/v1', protocol: 'anthropic/messages', endpoint: '/messages' });
+    assert.equal(modelConfig({ ...official, protocol: 'anthropic/messages' }).protocol, 'openai/chat_completions');
+    const anthropicFetch = async (url, options) => {
+      assert.equal(options.headers['x-api-key'], 'fixture');
+      assert.equal(options.headers['anthropic-version'], '2023-06-01');
+      assert.equal(options.headers.Authorization, undefined);
+      if (url.endsWith('/models')) return Response.json({ data: [{ id: 'claude-fixture' }] });
+      assert.equal(url, 'https://fixture.test/relay/v1/messages');
+      const body = JSON.parse(options.body);
+      assert.match(body.system, /test/);
+      assert.deepEqual(body.messages, [{ role: 'user', content: '[]' }]);
+      assert.ok(body.max_tokens > 0);
+      assert.equal(body.reasoning_effort, undefined);
+      if (!body.stream) return Response.json({ content: [{ type: 'thinking', thinking: 'not returned' }, { type: 'text', text: reply }] });
+      const frame = (delta) => `event: content_block_delta\ndata: ${JSON.stringify({ delta })}\n\n`;
+      return new Response(frame({ type: 'thinking_delta', thinking: 'not returned' }) + frame({ type: 'text_delta', text: reply }),
+        { headers: { 'content-type': 'text/event-stream' } });
+    };
+    assert.deepEqual(await modelList(anthropic, 'fixture', anthropicFetch), ['claude-fixture']);
+    for (const stream of [false, true]) assert.equal(await askModel(anthropic, 'fixture', 'test', [], {
+      fetcher: anthropicFetch, stream, reasoningEffort: 'low',
+    }), reply);
     const endpointRecord = { ...fields, base: 'https://fixture.test/v1/responses' };
     assert.equal(await askModel(endpointRecord, 'fixture', 'test', [], { fetcher: async (url, options) => {
       assert.equal(url, 'https://fixture.test/v1/responses');
@@ -280,6 +303,12 @@ async function main() {
     const claudeInv = buildInvocation({ agentKind: 'claude', model: 'sonnet' }, '/tmp/out.txt', '/opt/homebrew/bin/claude');
     assert.deepEqual(claudeInv.args, ['-p', '--output-format', 'json', '--tools', '', '--no-session-persistence', '--permission-mode', 'dontAsk', '--strict-mcp-config', '--model', 'sonnet']);
     assert.equal(parseAgentResponse('claude', JSON.stringify({ type: 'result', is_error: false, result: '```json\n{"conclusions":[],"todos":[]}\n```' }), ''), '```json\n{"conclusions":[],"todos":[]}\n```');
+    assert.throws(() => parseAgentResponse('claude', JSON.stringify({ is_error: true, errors: ['unknown option --test', 'private-failure-detail'] }), ''),
+      (error) => /启动参数/.test(error.message) && !error.message.includes('private-failure-detail'));
+    await assert.rejects(askModel(codexCfg, '', 'test', [], {
+      agentResolver: () => ({ file: process.execPath }),
+      agentRunner: async () => ({ code: 0, stdout: '', stderr: 'stream disconnected: private-failure-detail' }),
+    }), (error) => /未返回结果.*无法连接/.test(error.message) && !error.message.includes('private-failure-detail'));
 
     const agentDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-cli-bin-'));
     try {

@@ -169,10 +169,14 @@ async function openAssistantStore(file, { execute: customExecute } = {}) {
     return { inserted, existing };
   }
 
-  async function listProposals({ status = 'all', limit = 100 } = {}) {
+  async function listProposals({ status = 'all', limit = 100, completionSyncPending = false } = {}) {
     const safeLimit = Math.max(1, Math.min(300, Number(limit) || 100));
-    const where = status && status !== 'all' ? `WHERE status=${sql(String(status))}` : '';
-    const rows = await read(`SELECT * FROM proposals ${where} ORDER BY updated_at DESC, created_at DESC LIMIT ${safeLimit};`);
+    const conditions = [];
+    if (status && status !== 'all') conditions.push(`status=${sql(String(status))}`);
+    if (completionSyncPending) conditions.push("status='auto_resolved' AND json_extract(payload_json, '$.completionSyncPending')=1 AND external_ref_json IS NOT NULL");
+    const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
+    const order = completionSyncPending ? 'updated_at ASC, created_at ASC' : 'updated_at DESC, created_at DESC';
+    const rows = await read(`SELECT * FROM proposals ${where} ORDER BY ${order} LIMIT ${safeLimit};`);
     return rows.map(hydrateProposal);
   }
 

@@ -67,11 +67,14 @@ function highlightEditingModelRow() {
 function syncModelEditor() {
   const type = $('modelType').value;
   const address = $('modelBase').value.trim().replace(/\/+$/, '');
-  const endpoint = address.match(/\/(chat\/completions|responses)$/)?.[1];
+  const endpoint = address.match(/\/(chat\/completions|responses|messages)$/)?.[1];
   const base = endpoint ? address.slice(0, -endpoint.length - 1) : address;
   const isAgent = type === 'agent';
   const agentKind = $('modelAgentKind')?.value || 'codex';
-  if (type === 'compatible' && endpoint) $('modelProtocol').value = endpoint === 'responses' ? 'openai/responses' : 'openai/chat_completions';
+  const anthropic = $('modelAnthropicProtocol');
+  if (anthropic) anthropic.hidden = anthropic.disabled = type !== 'compatible';
+  if (type === 'compatible' && endpoint) $('modelProtocol').value = endpoint === 'messages' ? 'anthropic/messages' : endpoint === 'responses' ? 'openai/responses' : 'openai/chat_completions';
+  if (type === 'openai' && $('modelProtocol').value === 'anthropic/messages') $('modelProtocol').value = 'openai/responses';
   $('modelProtocolLabel').hidden = type === 'ollama' || isAgent;
   $('modelProtocol').disabled = type === 'ollama' || isAgent || (type === 'compatible' && !!endpoint);
   const sameTarget = modelEditorRecord?.type === type && (type !== 'compatible' || modelEditorRecord.base === base);
@@ -130,7 +133,7 @@ function syncModelEditor() {
       hintText = '提醒：当前配置使用 HTTP 明文地址，API Key 与聊天内容将未加密传输，仅建议用于可信内网或本地 Token 中转服务。';
     }
   } else {
-    hintText = '支持 HTTPS 与 HTTP 基础地址（如 OneAPI / NewAPI 等 Token 转发平台），填基础地址或完整接口地址均可自动识别协议。';
+    hintText = '基础地址保留服务版本路径（如 /v1）；粘贴以 /chat/completions、/responses 或 /messages 结尾的完整接口地址时会自动识别协议。';
   }
   $('modelTypeHint').textContent = hintText;
   if ($('modelTypeHint').dataset) {

@@ -709,14 +709,22 @@
         leftGroup.append(undoBtn);
       }
 
-      if (prop.status !== 'auto_resolved' && prop.status !== 'dismissed') {
+      const awaitingCompletionSync = prop.status === 'auto_resolved' && prop.externalRef && prop.payload?.completionSyncPending;
+      if ((prop.status !== 'auto_resolved' && prop.status !== 'dismissed') || awaitingCompletionSync) {
         const doneBtn = document.createElement('button');
         doneBtn.type = 'button';
         doneBtn.className = 'quiet';
-        doneBtn.textContent = '标记完成';
+        doneBtn.textContent = awaitingCompletionSync ? '重试外部完成同步' : '标记完成';
         doneBtn.onclick = async () => {
-          await window.bridge?.assistantResolve?.(prop.id);
-          await loadAssistantState();
+          doneBtn.disabled = true;
+          try {
+            const result = await window.bridge?.assistantResolve?.(prop.id);
+            if (!result?.ok || result.proposal?.payload?.completionSyncPending) {
+              const message = result?.error || '待办已完成，但外部应用尚未同步。请检查授权或原条目后重试。';
+              if (typeof notifyApp === 'function') notifyApp(message);
+            }
+            await loadAssistantState();
+          } finally { doneBtn.disabled = false; }
         };
         leftGroup.append(doneBtn);
       }

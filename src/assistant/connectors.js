@@ -247,7 +247,8 @@ const JXA_EXEC = {
       var items = lists[i].reminders.whose({ id: p.externalId })();
       if (items && items.length) {
         var cur = String(items[0].body() || '');
-        items[0].body = cur ? (cur + '\\n\\n' + p.noteLine) : p.noteLine;
+        if (!p.completed || cur.indexOf(p.noteLine) === -1) items[0].body = cur ? (cur + '\\n\\n' + p.noteLine) : p.noteLine;
+        if (p.completed && !items[0].completed()) items[0].completed = true;
         return JSON.stringify({ updated: true });
       }
     }
@@ -261,7 +262,20 @@ const JXA_EXEC = {
       var evs = cals[i].events.whose({ uid: p.externalId })();
       if (evs && evs.length) {
         var cur = String(evs[0].description() || '');
-        evs[0].description = cur ? (cur + '\\n\\n' + p.noteLine) : p.noteLine;
+        if (!p.completed || cur.indexOf(p.noteLine) === -1) evs[0].description = cur ? (cur + '\\n\\n' + p.noteLine) : p.noteLine;
+        return JSON.stringify({ updated: true });
+      }
+    }
+    return JSON.stringify({ updated: false });
+  }`,
+  noteAppendNote: `function run(argv) {
+    var p = JSON.parse(argv[0]);
+    var folders = Application('Notes').folders();
+    for (var i = 0; i < folders.length; i++) {
+      var notes = folders[i].notes.whose({ id: p.externalId })();
+      if (notes && notes.length) {
+        var body = String(notes[0].body() || '');
+        if (!p.completed || body.indexOf('[已完成]') === -1) notes[0].body = body + p.html;
         return JSON.stringify({ updated: true });
       }
     }
@@ -367,18 +381,16 @@ function createConnectorManager(configFile, { platform = process.platform, runSc
     if (typeof patch.customPrompt === 'string') {
       state.customPrompt = patch.customPrompt.trim().slice(0, 1200) || DEFAULT_CUSTOM_PROMPT;
     }
-    if (patch.blacklistAdd && patch.blacklistAdd.provider && patch.blacklistAdd.chatId) {
-      const key = `${patch.blacklistAdd.provider}:${patch.blacklistAdd.chatId}`;
-      if (!state.blacklist.some((b) => b.key === key)) {
-        state.blacklist.unshift({
-          key,
-          provider: String(patch.blacklistAdd.provider).slice(0, 24),
-          chatId: String(patch.blacklistAdd.chatId).slice(0, 256),
-          chatName: String(patch.blacklistAdd.chatName || patch.blacklistAdd.chatId).slice(0, 120),
-          addedAt: Date.now(),
-        });
-        state.blacklist = state.blacklist.slice(0, 200);
-      }
+    const additions = Array.isArray(patch.blacklistAdd) ? patch.blacklistAdd.slice(0, 200) : [patch.blacklistAdd];
+    const keys = new Set(state.blacklist.map((item) => item.key));
+    for (const item of additions) {
+      if (state.blacklist.length >= 200) break;
+      if (!['wechat', 'whatsapp'].includes(item?.provider) || typeof item.chatId !== 'string' || !item.chatId || item.chatId.length > 256) continue;
+      const key = `${item.provider}:${item.chatId}`;
+      if (keys.has(key)) continue;
+      keys.add(key);
+      state.blacklist.unshift({ key, provider: item.provider, chatId: item.chatId,
+        chatName: String(item.chatName || item.chatId).slice(0, 120), addedAt: Date.now() });
     }
     if (typeof patch.blacklistRemoveKey === 'string') {
       state.blacklist = state.blacklist.filter((b) => b.key !== patch.blacklistRemoveKey);
@@ -544,11 +556,13 @@ function createConnectorManager(configFile, { platform = process.platform, runSc
     }
   }
 
-  async function appendOutcomeNote(externalRef, noteLine) {
+  async function appendOutcomeNote(externalRef, noteLine, { completed = false } = {}) {
     if (!externalRef || !noteLine) return { updated: false };
+    const line = String(noteLine).slice(0, 400);
     if (externalRef.connector === 'markdown' && externalRef.filePath) {
       try {
-        await fsp.appendFile(externalRef.filePath, `\n\n> ${noteLine}\n`, 'utf8');
+        if (!completed || !(await fsp.readFile(externalRef.filePath, 'utf8')).includes(line))
+          await fsp.appendFile(externalRef.filePath, `\n\n> ${line}\n`, 'utf8');
         return { updated: true };
       } catch {
         return { updated: false };
@@ -559,10 +573,11 @@ function createConnectorManager(configFile, { platform = process.platform, runSc
       ? JXA_EXEC.calendarAppendNote
       : externalRef.connector === 'reminders'
         ? JXA_EXEC.reminderAppendNote
-        : null;
+        : externalRef.connector === 'notes' ? JXA_EXEC.noteAppendNote : null;
     if (!script) return { updated: false };
     try {
-      const res = await runScript(script, { externalId: externalRef.externalId, noteLine: String(noteLine).slice(0, 400) });
+      const html = textToNotesHtml('', line).replace(/^<h1><\/h1>/, '');
+      const res = await runScript(script, { externalId: externalRef.externalId, noteLine: line, html, completed });
       return { updated: !!res?.updated };
     } catch {
       return { updated: false };

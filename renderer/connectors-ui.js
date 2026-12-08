@@ -6,6 +6,24 @@
   let latestState = null;
   let candidateChats = [];
   let dropdownOpen = false;
+  let candidatePage = 0;
+  let candidateRequest;
+  let blacklistSaving = false;
+  const selected = new Map();
+  const PAGE_SIZE = 50;
+
+  const normalizeSearch = (text) => String(text || '').normalize('NFKC').toLocaleLowerCase();
+  const fuzzyMatch = (query, name) => query.split(/\s+/).every((token) => {
+    let offset = 0;
+    if (name.includes(token)) return true;
+    if (token.length < 2) return false;
+    for (const char of token) {
+      const index = name.indexOf(char, offset);
+      if (index === -1) return false;
+      offset = index + char.length;
+    }
+    return true;
+  });
 
   const CONNECTOR_LABELS = {
     calendar: 'Apple 日历',
@@ -16,19 +34,32 @@
 
   function setDropdownOpen(next) {
     dropdownOpen = !!next;
-    const candEl = byId('blacklistCandidates');
+    const candEl = byId('blacklistPickerPanel');
     const toggleBtn = byId('blacklistDropdownToggle');
     if (candEl) candEl.hidden = !dropdownOpen;
     if (toggleBtn) {
       toggleBtn.setAttribute('aria-expanded', String(dropdownOpen));
       toggleBtn.textContent = dropdownOpen ? '收起列表 ▴' : '选择会话 ▾';
     }
+    if (dropdownOpen) renderBlacklist();
+  }
+
+  function renderSelectionCount(total, pages, blockedCount) {
+    const count = byId('blacklistResultCount');
+    if (count) count.textContent = `匹配 ${total} 项 · 第 ${candidatePage + 1}/${pages} 页 · 待加入 ${selected.size} 项（剩余 ${Math.max(0, 200 - blockedCount)} 个名额）`;
+    const add = byId('blacklistAddSelected');
+    if (add) {
+      add.textContent = selected.size ? `加入所选 (${selected.size})` : '加入所选';
+      add.disabled = blacklistSaving || !selected.size || blockedCount + selected.size > 200;
+    }
+    if (byId('blacklistPrev')) byId('blacklistPrev').disabled = candidatePage === 0;
+    if (byId('blacklistNext')) byId('blacklistNext').disabled = candidatePage + 1 >= pages;
   }
 
   function renderBlacklist() {
     const chipsEl = byId('blacklistChips');
     const candEl = byId('blacklistCandidates');
-    const searchVal = (byId('blacklistSearchInput')?.value || '').trim().toLowerCase();
+    const searchVal = normalizeSearch(byId('blacklistSearchInput')?.value).trim();
     const list = latestState?.blacklist || [];
     const blockedKeys = new Set(list.map((b) => b.key));
 
@@ -36,7 +67,7 @@
       if (!list.length) {
         const empty = document.createElement('span');
         empty.className = 'hint';
-        empty.textContent = '暂无排除会话；可通过下方搜索下拉框快速选择微信/WhatsApp 群聊或联系人加入。';
+        empty.textContent = '暂无排除会话。可在下方筛选并批量加入。';
         chipsEl.replaceChildren(empty);
       } else {
         const frag = document.createDocumentFragment();
@@ -64,10 +95,22 @@
       }
     }
 
-    if (candEl) {
+    if (candEl && dropdownOpen) {
+      for (const key of blockedKeys) selected.delete(key);
+      const provider = byId('blacklistProvider')?.value;
+      const kind = byId('blacklistKind')?.value;
+      const days = Number(byId('blacklistActivity')?.value || 0);
+      const cutoff = days ? Date.now() / 1000 - days * 86400 : 0;
+      const sortByName = byId('blacklistSort')?.value === 'name';
       const filtered = candidateChats
-        .filter((c) => !searchVal || String(c.chatName || '').toLowerCase().includes(searchVal))
-        .slice(0, 60);
+        .filter((c) => !blockedKeys.has(c.key) && (!provider || c.provider === provider)
+          && (!kind || c.kind === kind) && (!cutoff || c.lastMessageTime >= cutoff)
+          && (!searchVal || fuzzyMatch(searchVal, c.searchText)))
+        .sort((left, right) => (sortByName ? 0 : (right.lastMessageTime || 0) - (left.lastMessageTime || 0))
+          || left.chatName.localeCompare(right.chatName, 'zh-CN'));
+      const pages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+      candidatePage = Math.max(0, Math.min(candidatePage, pages - 1));
+      renderSelectionCount(filtered.length, pages, list.length);
 
       if (!filtered.length) {
         const emptyOpt = document.createElement('div');
@@ -78,14 +121,18 @@
       }
 
       const frag = document.createDocumentFragment();
-      for (const c of filtered) {
-        const key = `${c.provider}:${c.chatId}`;
-        const blocked = blockedKeys.has(key);
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.role = 'option';
-        btn.className = `quiet blacklist-option${blocked ? ' is-blocked' : ''}`;
-        btn.setAttribute('aria-selected', String(blocked));
+      for (const c of filtered.slice(candidatePage * PAGE_SIZE, (candidatePage + 1) * PAGE_SIZE)) {
+        const row = document.createElement('label');
+        row.className = 'blacklist-option';
+        const box = document.createElement('input');
+        box.type = 'checkbox';
+        box.checked = selected.has(c.key);
+        box.onchange = () => {
+          if (!box.checked) selected.delete(c.key);
+          else if (selected.size + list.length < 200) selected.set(c.key, c);
+          else box.checked = false;
+          renderSelectionCount(filtered.length, pages, list.length);
+        };
 
         const left = document.createElement('div');
         left.className = 'blacklist-option-left';
@@ -96,27 +143,11 @@
         name.textContent = c.chatName;
         const kind = document.createElement('small');
         kind.className = 'hint';
-        kind.textContent = c.isGroup ? '群聊' : '联系人';
+        const label = conversationGroups(c.provider)[c.kind];
+        kind.textContent = `${label} · ${c.lastMessageTime ? new Date(c.lastMessageTime * 1000).toLocaleDateString('zh-CN') : '无活跃记录'}`;
         left.append(pTag, name, kind);
-
-        const action = document.createElement('span');
-        action.className = 'blacklist-option-state';
-        action.textContent = blocked ? '✓ 已在黑名单（点击移除）' : '+ 加入黑名单';
-
-        btn.append(left, action);
-        btn.onclick = async () => {
-          const patch = blocked
-            ? { blacklistRemoveKey: key }
-            : { blacklistAdd: { provider: c.provider, chatId: c.chatId, chatName: c.chatName } };
-          const res = await window.bridge?.connectorsUpdate?.(patch);
-          if (res?.ok) {
-            renderState(res);
-            if (typeof notifyApp === 'function') {
-              notifyApp(blocked ? `已将「${c.chatName}」移出黑名单。` : `已将「${c.chatName}」加入黑名单。`);
-            }
-          }
-        };
-        frag.append(btn);
+        row.append(box, left);
+        frag.append(row);
       }
       candEl.replaceChildren(frag);
     }
@@ -196,19 +227,25 @@
 
   async function loadCandidates() {
     if (!window.bridge?.connectorsBlacklistCandidates) return;
-    const res = await window.bridge.connectorsBlacklistCandidates().catch(() => null);
-    if (res?.ok && Array.isArray(res.chats)) {
-      candidateChats = res.chats;
+    if (candidateRequest) return candidateRequest;
+    candidateRequest = window.bridge.connectorsBlacklistCandidates().then((res) => {
+      if (!res?.ok || !Array.isArray(res.chats)) return;
+      const rows = new Map();
+      for (const chat of res.chats) {
+        const key = `${chat.provider}:${chat.chatId}`;
+        rows.set(key, { ...chat, key, kind: conversationKind({ id: chat.chatId, isGroup: chat.isGroup }, chat.provider),
+          searchText: normalizeSearch(`${chat.chatName} ${chat.chatId}`) });
+      }
+      candidateChats = [...rows.values()];
+      for (const key of selected.keys()) if (!rows.has(key)) selected.delete(key);
       renderBlacklist();
-    }
+    }).catch(() => {}).finally(() => { candidateRequest = null; });
+    return candidateRequest;
   }
 
   async function loadConnectors() {
     if (!window.bridge?.connectorsStatus) return null;
-    const [state] = await Promise.all([
-      window.bridge.connectorsStatus().catch(() => null),
-      loadCandidates(),
-    ]);
+    const state = await window.bridge.connectorsStatus().catch(() => null);
     if (state?.ok) renderState(state);
     return state;
   }
@@ -252,8 +289,8 @@
         setDropdownOpen(true);
       };
       searchInput.oninput = () => {
+        candidatePage = 0;
         setDropdownOpen(true);
-        renderBlacklist();
       };
     }
     if (toggleBtn) {
@@ -271,6 +308,30 @@
         setDropdownOpen(true);
       };
     }
+    for (const id of ['blacklistProvider', 'blacklistKind', 'blacklistActivity', 'blacklistSort']) {
+      const field = byId(id);
+      if (field) field.onchange = () => { candidatePage = 0; renderBlacklist(); };
+    }
+    if (byId('blacklistPrev')) byId('blacklistPrev').onclick = () => { candidatePage--; renderBlacklist(); };
+    if (byId('blacklistNext')) byId('blacklistNext').onclick = () => { candidatePage++; renderBlacklist(); };
+    const add = byId('blacklistAddSelected');
+    if (add) add.onclick = async () => {
+      if (blacklistSaving || !selected.size) return;
+      blacklistSaving = true;
+      add.disabled = true;
+      try {
+        const blacklistAdd = [...selected.values()].map(({ provider, chatId, chatName }) => ({ provider, chatId, chatName }));
+        const res = await window.bridge?.connectorsUpdate?.({ blacklistAdd });
+        if (!res?.ok) throw new Error('无法保存黑名单，请重试。');
+        for (const item of res.blacklist || []) selected.delete(item.key);
+        renderState(res);
+      } catch (error) {
+        if (typeof notifyApp === 'function') notifyApp(error.message || '无法保存黑名单，请重试。');
+      } finally {
+        blacklistSaving = false;
+        renderBlacklist();
+      }
+    };
 
     for (const card of panel.querySelectorAll('[data-connector-card]')) {
       const id = card.dataset.connectorCard;

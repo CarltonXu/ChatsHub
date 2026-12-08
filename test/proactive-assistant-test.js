@@ -53,6 +53,13 @@ test('Connector manager persists custom prompt, blacklist, Markdown appendOutcom
     });
     assert.equal(manager.isBlacklisted('wechat', 'spam-group'), true);
     assert.equal(manager.isBlacklisted('wechat', 'work-group'), false);
+    manager.updatePreferences({ blacklistAdd: [
+      { provider: 'wechat', chatId: 'spam-group' },
+      { provider: 'whatsapp', chatId: 'spam-group' },
+      { provider: 'invalid', chatId: 'ignore' },
+    ] });
+    assert.equal(manager.status().blacklist.length, 2);
+    assert.equal(manager.isBlacklisted('whatsapp', 'spam-group'), true);
 
     await manager.authorize('markdown', { folderPath: mdDir });
     const refMd = await manager.execute({
@@ -111,12 +118,14 @@ test('Proactive engine filters banter & blacklist, evolves timelines, appends ex
 
     const appendedNotes = [];
     const deletedExternal = [];
+    let failCompletion = false;
     const connectors = createConnectorManager(path.join(dir, 'connectors.json'), {
       platform: 'darwin',
       runScript: async (script, payload) => {
         if (!payload) return { targets: ['工作'] };
         if (payload.noteLine) {
           appendedNotes.push(payload);
+          if (payload.completed && failCompletion) return { updated: false };
           return { updated: true };
         }
         if (payload.externalId) {
@@ -186,6 +195,30 @@ test('Proactive engine filters banter & blacklist, evolves timelines, appends ex
     const evolvedProp = r2.snapshot.proposals[0];
     assert.ok(evolvedProp.evidence.some((e) => e.id === 'x-done'));
     assert.match(evolvedProp.payload.resolutionNote, /已发/);
+    assert.equal(evolvedProp.status, 'auto_resolved');
+    assert.equal(evolvedProp.payload.completionSyncPending, false);
+    assert.equal(appendedNotes.some((entry) => entry.completed && entry.noteLine.startsWith('[已完成]')), true);
+
+    for (const connector of ['calendar', 'notes', 'reminders']) {
+      const { inserted: [manual] } = await store.upsertProposals([{
+        dedupKey: `manual-completion-${connector}`, kind: 'reminder_todo', title: '手动完成测试',
+      }]);
+      await store.updateProposal(manual.id, { status: 'approved', externalRef: { connector, externalId: connector } });
+      failCompletion = true;
+      const failed = await engine.resolveProposal(manual.id);
+      assert.equal(failed.proposal.status, 'auto_resolved');
+      assert.equal(failed.proposal.payload.completionSyncPending, true);
+      assert.ok((await store.listProposals({ completionSyncPending: true })).some((item) => item.id === manual.id));
+      failCompletion = false;
+      const retried = await engine.resolveProposal(manual.id);
+      assert.equal(retried.proposal.payload.completionSyncPending, false);
+      assert.match(appendedNotes.at(-1).noteLine, /已由你手动标记完成/);
+      assert.equal(appendedNotes.at(-1).externalId, connector);
+      const before = appendedNotes.length;
+      await engine.resolveProposal(manual.id);
+      assert.equal(appendedNotes.length, before);
+      await store.deleteProposal(manual.id);
+    }
 
     // Dismiss with blacklistChat learns ignored pattern & blacklists chat
     const prop2 = await store.upsertProposals([{

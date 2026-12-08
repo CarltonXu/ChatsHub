@@ -224,7 +224,7 @@ function buildInvocation(record, outputFile, resolvedCommand) {
 
 function classifyCliFailure(kind, code, stderrText, stdoutText) {
   const sample = `${stderrText || ''}\n${stdoutText || ''}`.toLowerCase();
-  if (/not logged in|login|authenticate|authentication|unauthorized|invalid api key|api_key|401/.test(sample)) {
+  if (/not logged in|please (?:log|sign) in|authentication (?:failed|required)|unauthorized|invalid api key|\b401\b/.test(sample)) {
     return Object.assign(new Error(`${AGENT_PRESETS[kind]?.label || 'Agent CLI'} 未登录或认证失败，请先在终端完成登录。`), { status: 401 });
   }
   if (/rate limit|too many requests|quota|credit|429|capacity/.test(sample)) {
@@ -233,7 +233,19 @@ function classifyCliFailure(kind, code, stderrText, stdoutText) {
   if (/unknown model|model.*not found|invalid model|unsupported model/.test(sample)) {
     return Object.assign(new Error('Agent CLI 未找到指定模型，可将模型 ID 设为 default 或更换模型名称。'), { status: 404 });
   }
-  return new Error(`${AGENT_PRESETS[kind]?.label || 'Agent CLI'} 执行失败（退出码 ${code ?? 'unknown'}）。`);
+  const hints = [
+    [/unknown option|unexpected argument|unrecognized (?:option|argument)/, '当前 CLI 版本不支持所用启动参数，请更新 CLI。'],
+    [/nested session|inside another claude code session|already running inside/, 'CLI 拒绝嵌套运行，请从独立终端或应用启动。'],
+    [/mcp.{0,80}(?:config|failed|error)/, 'CLI 初始化 MCP 配置失败，请检查本机 CLI 配置。'],
+    [/certificate|self.signed|tls handshake/, 'TLS 证书校验失败，请检查代理和证书配置。'],
+    [/\b(?:econnrefused|econnreset|enotfound|etimedout)\b|failed to connect|connection refused|network error|error sending request|stream disconnected/, 'CLI 无法连接模型服务，请检查代理、网络及服务地址。'],
+    [/\b403\b|forbidden|access denied/, '访问被拒绝，请检查账号权限和服务配置。'],
+    [/permission denied|operation not permitted|sandbox-exec/, '本机权限或沙箱阻止了 CLI，请检查执行权限。'],
+    [/cannot find module|node: (?:command )?not found|env: node/, 'CLI 的 Node.js 或依赖不可用，请检查安装。'],
+  ];
+  const hint = hints.find(([pattern]) => pattern.test(sample))?.[1]
+    || 'CLI 未返回可识别的诊断；请在终端用同一可执行文件和模型运行一条测试提示。';
+  return new Error(`${AGENT_PRESETS[kind]?.label || 'Agent CLI'} ${code === 0 ? '未返回结果' : `执行失败（退出码 ${code ?? '未知'}）`}。${hint}`);
 }
 
 function parseAgentResponse(kind, stdoutText, fileText) {
@@ -245,17 +257,10 @@ function parseAgentResponse(kind, stdoutText, fileText) {
   if (kind === 'claude') {
     const line = trimmed.split(/\r?\n/).reverse().find((item) => item.trim().startsWith('{'));
     if (line) {
-      try {
-        const obj = JSON.parse(line);
-        if (obj.is_error) {
-          throw classifyCliFailure('claude', 1, obj.result || '', '');
-        }
-        if (typeof obj.result === 'string' && obj.result.trim()) {
-          return obj.result.trim();
-        }
-      } catch (err) {
-        if (err?.status || /Agent CLI/.test(err?.message || '')) throw err;
-      }
+      let result;
+      try { result = JSON.parse(line); } catch {}
+      if (result?.is_error) throw classifyCliFailure('claude', 1, result.result || JSON.stringify(result.errors || []), '');
+      if (typeof result?.result === 'string' && result.result.trim()) return result.result.trim();
     }
   }
   return trimmed;
@@ -362,6 +367,7 @@ async function askAgentCli(record, instruction, data, {
       NO_COLOR: '1',
       CI: '1',
     };
+    if (kind === 'claude') delete childEnv.CLAUDECODE;
     const res = await runner({
       command,
       args,
@@ -381,6 +387,7 @@ async function askAgentCli(record, instruction, data, {
     if (res.code !== 0 && !(kind === 'codex' && fileText.trim())) {
       throw classifyCliFailure(kind, res.code, res.stderr, res.stdout);
     }
+    if (!fileText.trim() && !String(res.stdout || '').trim()) throw classifyCliFailure(kind, res.code, res.stderr, res.stdout);
     const answer = parseAgentResponse(kind, res.stdout, fileText);
     return answer.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
   } catch (err) {

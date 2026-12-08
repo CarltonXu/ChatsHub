@@ -325,6 +325,7 @@ button.settings-danger-btn:hover:not(:disabled) { background: var(--red-wash); b
 .ai-topology-foot p { margin: 0; }
 .ai-switch-inline { display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--ink-soft); cursor: pointer; margin-top: 4px; }
 .ai-switch-inline input[type='checkbox'] { width: 15px; height: 15px; margin: 0; accent-color: var(--ui-accent); flex: none; }
+.workspace-form label.ai-switch-inline { display: flex; align-items: center; gap: 8px; }
 
 .model-records { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; list-style: none; padding: 0; margin: 12px 0 0; }
 .model-records:empty { display: none; }

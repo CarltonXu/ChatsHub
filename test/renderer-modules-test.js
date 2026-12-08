@@ -106,6 +106,54 @@ function createFakeDom(extraIds = []) {
   function $(id) { return document.getElementById(id); }
 }
 
+test('blacklist picker filters all loaded chats and saves selections across filters', async () => {
+  const { $, document, make } = createFakeDom();
+  document.createDocumentFragment = () => make('fragment');
+  document.querySelector = (selector) => selector === '[data-settings-panel="integrations"]' ? make('section') : null;
+  const now = Math.floor(Date.now() / 1000);
+  const group = { provider: 'wechat', chatId: 'team@chatroom', chatName: '产品交付小组', isGroup: true, lastMessageTime: now };
+  const contact = { provider: 'whatsapp', chatId: 'customer@c.us', chatName: '客户 A', lastMessageTime: now };
+  const old = { ...group, chatId: 'old@chatroom', lastMessageTime: now - 40 * 86400 };
+  let patch;
+  const window = { bridge: {
+    connectorsStatus: async () => ({ ok: true, blacklist: [] }),
+    connectorsBlacklistCandidates: async () => ({ ok: true, chats: [...Array.from({ length: 100 }, (_, index) => ({
+      provider: 'wechat', chatId: `contact-${index}`, chatName: `联系人 ${index}`, lastMessageTime: now,
+    })), group, contact, old] }),
+    connectorsUpdate: async (input) => {
+      patch = input;
+      return { ok: true, blacklist: input.blacklistAdd.map((item) => ({ ...item, key: `${item.provider}:${item.chatId}` })) };
+    },
+  } };
+  const ctx = vm.createContext({ document, window });
+  vm.runInContext(read('conversation-list.js'), ctx);
+  vm.runInContext(read('connectors-ui.js'), ctx);
+  await window.refreshIntegrationsSettings();
+  await $('btnRefreshBlacklistChats').onclick();
+  assert.equal($('blacklistCandidates').children[0].children.length, 50);
+  $('blacklistProvider').value = 'wechat';
+  $('blacklistKind').value = 'group';
+  $('blacklistActivity').value = '7';
+  $('blacklistSearchInput').value = '产交组';
+  $('blacklistSearchInput').oninput();
+  const chooseFirst = () => {
+    const rows = $('blacklistCandidates').children[0].children;
+    assert.equal(rows.length, 1);
+    const box = rows[0].children[0];
+    box.checked = true;
+    box.onchange();
+  };
+  chooseFirst();
+  $('blacklistKind').value = 'contact';
+  $('blacklistProvider').value = 'whatsapp';
+  $('blacklistSearchInput').value = '客户';
+  $('blacklistSearchInput').oninput();
+  chooseFirst();
+  await $('blacklistAddSelected').onclick();
+  assert.equal(Array.from(patch.blacklistAdd, (item) => item.chatId).join(','), 'team@chatroom,customer@c.us');
+  assert.equal($('blacklistAddSelected').disabled, true);
+});
+
 test('confirmAction settles cleanly, cleans listeners, restores focus, and binds shortcuts', async () => {
   const { $, document } = createFakeDom(['confirmDialog', 'confirmTitle', 'confirmMessage', 'confirmDetail', 'confirmOk', 'confirmCancel', 'confirmClose', 'unifiedSearchDialog', 'wxWorkspace', 'messageSearch', 'chatSearch']);
   const opener = document.activeElement;
@@ -319,6 +367,15 @@ test('backup-ui wizard supports clickable steps, error retry, locked archived ch
   const lockedRow = chatList.children.find((el) => /is-archived/.test(el.className || ''));
   assert.ok(lockedRow, 'locked archived chat row should be rendered');
   assert.equal(lockedRow.children[0].disabled, true);
+  const selectableRow = chatList.children.find((el) => el.className === 'backup-chat-row');
+  assert.ok(selectableRow);
+  const firstBox = selectableRow.children[0];
+  firstBox.checked = true;
+  firstBox.onchange();
+  assert.ok(chatList.children.includes(selectableRow), 'individual selection should not redraw the list');
+  assert.equal($('backupNext').disabled, false);
+  firstBox.checked = false;
+  firstBox.onchange();
 
   // Batch fill up to 500 skipping locked chats
   const bulkBar = $('backupWizardBody').children[1].children[1];

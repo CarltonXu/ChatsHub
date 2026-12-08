@@ -1104,10 +1104,10 @@
                 </header>
                 <div class="model-fields">
                   <label>连接名称<input type="text" id="modelName" placeholder="例如：工作摘要" maxlength="66" required></label>
-                  <label>连接类型<select id="modelType"><option value="openai">OpenAI 官方 API</option><option value="compatible">OpenAI 兼容平台</option><option value="ollama">本机 Ollama</option><option value="agent">本地 Agent CLI（Codex / Claude / Gemini）</option></select></label>
+                  <label>连接类型<select id="modelType"><option value="openai">OpenAI 官方 API</option><option value="compatible">兼容 API / 自定义中转</option><option value="ollama">本机 Ollama</option><option value="agent">本地 Agent CLI（Codex / Claude / Gemini）</option></select></label>
                 </div>
                 <div class="model-fields">
-                  <label id="modelProtocolLabel" hidden>接口协议<select id="modelProtocol"><option value="openai/chat_completions">openai/chat_completions</option><option value="openai/responses">openai/responses</option></select></label>
+                  <label id="modelProtocolLabel" hidden>接口协议<select id="modelProtocol"><option value="openai/chat_completions">OpenAI Compatible (Chat Completions)</option><option value="openai/responses">OpenAI Responses</option><option value="anthropic/messages" id="modelAnthropicProtocol">Anthropic Compatible (Messages)</option></select></label>
                   <label id="modelBaseLabel" hidden>基础地址<input type="url" id="modelBase" placeholder="https://api.example.com/v1 或 http://127.0.0.1:3000/v1" maxlength="512"></label>
                 </div>
                 <div id="modelAgentFields" class="model-agent-fields" hidden>
@@ -1178,7 +1178,17 @@
                   <input type="search" id="blacklistSearchInput" autocomplete="off" placeholder="搜索或展开当前微信 / WhatsApp 群聊与联系人，快速加入黑名单…">
                   <button type="button" id="blacklistDropdownToggle" class="quiet" aria-expanded="false">选择会话 ▾</button>
                 </div>
-                <div id="blacklistCandidates" class="blacklist-dropdown" role="listbox" aria-label="可选会话列表" hidden></div>
+                <div id="blacklistPickerPanel" hidden>
+                  <div class="backup-chat-filters blacklist-filters">
+                    <label>来源<select id="blacklistProvider"><option value="">全部来源</option><option value="wechat">微信</option><option value="whatsapp">WhatsApp</option></select></label>
+                    <label>类型<select id="blacklistKind"><option value="">全部类型</option><option value="group">群聊</option><option value="contact">联系人</option><option value="channel">公众号 / 频道</option><option value="other">其他</option></select></label>
+                    <label>活跃度<select id="blacklistActivity"><option value="0">不限</option><option value="3">近 3 天</option><option value="7">近 7 天</option><option value="30">近 30 天</option><option value="90">近 90 天</option></select></label>
+                    <label>排序<select id="blacklistSort"><option value="latest">最近活跃</option><option value="name">按名称</option></select></label>
+                  </div>
+                  <div class="blacklist-toolbar"><span id="blacklistResultCount" class="hint" role="status"></span><button type="button" id="blacklistAddSelected">加入所选</button></div>
+                  <div id="blacklistCandidates" class="blacklist-dropdown" role="group" aria-label="可选会话列表"></div>
+                  <div class="blacklist-toolbar"><button type="button" id="blacklistPrev">上一页</button><button type="button" id="blacklistNext">下一页</button></div>
+                </div>
               </div>
             </section>
 

@@ -193,20 +193,17 @@ function bindBackupUI(){
             return true;
           }).sort((a,b)=>draft.sort==='name'?a.name.localeCompare(b.name,'zh-CN'):(b.lastMessageTime||0)-(a.lastMessageTime||0)||a.name.localeCompare(b.name,'zh-CN'));
         };
-        let fillTopBtn;
+        let fillTopBtn, currentMatches = [], selectableCount = 0, selectedGroups = 0, page = 0;
+        const pageSize = 80;
         const picked=()=>{
-          const selectedList=selectedChats();
-          const grpCount=selectedList.filter(c=>c.isGroup).length, dmCount=selectedList.length-grpCount;
-          const currentMatches=filtered();
-          const selectable=currentMatches.filter(c=>!archived(c)&&!draft.chosen.has(c.id));
           const remaining=Math.max(0,500-draft.chosen.size);
-          info.textContent=`已选 ${draft.chosen.size} / 500（群 ${grpCount} · 联系人 ${dmCount}）· 当前 ${currentMatches.length} 项`;
+          info.textContent=`已选 ${draft.chosen.size} / 500（群 ${selectedGroups} · 联系人 ${draft.chosen.size-selectedGroups}）· 当前 ${currentMatches.length} 项`;
           if(fillTopBtn){
-            if(!selectable.length||remaining===0){
+            if(!selectableCount||remaining===0){
               fillTopBtn.textContent=remaining===0?'已达 500 上限':'全选当前结果';
               fillTopBtn.disabled=true;
-            }else if(selectable.length<=remaining){
-              fillTopBtn.textContent=`全选当前 (${selectable.length})`;
+            }else if(selectableCount<=remaining){
+              fillTopBtn.textContent=`全选当前 (${selectableCount})`;
               fillTopBtn.disabled=false;
             }else{
               fillTopBtn.textContent=`按排序选满 ${remaining} 项`;
@@ -215,8 +212,15 @@ function bindBackupUI(){
           }
           controls();
         };
-        function draw(){
-          const matches=filtered();
+        function draw(resetPage=true){
+          if(resetPage){
+            page=0;
+            currentMatches=filtered();
+            selectableCount=currentMatches.filter(chat=>!archived(chat)&&!draft.chosen.has(chat.id)).length;
+            selectedGroups=selectedChats().filter(chat=>chat.isGroup).length;
+          }
+          const ordered=[...currentMatches.filter(chat=>chat.isGroup),...currentMatches.filter(chat=>!chat.isGroup)];
+          const matches=ordered.slice(page*pageSize,(page+1)*pageSize);
           rows.replaceChildren();
           if(!draft.loaded&&!draft.loadError){
             rows.append(node('div','正在从本机读取可用会话列表…','backup-chat-empty hint'));
@@ -239,11 +243,19 @@ function bindBackupUI(){
               const box=node('input');box.type='checkbox';box.checked=checked;box.disabled=isLocked;
               box.onchange=()=>{
                 if(isLocked){box.checked=false;return;}
-                if(box.checked&&draft.chosen.size>=500){note.textContent='此计划最多选择 500 个会话。';draw();return;}
+                if(box.checked&&draft.chosen.size>=500){box.checked=false;note.textContent='此计划最多选择 500 个会话。';return;}
                 if(box.checked)draft.chosen.add(chat.id);else draft.chosen.delete(chat.id);
+                const delta=box.checked?1:-1;
+                selectableCount-=delta;
+                if(chat.isGroup)selectedGroups+=delta;
                 item.classList?.toggle?.('is-selected',box.checked);
                 note.textContent='';
-                if(draft.selectedOnly)draw();else picked();
+                if(draft.selectedOnly){
+                  currentMatches=currentMatches.filter(candidate=>candidate.id!==chat.id);
+                  selectableCount=0;
+                  page=Math.min(page,Math.max(0,Math.ceil(currentMatches.length/pageSize)-1));
+                  draw(false);
+                }else picked();
               };
               const avatar=node('span',null,'backup-chat-avatar');avatar.setAttribute('aria-hidden','true');
               applyChatAvatar(avatar,chat);
@@ -261,6 +273,14 @@ function bindBackupUI(){
             }
           }
           if(!matches.length)rows.append(node('div',draft.hideArchived?'当前筛选下没有未归档的会话。':'没有符合筛选条件的会话。','backup-chat-empty hint'));
+          if(ordered.length>pageSize){
+            const pages=Math.ceil(ordered.length/pageSize), nav=node('div',null,'backup-source-actions');
+            const prev=button('上一页',()=>{if(page>0){page--;draw(false);rows.scrollTop=0;}});
+            const nextPage=button('下一页',()=>{if(page+1<pages){page++;draw(false);rows.scrollTop=0;}});
+            prev.disabled=page===0;nextPage.disabled=page+1===pages;
+            nav.append(prev,node('span',`第 ${page+1} / ${pages} 页`,'hint'),nextPage);
+            rows.append(nav);
+          }
           picked();
         }
         const filter=node('div',null,'backup-chat-filters');
@@ -277,7 +297,7 @@ function bindBackupUI(){
         const onlyBtn=button('只看已选',()=>{draft.selectedOnly=!draft.selectedOnly;onlyBtn.setAttribute('aria-pressed',String(draft.selectedOnly));onlyBtn.classList?.toggle?.('active',draft.selectedOnly);draw();},`choice${draft.selectedOnly?' active':''}`);
         onlyBtn.setAttribute('aria-pressed',String(draft.selectedOnly));
         fillTopBtn=button('全选当前结果',()=>{
-          const matches=filtered().filter(c=>!archived(c)&&!draft.chosen.has(c.id));
+          const matches=currentMatches.filter(c=>!archived(c)&&!draft.chosen.has(c.id));
           const remaining=Math.max(0,500-draft.chosen.size);
           if(!matches.length||remaining<=0)return;
           const taking=matches.slice(0,remaining);

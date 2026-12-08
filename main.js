@@ -1144,19 +1144,18 @@ function registerIpc() {
   handleMain('bridge:connectors-status', () => connectors.status(), { ok: false });
   handleMain('bridge:connectors-blacklist-candidates', async () => {
     const chats = [];
+    const collect = (provider, rows) => {
+      for (const c of rows || []) if (c.id) chats.push({ provider, chatId: c.id, chatName: c.name || c.id,
+        isGroup: !!c.isGroup, lastMessageTime: c.lastMessageTime });
+    };
     const wx = wechat.current();
-    if (wx?.service?.ready?.()) {
-      const r = await wx.service.conversations('all', 0, { includeAvatars: false }).catch(() => null);
-      for (const c of (r?.chats || []).slice(0, 80)) {
-        chats.push({ provider: 'wechat', chatId: c.id, chatName: c.name || c.id, isGroup: !!c.isGroup });
-      }
-    }
-    if (serviceState === 'ready' && service) {
-      const r = await service.readChats('all', undefined, { preferCache: true, recentOnly: true }).catch(() => null);
-      for (const c of (r?.chats || []).slice(0, 80)) {
-        chats.push({ provider: 'whatsapp', chatId: c.id, chatName: c.name || c.id, isGroup: !!c.isGroup });
-      }
-    }
+    const wa = serviceState === 'ready' ? service : null;
+    const [wxRows, waRows] = await Promise.all([
+      wx?.service?.ready?.() ? wx.service.conversations('all', 0, { includeAvatars: false }).catch(() => null) : null,
+      wa ? wa.readChats('all', undefined, { preferCache: true, metadataOnly: true }).catch(() => null) : null,
+    ]);
+    if (wechat.current()?.service === wx?.service) collect('wechat', wxRows?.chats);
+    if (service === wa) collect('whatsapp', waRows?.chats);
     return { ok: true, chats };
   }, { ok: false, chats: [] });
   handleMain('bridge:connectors-update', (_event, patch) => {

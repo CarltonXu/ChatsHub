@@ -726,6 +726,34 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
   let runningTrace = null;
   let pendingTrigger = null;
   const pendingProviders = new Set();
+  const completionSyncs = new Map();
+  const completable = new Set(['pending', 'progressing', 'approved', 'auto_executed']);
+
+  async function syncCompletion(proposal) {
+    if (!proposal?.externalRef || !proposal.payload?.completionSyncPending) return proposal;
+    if (completionSyncs.has(proposal.id)) return completionSyncs.get(proposal.id);
+    const job = (async () => {
+      const note = `[已完成] ${proposal.payload.resolutionNote || 'ChatsHub 已标记完成'}`;
+      const result = await connectors?.appendOutcomeNote?.(proposal.externalRef, note, { completed: true }).catch(() => null);
+      const current = await assistantStore.getProposal(proposal.id);
+      if (!current || current.status !== 'auto_resolved' || !current.externalRef || !current.payload?.completionSyncPending
+        || JSON.stringify(current.externalRef) !== JSON.stringify(proposal.externalRef)) return current;
+      return assistantStore.updateProposal(proposal.id, { payload: { ...current.payload, completionSyncPending: !result?.updated } });
+    })();
+    completionSyncs.set(proposal.id, job);
+    try { return await job; } finally { completionSyncs.delete(proposal.id); }
+  }
+
+  async function saveProposalProgress(previous, patch, progressPrefix = '[ChatsHub 更新]') {
+    const completed = patch.status === 'auto_resolved' && previous.status !== 'auto_resolved';
+    if (completed && previous.externalRef) patch.payload = { ...patch.payload, completionSyncPending: true };
+    const saved = await assistantStore.updateProposal(previous.id, patch);
+    if (completed && saved?.externalRef) return syncCompletion(saved);
+    if (saved?.externalRef && saved.status !== 'auto_resolved' && patch.payload?.resolutionNote) {
+      await connectors?.appendOutcomeNote?.(saved.externalRef, `${progressPrefix} ${patch.payload.resolutionNote}`).catch(() => {});
+    }
+    return saved;
+  }
   let traceBuffer = [];
   let recentIdleTraces = [];
   let traceHydrated = false;
@@ -1049,9 +1077,8 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
           const parsed = JSON.parse(extractJsonObjectText(raw));
           if (parsed && ['pending', 'progressing', 'resolved'].includes(parsed.status)) {
             aiUpdated = true;
-            if (['pending', 'progressing'].includes(prop.status)) {
-              nextStatus = parsed.status === 'resolved' ? 'auto_resolved' : parsed.status;
-            }
+            if (parsed.status === 'resolved' && completable.has(prop.status)) nextStatus = 'auto_resolved';
+            else if (['pending', 'progressing'].includes(prop.status) && parsed.status !== 'resolved') nextStatus = parsed.status;
             if (typeof parsed.outcomeNote === 'string' && parsed.outcomeNote.trim()) nextPayload.resolutionNote = parsed.outcomeNote.trim().slice(0, 600);
             if (parsed.startIso && !nextPayload.startIso) nextPayload.startIso = parsed.startIso;
             if (parsed.dueIso && !nextPayload.dueIso) nextPayload.dueIso = parsed.dueIso;
@@ -1061,10 +1088,10 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
 
       if (!aiUpdated) {
         const doneHit = newMessages.find((m) =>
-          (m.fromMe && (RESOLVED_ME_RE.test(m.text) || !m.text.startsWith('[')))
+          (m.fromMe && RESOLVED_ME_RE.test(m.text))
           || RESOLVED_ANY_RE.test(m.text),
         );
-        if (doneHit && ['pending', 'progressing'].includes(prop.status)) {
+        if (doneHit && completable.has(prop.status)) {
           const dt = new Date((doneHit.timestamp || Date.now() / 1000) * 1000).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
           nextStatus = 'auto_resolved';
           nextPayload.resolutionNote = `检测到 ${dt} 在「${doneHit.chatName}」已有响应处理（${doneHit.sender}：${doneHit.text.slice(0, 40)}），已自动更新并闭环`;
@@ -1077,16 +1104,13 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
       }
 
       // Freeze existing title & summary; only append evidence, advance status, and update progress note
-      const saved = await assistantStore.updateProposal(prop.id, {
+      const saved = await saveProposalProgress(prop, {
         status: nextStatus,
         payload: nextPayload,
         evidence: mergedTimeline,
       });
       if (saved) {
         updatedItems.push(saved);
-        if (saved.externalRef && nextPayload.resolutionNote) {
-          await connectors?.appendOutcomeNote?.(saved.externalRef, `[ChatsHub 更新] ${nextPayload.resolutionNote}`).catch(() => {});
-        }
       }
     }
     return updatedItems;
@@ -1146,6 +1170,10 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
       emitTraceUpdate();
 
       try {
+        if (connectors?.appendOutcomeNote) {
+          const pendingSyncs = await assistantStore.listProposals({ completionSyncPending: true, limit: 5 });
+          for (const proposal of pendingSyncs) await syncCompletion(proposal);
+        }
         const watermark = await assistantStore.getWatermark('proactive_last_ts_v3');
         lastWatermarkTs = Number(watermark || 0);
 
@@ -1536,7 +1564,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
           if (match) {
             const merged = mergeTwoMatters(match, cand);
             const grewTimeline = (merged.evidence?.length || 0) > (match.evidence?.length || 0);
-            const nextStatus = cand.status === 'auto_resolved' && ['pending', 'progressing'].includes(match.status)
+            const nextStatus = cand.status === 'auto_resolved' && completable.has(match.status)
               ? 'auto_resolved'
               : (cand.status === 'progressing' && match.status === 'pending' ? 'progressing' : match.status);
             const noteChanged = merged.payload?.resolutionNote && merged.payload.resolutionNote !== match.payload?.resolutionNote;
@@ -1546,17 +1574,14 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
                 nextPayload.resolutionNote = `时间线末尾新增 ${merged.evidence.length - (match.evidence?.length || 0)} 条新消息进展`;
               }
               // Strictly preserve original title & summary on existing events!
-              const updated = await assistantStore.updateProposal(match.id, {
+              const updated = await saveProposalProgress(match, {
                 status: nextStatus,
                 payload: nextPayload,
                 evidence: merged.evidence,
-              });
+              }, '[ChatsHub 追加]');
               if (updated) {
                 mergedIntoExisting++;
                 Object.assign(match, updated);
-                if (updated.externalRef && (grewTimeline || nextPayload.resolutionNote)) {
-                  await connectors?.appendOutcomeNote?.(updated.externalRef, `[ChatsHub 追加] ${nextPayload.resolutionNote || ''}`).catch(() => {});
-                }
               }
             }
             continue;
@@ -1717,16 +1742,13 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
       }
     }
 
-    const updated = await assistantStore.updateProposal(id, {
+    const updated = await saveProposalProgress(prop, {
       status: nextStatus,
       title: nextTitle,
       summary: nextSummary,
       payload: nextPayload,
       evidence: timeline,
     });
-    if (updated?.externalRef && nextPayload.resolutionNote) {
-      await connectors?.appendOutcomeNote?.(updated.externalRef, `[ChatsHub 更新] ${nextPayload.resolutionNote}`).catch(() => {});
-    }
     notify?.({ type: 'proposal-updated', proposal: updated });
     return { ok: true, proposal: updated };
   }
@@ -1754,11 +1776,9 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
   async function resolveProposal(id, note = '') {
     const prop = await assistantStore.getProposal(id);
     if (!prop) throw new Error('找不到该事件。');
-    const nextPayload = { ...(prop.payload || {}), resolutionNote: note || prop.payload?.resolutionNote || '已由你手动标记完成' };
-    const updated = await assistantStore.updateProposal(id, { status: 'auto_resolved', payload: nextPayload });
-    if (updated?.externalRef && note) {
-      await connectors?.appendOutcomeNote?.(updated.externalRef, `[已完成] ${note}`).catch(() => {});
-    }
+    const nextPayload = { ...(prop.payload || {}), resolutionNote: note || '已由你手动标记完成' };
+    const updated = prop.status === 'auto_resolved' ? await syncCompletion(prop)
+      : await saveProposalProgress(prop, { status: 'auto_resolved', payload: nextPayload });
     notify?.({ type: 'proposal-updated', proposal: updated });
     return { ok: true, proposal: updated };
   }
@@ -1767,7 +1787,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
     const prop = await assistantStore.getProposal(id);
     if (!prop) throw new Error('找不到该事件。');
     if (prop.externalRef) await connectors.undo(prop.externalRef);
-    const updated = await assistantStore.updateProposal(id, { status: 'pending', externalRef: null });
+    const updated = await assistantStore.updateProposal(id, { status: 'pending', externalRef: null, payload: { ...prop.payload, completionSyncPending: false } });
     notify?.({ type: 'proposal-updated', proposal: updated });
     return { ok: true, proposal: updated };
   }
