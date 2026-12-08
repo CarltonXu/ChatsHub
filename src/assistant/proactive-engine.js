@@ -1,7 +1,7 @@
 'use strict';
 
 const { createHash } = require('node:crypto');
-const { askModel } = require('../summary/summary-models');
+const { askModel, askModelWithFallback } = require('../summary/summary-models');
 const { extractSearchTerms } = require('../summary/ai-assistant');
 const { scanRadar, didMentionMe } = require('../summary/radar');
 
@@ -972,7 +972,17 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
     };
   }
 
-  async function evolveActiveProposals(threads = [], chosenModel = null) {
+  const resolveAssistantRoute = (overrideId = '') => {
+    if (typeof modelStore?.resolveScene === 'function') {
+      return modelStore.resolveScene('assistant', overrideId);
+    }
+    const list = modelStore?.list?.() || {};
+    const primary = modelStore?.get?.(overrideId || list.defaultId) || null;
+    const backup = list.fallbackId && list.fallbackId !== primary?.id ? (modelStore?.get?.(list.fallbackId) || null) : null;
+    return { primary, backup, policy: { autoFailover: true, lowReasoning: true } };
+  };
+
+  async function evolveActiveProposals(threads = [], chosenModel = null, { backupModel = null, lowReasoning = true } = {}) {
     const [pendingList, progList, approvedList, autoList] = await Promise.all([
       assistantStore.listProposals({ status: 'pending', limit: 40 }),
       assistantStore.listProposals({ status: 'progressing', limit: 40 }),
@@ -1020,11 +1030,19 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
       let aiUpdated = false;
       if (chosenModel?.tested) {
         try {
-          const raw = await askModel(chosenModel, modelStore.credentials(chosenModel), EVOLUTION_INSTRUCTION, {
-            customPrompt,
-            existingEvent: { status: prop.status, title: prop.title, summary: prop.summary, outcomeNote: nextPayload.resolutionNote || '' },
-            newMessages: newMessages.slice(0, 12),
-          }, { instructionOnly: true, stream: true, timeoutMs: 90000, idleTimeoutMs: 60000, reasoningEffort: 'low', retryOnTimeout: 1 });
+          const evoRes = await askModelWithFallback({
+            primary: chosenModel,
+            backup: backupModel,
+            getKey: (rec) => modelStore.credentials(rec),
+            instruction: EVOLUTION_INSTRUCTION,
+            data: {
+              customPrompt,
+              existingEvent: { status: prop.status, title: prop.title, summary: prop.summary, outcomeNote: nextPayload.resolutionNote || '' },
+              newMessages: newMessages.slice(0, 12),
+            },
+            options: { instructionOnly: true, stream: true, timeoutMs: 90000, idleTimeoutMs: 60000, reasoningEffort: lowReasoning ? 'low' : null, retryOnTimeout: 1 },
+          });
+          const raw = evoRes.text;
           const parsed = JSON.parse(extractJsonObjectText(raw));
           if (parsed && ['pending', 'progressing', 'resolved'].includes(parsed.status)) {
             aiUpdated = true;
@@ -1158,8 +1176,10 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
           const chatWm = Math.max(lastWatermarkTs, Number(chatWatermarks.get(`${i.provider}:${i.chatId}`) || 0));
           return Number(i.timestamp || 0) > chatWm;
         });
-        const modelsInfo = modelStore?.list?.() || { models: [], defaultId: '' };
-        const chosen = modelStore?.get?.(modelsInfo.defaultId);
+        const assistantRoute = resolveAssistantRoute();
+        const chosen = assistantRoute.primary;
+        const backupModel = assistantRoute.backup;
+        const lowReasoning = assistantRoute.policy?.lowReasoning !== false;
 
         const customPrompt = connectors?.status?.()?.customPrompt || '';
         const strictSelfOnly = wantsStrictSelfRelevance(customPrompt);
@@ -1200,7 +1220,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
             await assistantStore.setWatermark('proactive_last_ts_v3', latestItemTs);
             lastWatermarkTs = latestItemTs;
           }
-          const evolvedIdle = await evolveActiveProposals(threads, chosen?.tested ? chosen : null);
+          const evolvedIdle = await evolveActiveProposals(threads, chosen?.tested ? chosen : null, { backupModel, lowReasoning });
           lastCycleAt = Date.now();
           const tStr = new Date(lastCycleAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
           lastSkipNote = `${tStr} 检查完成：${skippedIrrelevantGroups ? `前置屏蔽 ${skippedIrrelevantGroups} 个无关群聊，无与我相关新消息` : '水位线之后无有效新增消息'}${evolvedIdle.length ? `（追加已有进展 ${evolvedIdle.length} 条）` : ''}`;
@@ -1249,6 +1269,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
         let analyzedMessagesCount = 0;
         let usedModelAny = false;
 
+        const failoverNotes = new Set();
         async function analyzeBucketWithModel(bucket) {
           const chatExisting = existingOpen.filter((p) => shareChatIdentity(p, { evidence: [{ provider: bucket.provider, chatId: bucket.chatId }] }));
           const chatExistingIdSet = new Set(chatExisting.map((p) => p.id));
@@ -1283,44 +1304,58 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
             const dynamicIds = new Set([...chatExistingIdSet, ...pendingNewMap.keys()]);
             let raw;
             try {
-              raw = await askModel(chosen, modelStore.credentials(chosen), GATEKEEPER_INSTRUCTION, {
-                today: dayKey,
-                chatInfo: {
-                  platform: bucket.provider === 'wechat' ? '微信' : 'WhatsApp',
-                  chatName: bucket.chatName,
-                  chatType: bucket.isGroup ? '群聊' : '单聊/私聊',
-                  myNames: bucket.selfName ? [bucket.selfName] : [],
-                  hasMentionMe: !!bucket.hasMentionMe,
-                  iParticipatedRecently: !!bucket.iParticipated,
+              const callRes = await askModelWithFallback({
+                primary: chosen,
+                backup: backupModel,
+                getKey: (rec) => modelStore.credentials(rec),
+                instruction: GATEKEEPER_INSTRUCTION,
+                data: {
+                  today: dayKey,
+                  chatInfo: {
+                    platform: bucket.provider === 'wechat' ? '微信' : 'WhatsApp',
+                    chatName: bucket.chatName,
+                    chatType: bucket.isGroup ? '群聊' : '单聊/私聊',
+                    myNames: bucket.selfName ? [bucket.selfName] : [],
+                    hasMentionMe: !!bucket.hasMentionMe,
+                    iParticipatedRecently: !!bucket.iParticipated,
+                  },
+                  userDirectives: customPrompt,
+                  existingChatEvents: dynamicCatalog,
+                  recentlyIgnoredByUser: ignoredPatterns.slice(0, 6).map((x) => `${x.title}${x.reason ? ` (${x.reason})` : ''}`),
+                  contextMessages: chunk.contextMessages.map((e) => ({
+                    isNew: false,
+                    sender: e.sender,
+                    fromMe: !!e.fromMe,
+                    mentionsMe: !!e.mentionsMe,
+                    time: e.timestamp ? new Date(e.timestamp * 1000).toISOString().slice(0, 16) : '',
+                    text: clampMessageForPrompt(e.text),
+                  })),
+                  newMessages: numberedChunk.map((e) => ({
+                    ref: e.ref,
+                    isNew: true,
+                    sender: e.sender,
+                    fromMe: !!e.fromMe,
+                    mentionsMe: !!e.mentionsMe,
+                    time: e.timestamp ? new Date(e.timestamp * 1000).toISOString().slice(0, 16) : '',
+                    text: clampMessageForPrompt(e.text),
+                  })),
                 },
-                userDirectives: customPrompt,
-                existingChatEvents: dynamicCatalog,
-                recentlyIgnoredByUser: ignoredPatterns.slice(0, 6).map((x) => `${x.title}${x.reason ? ` (${x.reason})` : ''}`),
-                contextMessages: chunk.contextMessages.map((e) => ({
-                  isNew: false,
-                  sender: e.sender,
-                  fromMe: !!e.fromMe,
-                  mentionsMe: !!e.mentionsMe,
-                  time: e.timestamp ? new Date(e.timestamp * 1000).toISOString().slice(0, 16) : '',
-                  text: clampMessageForPrompt(e.text),
-                })),
-                newMessages: numberedChunk.map((e) => ({
-                  ref: e.ref,
-                  isNew: true,
-                  sender: e.sender,
-                  fromMe: !!e.fromMe,
-                  mentionsMe: !!e.mentionsMe,
-                  time: e.timestamp ? new Date(e.timestamp * 1000).toISOString().slice(0, 16) : '',
-                  text: clampMessageForPrompt(e.text),
-                })),
-              }, {
-                instructionOnly: true,
-                stream: true,
-                timeoutMs: 120000,
-                idleTimeoutMs: 60000,
-                reasoningEffort: 'low',
-                retryOnTimeout: 1,
+                options: {
+                  instructionOnly: true,
+                  stream: true,
+                  timeoutMs: 120000,
+                  idleTimeoutMs: 60000,
+                  reasoningEffort: lowReasoning ? 'low' : null,
+                  retryOnTimeout: 1,
+                },
+                onFailover: ({ from, to }) => {
+                  failoverNotes.add(`「${from.name || from.model}」不可用，已自动切换至容灾备用「${to.name || to.model}」`);
+                },
               });
+              raw = callRes.text;
+              if (callRes.failedOver && callRes.usedRecord) {
+                failoverNotes.add(`「${chosen.name || chosen.model}」已由容灾备用「${callRes.usedRecord.name || callRes.usedRecord.model}」接管`);
+              }
             } catch (err) {
               if (allowSplitOnTimeout && /超时/.test(err?.message || '') && chunk.newMessages.length >= 6) {
                 const mid = Math.ceil(chunk.newMessages.length / 2);
@@ -1428,9 +1463,10 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
 
         // Evolve existing events in any remaining chats NOT already processed by per-chat AI buckets
         const remainingThreads = threads.filter((t) => !aiCoveredChatKeys.has(`${t.provider}:${t.chatId}`));
-        const evolved = await evolveActiveProposals(remainingThreads, chosen?.tested ? chosen : null);
+        const evolved = await evolveActiveProposals(remainingThreads, chosen?.tested ? chosen : null, { backupModel, lowReasoning });
 
         const modelError = modelErrors.join('；');
+        const failoverText = [...failoverNotes].join('；');
         if (chosen?.tested) {
           const createdTitles = proposalsToSave.filter((x) => !x.mergeIntoId).map((x) => x.title);
           const mergedTitles = proposalsToSave.filter((x) => !!x.mergeIntoId).map((x) => x.title);
@@ -1438,7 +1474,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
             state: modelError ? 'error' : 'ok',
             detail: modelError
               ? `${modelError}（已按单会话规则降级）`
-              : `模型「${chosen.label || chosen.model}」逐群隔离研判 ${activeBuckets.length} 个会话（${analyzedMessagesCount} 条新消息）：新建 ${createdTitles.length} 项 · 增量续接 ${mergedTitles.length} 项 · 过滤噪音 ${ignoredNoiseCount} 条`,
+              : `模型「${chosen.name || chosen.label || chosen.model}」逐群隔离研判 ${activeBuckets.length} 个会话（${analyzedMessagesCount} 条新消息）：新建 ${createdTitles.length} 项 · 增量续接 ${mergedTitles.length} 项 · 过滤噪音 ${ignoredNoiseCount} 条${failoverText ? `｜容灾：${failoverText}` : ''}`,
             created: createdTitles.slice(0, 8),
             merged: mergedTitles.slice(0, 8),
             dropped: droppedByAi.slice(0, 8),
@@ -1621,16 +1657,25 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
         if (extra.length) timeline = normalizeTimeline([...timeline, ...extra]);
       }
 
-      const chosen = modelStore?.get?.(modelId);
+      const route = resolveAssistantRoute(modelId);
+      const chosen = route.primary;
       if (!chosen?.tested) throw new Error('请先在「设置 → AI 能力」测试并选择默认模型后执行重分析。');
 
       const prompt = '你是 ChatsHub 事件分析幕僚。请结合原有事件时间线、新增跨平台索引证据以及用户的最新补充指示，重新给出严谨分析结论、状态判断与最新进展备注。只返回 JSON：{"title":"事件标题","status":"pending|progressing|resolved","analysisReason":"更新后的判断理由与关联依据","summary":"更新后的全局结论与建议","outcomeNote":"最新进展备注"}。';
-      const raw = await askModel(chosen, modelStore.credentials(chosen), prompt, {
-        customPrompt: connectors?.status?.()?.customPrompt || '',
-        currentEvent: { title: nextTitle, summary: nextSummary, status: prop.status },
-        userDirective: cleanInst,
-        timeline: timeline.map((e) => ({ platform: e.provider, chat: e.chatName, sender: e.sender, time: e.timestamp ? new Date(e.timestamp * 1000).toISOString().slice(0, 16) : '', text: e.text })),
-      }, { instructionOnly: true, stream: true, timeoutMs: 120000, idleTimeoutMs: 60000, reasoningEffort: 'low', retryOnTimeout: 1 });
+      const reRes = await askModelWithFallback({
+        primary: chosen,
+        backup: route.backup,
+        getKey: (rec) => modelStore.credentials(rec),
+        instruction: prompt,
+        data: {
+          customPrompt: connectors?.status?.()?.customPrompt || '',
+          currentEvent: { title: nextTitle, summary: nextSummary, status: prop.status },
+          userDirective: cleanInst,
+          timeline: timeline.map((e) => ({ platform: e.provider, chat: e.chatName, sender: e.sender, time: e.timestamp ? new Date(e.timestamp * 1000).toISOString().slice(0, 16) : '', text: e.text })),
+        },
+        options: { instructionOnly: true, stream: true, timeoutMs: 120000, idleTimeoutMs: 60000, reasoningEffort: route.policy?.lowReasoning !== false ? 'low' : null, retryOnTimeout: 1 },
+      });
+      const raw = reRes.text;
       let parsed = null;
       try { parsed = JSON.parse(extractJsonObjectText(raw)); } catch { parsed = null; }
       if (!parsed) throw new Error('模型未能返回有效分析结果，请重试。');

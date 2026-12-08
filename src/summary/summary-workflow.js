@@ -1,7 +1,7 @@
 'use strict';
 
 const { decodeSummary } = require('./conversation-summary');
-const { askModel, modelList, testConnection, connectionRoute } = require('./summary-models');
+const { askModel, askModelWithFallback, modelList, testConnection, connectionRoute } = require('./summary-models');
 const { summaryScopeKey } = require('./summary-history');
 const { getSummaryPreset } = require('./summary-presets');
 const MAX_ROWS = 3000;
@@ -179,6 +179,14 @@ function registerSummary({ ipcMain, window, store, history, currentSource, confi
   ipcMain.handle('bridge:summary-model-save', wrap((input) => modelAction(() => ({ record: store.put(recordFor(input)), ...store.list() }))));
   ipcMain.handle('bridge:summary-model-delete', wrap((id) => modelAction(() => { store.remove(id); return store.list(); })));
   ipcMain.handle('bridge:summary-model-default', wrap((id) => modelAction(() => { store.setDefault(id); return store.list(); })));
+  ipcMain.handle('bridge:summary-model-fallback', wrap((id) => modelAction(() => { store.setFallback?.(id); return store.list(); })));
+  ipcMain.handle('bridge:summary-model-policy', wrap((input) => modelAction(() => { store.setPolicy?.(input); return store.list(); })));
+  ipcMain.handle('bridge:summary-model-test-id', wrap((id) => modelAction(async () => {
+    const existing = store.get(id);
+    if (!existing) throw new Error('找不到该模型连接。');
+    const tested = await testConnection(existing, store.credentials(existing));
+    return { record: store.put({ ...existing, ...tested, tested: true }), ...store.list() };
+  })));
   ipcMain.handle('bridge:summary-model-catalog', wrap((input) => modelAction(async () => {
     const record = recordFor(input, true);
     return { names: (await modelList(record, store.credentials(record))).slice(0, 500) };
@@ -192,14 +200,17 @@ function registerSummary({ ipcMain, window, store, history, currentSource, confi
     const range = validatedRange(input);
     const provider = input?.provider ?? 'whatsapp';
     if (provider !== 'whatsapp' && provider !== 'wechat') throw new Error('不支持的数据来源。');
-    const bound = getBound(provider), model = store.get(input?.modelId);
+    const bound = getBound(provider);
+    const resolved = store.resolveScene?.('summary', input?.modelId);
+    const model = input?.modelId ? store.get(input.modelId) : (resolved?.primary || store.get(''));
     if (!bound.service || bound.readyAt !== input?.readyAt || !isId(input.chatId) || !isId(input.operationId)) throw new Error('会话来源已变更，请重新打开。');
     if (!model?.tested) throw new Error('请先测试并选择摘要模型。');
     if(job&&!sourceMatches(job.bound))cancel('failed','数据来源已改变。');
     if(job)throw new Error('已有摘要任务，请在任务页继续或取消。');
     if(tasks.has(input.operationId))throw new Error('该任务已存在，请重新生成。');
     const preset = getSummaryPreset(input?.presetId, input?.customFocus);
-    const j = job = { id: input.operationId, model, bound, chatId: input.chatId, refId: input.operationId, preset, controller: new AbortController(), phase: 'reading' };
+    const backup = resolved?.backup && resolved.backup.id !== model.id ? resolved.backup : null;
+    const j = job = { id: input.operationId, model, backup, bound, chatId: input.chatId, refId: input.operationId, preset, controller: new AbortController(), phase: 'reading' };
     const now=Date.now();
     tasks.set(j.id,{id:j.id,provider,accountKey:summaryScopeKey(bound),readyAt:bound.readyAt,chat:{id:j.chatId,name:typeof input.chatName==='string'?input.chatName.slice(0,180):'会话',isGroup:input.isGroup===true},model:model.name,range,createdAt:now,updatedAt:now,status:'reading'});
     while(tasks.size>60) tasks.delete(tasks.keys().next().value);
@@ -245,9 +256,26 @@ function registerSummary({ ipcMain, window, store, history, currentSource, confi
       }
       j.phase = 'running';setTask(j,'running');
       const key = store.credentials(j.model);
-      const opts = { signal: j.controller.signal };
-      if (j.model.type === 'ollama' && !(await modelList(j.model, key, undefined, opts.signal)).includes(j.model.model)) throw new Error('本机模型已不可用，请在设置中重新测试。');
-      const result = await runBatches(j, (instruction, data) => { ensureCurrent(j); return askModel(j.model, key, instruction, data, opts); }, (stage, count, total) => send(j.id, stage, count, total));
+      const opts = { signal: j.controller.signal, stream: true };
+      const checkLocalAvailable = async (rec, recKey) => rec.type !== 'ollama' || (await modelList(rec, recKey, undefined, opts.signal)).includes(rec.model);
+      if (j.model.type === 'ollama' && !(await checkLocalAvailable(j.model, key))) {
+        const localBackup = j.backup && (j.backup.type === 'ollama' || j.model.type !== 'ollama') ? j.backup : null;
+        if (!localBackup) throw new Error('本机模型已不可用，请在设置中重新测试。');
+      }
+      const result = await runBatches(j, async (instruction, data) => {
+        ensureCurrent(j);
+        const backup = j.backup && (j.backup.type === 'ollama' || j.model.type !== 'ollama') ? j.backup : null;
+        const callRes = await askModelWithFallback({
+          primary: j.model,
+          backup,
+          getKey: (rec) => rec.id === j.model.id ? key : store.credentials(rec),
+          instruction,
+          data,
+          options: opts,
+          allowRemoteFailover: j.model.type !== 'ollama',
+        });
+        return callRes.text;
+      }, (stage, count, total) => send(j.id, stage, count, total));
       ensureCurrent(j);
       clearReferences();
       const records = [...j.evidence].reverse();

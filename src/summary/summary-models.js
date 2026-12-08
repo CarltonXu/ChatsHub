@@ -51,20 +51,37 @@ const publicRecord = (record) => {
 };
 
 function openModelStore(file, storage) {
-  let state = { models: [], defaultId: '' };
+  let state = { models: [], defaultId: '', fallbackId: '', routing: { assistantModelId: '', summaryModelId: '' }, policy: { autoFailover: true, lowReasoning: true } };
+  const normalizeState = (raw) => {
+    const models = Array.isArray(raw?.models) ? raw.models : [];
+    const pickTested = (id) => (id && models.some((m) => m.id === id && m.tested)) ? id : '';
+    const defaultId = pickTested(raw?.defaultId);
+    const fallbackCandidate = pickTested(raw?.fallbackId);
+    const fallbackId = fallbackCandidate && fallbackCandidate !== defaultId ? fallbackCandidate : '';
+    const routing = {
+      assistantModelId: pickTested(raw?.routing?.assistantModelId),
+      summaryModelId: pickTested(raw?.routing?.summaryModelId),
+    };
+    const policy = {
+      autoFailover: raw?.policy?.autoFailover !== false,
+      lowReasoning: raw?.policy?.lowReasoning !== false,
+    };
+    return { models, defaultId, fallbackId, routing, policy };
+  };
   if (fs.existsSync(file)) {
     try {
       const loaded = JSON.parse(fs.readFileSync(file, 'utf8'));
       if (!Array.isArray(loaded.models)) throw new Error();
-      state = loaded;
+      state = normalizeState(loaded);
     } catch { throw new Error('无法读取摘要模型配置。'); }
   }
   function save(next) {
+    const normalized = normalizeState(next);
     const temp = `${file}.${randomUUID()}.tmp`;
     try {
-      fs.writeFileSync(temp, JSON.stringify(next), { mode: 0o600, flag: 'wx' });
+      fs.writeFileSync(temp, JSON.stringify(normalized), { mode: 0o600, flag: 'wx' });
       fs.renameSync(temp, file);
-      state = next;
+      state = normalized;
     } catch {
       try { fs.unlinkSync(temp); } catch { /* no temporary file */ }
       throw new Error('无法保存摘要模型。');
@@ -86,23 +103,81 @@ function openModelStore(file, storage) {
   }
   const pickDefault = (models, preferred) => models.find((m) => m.id === preferred && m.tested)?.id || '';
   return {
-    list: () => ({ models: state.models.map(publicRecord), defaultId: state.defaultId }),
+    list: () => ({
+      models: state.models.map(publicRecord),
+      defaultId: state.defaultId,
+      fallbackId: state.fallbackId || '',
+      routing: { ...(state.routing || { assistantModelId: '', summaryModelId: '' }) },
+      policy: { ...(state.policy || { autoFailover: true, lowReasoning: true }) },
+    }),
     get: (id) => state.models.find((m) => m.id === (id || state.defaultId)),
     draft,
     put(record) {
       const models = state.models.some((m) => m.id === record.id) ? state.models.map((m) => m.id === record.id ? record : m) : [...state.models, record];
       if (models.length > 20) throw new Error('最多可保存 20 个模型连接。');
       const firstPassing = !state.defaultId && record.tested && !state.models.some((m) => m.tested);
-      save({ models, defaultId: firstPassing ? record.id : pickDefault(models, state.defaultId) });
+      save({ ...state, models, defaultId: firstPassing ? record.id : pickDefault(models, state.defaultId) });
       return publicRecord(record);
     },
     remove(id) {
       const models = state.models.filter((m) => m.id !== id);
-      save({ models, defaultId: pickDefault(models, state.defaultId) });
+      save({ ...state, models, defaultId: pickDefault(models, state.defaultId) });
     },
     setDefault(id) {
       if (!state.models.some((m) => m.id === id && m.tested)) throw new Error('请先通过模型测试。');
-      save({ ...state, defaultId: id });
+      const nextFallback = id === state.fallbackId ? (state.defaultId || '') : state.fallbackId;
+      save({ ...state, defaultId: id, fallbackId: nextFallback });
+    },
+    setFallback(id) {
+      const cleanId = typeof id === 'string' ? id.trim() : '';
+      if (!cleanId) {
+        save({ ...state, fallbackId: '' });
+        return;
+      }
+      if (cleanId === state.defaultId) throw new Error('备用模型不能与默认主模型相同。');
+      if (!state.models.some((m) => m.id === cleanId && m.tested)) throw new Error('请先测试通过该连接后再设为容灾备用模型。');
+      save({ ...state, fallbackId: cleanId });
+    },
+    setPolicy(input = {}) {
+      const checkOpt = (val) => {
+        const clean = typeof val === 'string' ? val.trim() : '';
+        if (!clean) return '';
+        if (!state.models.some((m) => m.id === clean && m.tested)) throw new Error('所选模型尚未通过测试。');
+        return clean;
+      };
+      const routing = {
+        assistantModelId: input?.assistantModelId !== undefined ? checkOpt(input.assistantModelId) : (state.routing?.assistantModelId || ''),
+        summaryModelId: input?.summaryModelId !== undefined ? checkOpt(input.summaryModelId) : (state.routing?.summaryModelId || ''),
+      };
+      const policy = {
+        autoFailover: input?.autoFailover !== undefined ? !!input.autoFailover : (state.policy?.autoFailover !== false),
+        lowReasoning: input?.lowReasoning !== undefined ? !!input.lowReasoning : (state.policy?.lowReasoning !== false),
+      };
+      save({ ...state, routing, policy });
+    },
+    resolveScene(scene = 'assistant', overrideId = '') {
+      const explicit = typeof overrideId === 'string' && overrideId.trim() ? overrideId.trim() : '';
+      const sceneDefault = scene === 'assistant'
+        ? state.routing?.assistantModelId
+        : scene === 'summary'
+          ? state.routing?.summaryModelId
+          : '';
+      const primaryId = explicit || sceneDefault || state.defaultId;
+      const primary = state.models.find((m) => m.id === primaryId && m.tested)
+        || (primaryId ? null : state.models.find((m) => m.id === state.defaultId && m.tested))
+        || null;
+      const autoFailover = state.policy?.autoFailover !== false;
+      const backup = autoFailover && state.fallbackId && state.fallbackId !== primary?.id
+        ? (state.models.find((m) => m.id === state.fallbackId && m.tested) || null)
+        : null;
+      return {
+        primary,
+        backup,
+        policy: {
+          autoFailover,
+          lowReasoning: state.policy?.lowReasoning !== false,
+        },
+      };
     },
     credentials(record) {
       if (!record.secret) return '';
@@ -149,7 +224,7 @@ async function safeHttpError(response, url) {
   else if (status === 404) hint = '找不到接口，请核对基础地址和接口协议。';
   else if (status === 400 || status === 422) hint = endpoint === '/models' ? '服务拒绝列出模型，可按平台文档手动填写模型 ID。' : '服务拒绝请求，请核对接口协议、基础地址与模型 ID 是否匹配。';
   else hint = '模型服务未接受请求。';
-  return Object.assign(new Error(`${hint}（HTTP ${status}，${endpoint}）`, { cause: 'http' }), { kind });
+  return Object.assign(new Error(`${hint}（HTTP ${status}，${endpoint}）`, { cause: 'http' }), { kind, status });
 }
 
 function combineTimeoutSignal(signal, timeoutMs, idleTimeoutMs) {
@@ -401,4 +476,102 @@ async function testConnection(record, key, opts = {}) {
   return { userOnly };
 }
 
-module.exports = { connectionRoute, modelConfig, openModelStore, modelList, askModel, testConnection };
+const CIRCUIT_THRESHOLD = 2;
+const CIRCUIT_COOLDOWN_MS = 5 * 60_000;
+const circuitBreakers = new Map();
+
+function resetCircuitBreaker(modelId) {
+  if (modelId) circuitBreakers.delete(modelId);
+  else circuitBreakers.clear();
+}
+
+function isCircuitOpen(modelId, now = Date.now()) {
+  if (!modelId) return false;
+  const entry = circuitBreakers.get(modelId);
+  if (!entry || !entry.openUntil) return false;
+  if (now >= entry.openUntil) {
+    circuitBreakers.delete(modelId);
+    return false;
+  }
+  return true;
+}
+
+function recordModelOutcome(modelId, ok, now = Date.now()) {
+  if (!modelId) return;
+  if (ok) {
+    circuitBreakers.delete(modelId);
+    return;
+  }
+  const prev = circuitBreakers.get(modelId) || { failures: 0, openUntil: 0 };
+  const failures = prev.failures + 1;
+  circuitBreakers.set(modelId, {
+    failures,
+    openUntil: failures >= CIRCUIT_THRESHOLD ? (now + CIRCUIT_COOLDOWN_MS) : 0,
+  });
+}
+
+function shouldFailoverError(err) {
+  if (!err) return false;
+  const msg = String(err.message || '');
+  if (err.message === '操作已取消。') return false;
+  if (Number.isInteger(err.status) && (err.status === 429 || err.status >= 500 || err.status === 401 || err.status === 403 || err.status === 404 || err.status === 408)) {
+    return true;
+  }
+  return /超时|无法连接|限流|额度|认证失败|模型没有返回可用文本|没有返回有效 JSON|未找到该模型|不可用/.test(msg);
+}
+
+async function askModelWithFallback({
+  primary,
+  backup = null,
+  getKey = () => '',
+  instruction,
+  data,
+  options = {},
+  allowRemoteFailover = true,
+  onFailover = null,
+} = {}) {
+  if (!primary) throw new Error('请先配置并测试默认模型。');
+  const signal = options?.signal;
+  const canBackup = !!(
+    backup
+    && backup.tested
+    && backup.id !== primary.id
+    && (allowRemoteFailover || backup.type === 'ollama' || primary.type !== 'ollama')
+  );
+
+  if (canBackup && isCircuitOpen(primary.id) && !signal?.aborted) {
+    try {
+      const backupText = await askModel(backup, getKey(backup), instruction, data, options);
+      return { text: backupText, usedRecord: backup, failedOver: true, circuitSkippedPrimary: true };
+    } catch {
+      // Fall through to probe primary once in case backup also errored.
+    }
+  }
+
+  try {
+    const primaryText = await askModel(primary, getKey(primary), instruction, data, options);
+    recordModelOutcome(primary.id, true);
+    return { text: primaryText, usedRecord: primary, failedOver: false };
+  } catch (err) {
+    if (signal?.aborted) throw err;
+    if (!shouldFailoverError(err)) throw err;
+    recordModelOutcome(primary.id, false);
+    if (!canBackup) throw err;
+    onFailover?.({ from: primary, to: backup, error: err });
+    const backupText = await askModel(backup, getKey(backup), instruction, data, options);
+    recordModelOutcome(backup.id, true);
+    return { text: backupText, usedRecord: backup, failedOver: true, primaryError: err };
+  }
+}
+
+module.exports = {
+  connectionRoute,
+  modelConfig,
+  openModelStore,
+  modelList,
+  askModel,
+  askModelWithFallback,
+  shouldFailoverError,
+  resetCircuitBreaker,
+  testConnection,
+};

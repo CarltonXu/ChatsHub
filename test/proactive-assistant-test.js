@@ -578,3 +578,66 @@ test('Gatekeeper supports compact droppedRefs, overlap chunking, and per-chat wa
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('Proactive engine automatically fails over to backup model when primary fails and logs failover in S4 stage', async () => {
+  const { openModelStore, resetCircuitBreaker } = require('../src/summary/summary-models');
+  resetCircuitBreaker();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chatshub-proactive-fo-'));
+  const origFetch = global.fetch;
+  try {
+    const store = await openAssistantStore(path.join(dir, 'assistant.db'));
+    const connectors = createConnectorManager(path.join(dir, 'connectors.json'), { runScript: async () => ({}) });
+    const storage = { isEncryptionAvailable: () => true, encryptString: (s) => Buffer.from(s), decryptString: (b) => b.toString() };
+    const modelStore = openModelStore(path.join(dir, 'models.json'), storage);
+    const primary = modelStore.put({ ...modelStore.draft({ name: '主模型', type: 'compatible', base: 'https://primary.test/v1', model: 'gpt-main', key: 'k1' }), tested: true });
+    const backup = modelStore.put({ ...modelStore.draft({ name: '备用模型', type: 'compatible', base: 'https://backup.test/v1', model: 'gpt-backup', key: 'k2' }), tested: true });
+    modelStore.setFallback(backup.id);
+
+    global.fetch = async (url) => {
+      if (url.includes('primary.test')) {
+        return new Response(JSON.stringify({ error: { message: 'server error' } }), { status: 503 });
+      }
+      return new Response(JSON.stringify({
+        choices: [{
+          message: {
+            content: JSON.stringify({
+              ignoredNoiseCount: 0,
+              droppedRefs: [],
+              events: [{ kind: 'reminder_todo', title: '备用模型接管生成待办', summary: '由容灾模型成功研判', refs: [1] }],
+            }),
+          },
+        }],
+      }), { status: 200 });
+    };
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    const engine = createProactiveEngine({
+      assistantStore: store,
+      connectors,
+      modelStore,
+      getWechat: () => ({
+        readyAt: 'wx-fo',
+        account: 'wx-me',
+        service: {
+          ready: () => true,
+          profile: async () => ({ name: 'Me' }),
+          conversations: async () => ({ chats: [{ id: 'c1', name: '重要客户群', isGroup: false, lastMessageTime: nowSec - 10 }] }),
+          messages: async () => ({ ok: true, messages: [{ id: 'm1', fromMe: false, senderName: '客户', timestamp: nowSec - 10, type: 'chat', body: '请今天内确认最终合同报价' }] }),
+        },
+      }),
+      getWhatsapp: () => null,
+    });
+
+    const cycle = await engine.runCycle({ days: 3, force: false });
+    assert.equal(cycle.ok, true);
+    assert.equal(cycle.usedModel, true);
+    assert.equal(cycle.insertedCount, 1);
+    assert.equal(cycle.snapshot.proposals[0].title, '备用模型接管生成待办');
+    assert.match(cycle.trace.stages[3].detail, /容灾.*备用模型/);
+    await store.close();
+  } finally {
+    resetCircuitBreaker();
+    global.fetch = origFetch;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

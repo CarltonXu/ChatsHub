@@ -459,15 +459,26 @@ test('api-audit-ui renders summary strip, platform-aware source copy, and copies
   assert.match(collectText($('apiAuditDetailBody')), /这台 Windows 电脑/);
 });
 
-test('summary-settings infers OpenAI compatible protocol from URL and preserves tested models', async () => {
-  const { $, document } = createFakeDom(['modelType', 'modelBase', 'modelProtocol', 'modelProtocolLabel', 'modelBaseLabel', 'modelKeyLabel', 'modelKey', 'modelClearKeyLabel', 'modelClearKey', 'modelTypeHint', 'modelEditor', 'modelEditorTitle', 'modelName', 'modelId', 'modelCatalog', 'modelEditorNote', 'summaryModelList', 'modelListNote', 'storageAiNote', 'storageAiRules', 'storageAiAdvice', 'storageAiImages', 'storageAiOcr', 'storageAiForm', 'btnNewSummaryModel', 'btnCloseModelEditor', 'btnModelCatalog', 'btnTestSummaryModel']);
+test('summary-settings infers OpenAI compatible protocol from URL, renders failover topology, and preserves tested models', async () => {
+  const { $, document } = createFakeDom([
+    'modelType', 'modelBase', 'modelProtocol', 'modelProtocolLabel', 'modelBaseLabel', 'modelKeyLabel', 'modelKey',
+    'modelClearKeyLabel', 'modelClearKey', 'modelTypeHint', 'modelEditor', 'modelEditorTitle', 'modelName', 'modelId',
+    'modelCatalog', 'modelEditorNote', 'summaryModelList', 'modelListNote', 'storageAiNote', 'storageAiRules',
+    'storageAiAdvice', 'storageAiImages', 'storageAiOcr', 'storageAiForm', 'btnNewSummaryModel', 'btnCloseModelEditor',
+    'btnModelCatalog', 'btnTestSummaryModel', 'aiPrimaryName', 'aiPrimaryMeta', 'aiPrimaryStatus', 'aiBackupName',
+    'aiBackupMeta', 'aiBackupStatus', 'aiBackupSelect', 'chkAiAutoFailover', 'btnVerifyFailoverChain', 'aiChainNote',
+    'aiRouteAssistant', 'aiRouteSummary', 'chkAiLowReasoning',
+  ]);
   const tabBtn = { addEventListener() {} };
   document.querySelector = () => tabBtn;
   const Option = function (text, value) { this.text = text; this.value = value; };
+  let policySaved = null;
   const windowObj = {
     bridge: {
-      summaryModels: async () => ({ ok: true, models: [], defaultId: null }),
+      summaryModels: async () => ({ ok: true, models: [], defaultId: null, fallbackId: '' }),
       saveSummaryModel: async (input) => ({ ok: true, record: { id: 'm1', ...input }, models: [], defaultId: null }),
+      fallbackSummaryModel: async (id) => ({ ok: true, models: [], defaultId: 'm1', fallbackId: id }),
+      saveAiPolicy: async (input) => { policySaved = input; return { ok: true, models: [], defaultId: 'm1', fallbackId: 'm2', policy: input }; },
       storageAiSettings: async () => ({ ok: true, config: { rules: '', advice: '', images: 'auto', ocr: 'auto' }, models: [] }),
     },
   };
@@ -484,12 +495,21 @@ test('summary-settings infers OpenAI compatible protocol from URL and preserves 
   ctx.renderModelSettings({
     ok: true,
     defaultId: 'm1',
+    fallbackId: 'm2',
+    routing: { assistantModelId: 'm2', summaryModelId: '' },
+    policy: { autoFailover: true, lowReasoning: true },
     models: [
       { id: 'm1', name: 'Primary', model: 'gpt-5', remote: true, base: 'https://api.openai.com/v1', protocol: 'openai/responses', tested: true },
-      { id: 'm2', name: 'Local', model: 'qwen', remote: false, tested: false },
+      { id: 'm2', name: 'Local', model: 'qwen', remote: false, tested: true },
     ],
   });
   assert.equal($('summaryModelList').children.length, 2);
+  assert.equal($('summaryModelList').children[0].classList.contains('is-default-card'), true);
+  assert.equal($('summaryModelList').children[1].classList.contains('is-fallback-card'), true);
+  assert.equal($('aiPrimaryName').textContent, 'Primary');
+  assert.equal($('aiBackupName').textContent, 'Local');
+  assert.equal($('aiRouteAssistant').value, 'm2');
+  assert.equal($('chkAiAutoFailover').checked, true);
   ctx.editSummaryModel({ id: 'm2', name: 'Local', model: 'qwen', type: 'ollama', remote: false, tested: false });
   assert.equal($('modelEditor').hidden, false);
   assert.equal($('summaryModelList').children[1].classList.contains('is-editing'), true);
@@ -497,6 +517,8 @@ test('summary-settings infers OpenAI compatible protocol from URL and preserves 
   $('btnCloseModelEditor').onclick();
   assert.equal($('modelEditor').hidden, true);
   assert.equal($('summaryModelList').children[1].classList.contains('is-editing'), false);
+  await $('storageAiForm').onsubmit({ preventDefault() {} });
+  assert.equal(policySaved.assistantModelId, 'm2');
 });
 
 test('formatMessageText avoids double-replacing mentions containing another @id', () => {

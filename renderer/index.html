@@ -1064,9 +1064,38 @@
             <div id="backupPlans" class="backup-plans"></div>
           </section>
           <section data-settings-panel="models" hidden>
-            <header class="settings-heading model-heading" data-window-drag><div><h2>AI 能力</h2><p>先添加并测试模型连接，再为摘要、筛选和文件分析指定能力。</p></div><button type="button" id="btnReturnSummary" class="quiet" hidden>返回摘要</button></header>
+            <header class="settings-heading model-heading" data-window-drag><div><h2>AI 能力</h2><p>配置主力与容灾备用模型，并为工作台、摘要和文件分析分配最佳算力通道。</p></div><button type="button" id="btnReturnSummary" class="quiet" hidden>返回摘要</button></header>
+
+            <section id="aiTopologyCard" class="settings-card model-section ai-topology-card" aria-labelledby="aiTopologyTitle">
+              <div class="section-heading">
+                <div><h3 id="aiTopologyTitle">高可用容灾链路</h3><p class="hint">主力模型遇响应超时、429 限流或服务异常时自动切换至备用模型，并触发短时熔断。</p></div>
+                <button type="button" id="btnVerifyFailoverChain" class="quiet">一键验证链路</button>
+              </div>
+              <div class="ai-topology-flow">
+                <article id="aiPrimarySlot" class="ai-slot-card is-primary">
+                  <div class="ai-slot-head"><span class="model-badge" data-tone="accent">主力模型</span><span id="aiPrimaryStatus" class="model-badge">未配置</span></div>
+                  <strong id="aiPrimaryName" class="ai-slot-title">尚未设置主模型</strong>
+                  <p id="aiPrimaryMeta" class="hint ai-slot-meta">请在下方测试并选择一个默认主模型</p>
+                </article>
+                <div class="ai-topology-bridge" aria-hidden="true">
+                  <svg viewBox="0 0 24 24"><path d="M5 12h14m-4-4 4 4-4 4"/></svg>
+                  <span>故障自动接管</span>
+                </div>
+                <article id="aiBackupSlot" class="ai-slot-card is-backup">
+                  <div class="ai-slot-head"><span class="model-badge" data-tone="shield">容灾备用</span><span id="aiBackupStatus" class="model-badge">未设置</span></div>
+                  <strong id="aiBackupName" class="ai-slot-title">暂未指定备用模型</strong>
+                  <p id="aiBackupMeta" class="hint ai-slot-meta">建议选另一渠道或本机 Ollama 兜底</p>
+                  <label class="ai-slot-picker"><span>切换备用</span><select id="aiBackupSelect"></select></label>
+                </article>
+              </div>
+              <div class="ai-topology-foot">
+                <label class="ai-switch-inline"><input type="checkbox" id="chkAiAutoFailover" checked><span>启用异常自动切备与短时熔断保护</span></label>
+                <p id="aiChainNote" class="hint" role="status"></p>
+              </div>
+            </section>
+
             <section class="settings-card model-section" aria-labelledby="modelConnectionsTitle">
-              <div class="section-heading"><div><h3 id="modelConnectionsTitle">模型连接</h3><p class="hint">添加、测试连接，并选择会话摘要的默认模型。</p></div><button type="button" class="primary" id="btnNewSummaryModel">新增连接</button></div>
+              <div class="section-heading"><div><h3 id="modelConnectionsTitle">模型连接池</h3><p class="hint">支持 OpenAI 官方、兼容中转网关与本机 Ollama，测试通过后可设为主用或容灾备用。</p></div><button type="button" class="primary" id="btnNewSummaryModel">新增连接</button></div>
               <div class="request-region"><ul id="summaryModelList" class="model-records"></ul></div><p id="modelListNote" class="hint" role="status"></p>
               <form id="modelEditor" class="workspace-form model-editor-card" hidden>
                 <header class="model-editor-head">
@@ -1090,9 +1119,21 @@
                 <p id="modelEditorNote" class="hint" role="status"></p>
               </form>
             </section>
+
             <section class="settings-card model-section" aria-labelledby="storageAIConfigTitle">
-              <div class="section-heading"><div><h3 id="storageAIConfigTitle">按能力配置</h3><p class="hint">分别选择文本模型和本机图像处理方式。</p></div></div>
-              <form id="storageAiForm" class="workspace-form"><div class="model-fields"><label>自然语言筛选<select id="storageAiRules"></select></label><label>文件分析模型<select id="storageAiAdvice"></select></label><label>图像相似<select id="storageAiImages"><option value="vision" data-macos-only>macOS Vision（本机）</option><option value="hash">近似副本 · 感知哈希（本机）</option><option value="off">关闭</option></select></label><label data-macos-only>图片文字识别<select id="storageAiOcr"><option value="vision" data-macos-only>macOS Vision（本机）</option><option value="off">关闭</option></select></label></div><p class="hint">会话摘要沿用上方默认模型。图像功能不接入云端；文本筛选和文件分析可各自选择已通过测试的连接。</p><div class="actions"><button type="submit" class="primary">保存能力配置</button><span id="storageAiNote" class="hint" role="status"></span></div></form>
+              <div class="section-heading"><div><h3 id="storageAIConfigTitle">按场景能力分配</h3><p class="hint">为高频后台筛选、长文摘要及本地存储清理匹配不同速度或精度的模型。</p></div></div>
+              <form id="storageAiForm" class="workspace-form">
+                <div class="ai-capability-grid">
+                  <label class="ai-cap-cell"><strong>智能工作台研判</strong><small>高频增删改与追问，推荐低延迟模型</small><select id="aiRouteAssistant"></select></label>
+                  <label class="ai-cap-cell"><strong>会话深度摘要</strong><small>大跨度消息总结，推荐高精度长文模型</small><select id="aiRouteSummary"></select></label>
+                  <label class="ai-cap-cell"><strong>自然语言筛选</strong><small>把检索条件口语转为本地文件规则</small><select id="storageAiRules"></select></label>
+                  <label class="ai-cap-cell"><strong>文件分析建议</strong><small>对大文件与重复项给出整理分类建议</small><select id="storageAiAdvice"></select></label>
+                  <label class="ai-cap-cell"><strong>图像相似（本机）</strong><small>不经云端，纯本机对比图片近似度</small><select id="storageAiImages"><option value="vision" data-macos-only>macOS Vision（本机）</option><option value="hash">近似副本 · 感知哈希（本机）</option><option value="off">关闭</option></select></label>
+                  <label class="ai-cap-cell" data-macos-only><strong>图片文字识别（本机）</strong><small>纯离线抽取截图和单据中的文字</small><select id="storageAiOcr"><option value="vision" data-macos-only>macOS Vision（本机）</option><option value="off">关闭</option></select></label>
+                </div>
+                <label class="ai-switch-inline"><input type="checkbox" id="chkAiLowReasoning" checked><span>后台结构化研判启用轻量低延迟推理模式（降低超时，保留抽取准确度）</span></label>
+                <div class="actions"><button type="submit" class="primary">保存能力配置</button><span id="storageAiNote" class="hint" role="status"></span></div>
+              </form>
             </section>
           </section>
           <section data-settings-panel="integrations" hidden>

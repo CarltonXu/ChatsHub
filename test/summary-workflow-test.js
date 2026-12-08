@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { openModelStore, askModel, modelConfig, connectionRoute, modelList, testConnection } = require('../src/summary/summary-models');
+const { openModelStore, askModel, askModelWithFallback, resetCircuitBreaker, modelConfig, connectionRoute, modelList, testConnection } = require('../src/summary/summary-models');
 const {createSummaryHistory,summaryScopeKey}=require('../src/summary/summary-history');
 const { prepareEvidence, runBatches, registerSummary } = require('../src/summary/summary-workflow');
 
@@ -187,6 +187,80 @@ async function main() {
     });
     assert.equal(retriedOut, '{"events":[]}');
     assert.equal(timeoutTries, 2);
+
+    // Failover, circuit breaker, store scene routing & IPC handlers
+    resetCircuitBreaker();
+    const failoverDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bridge-failover-'));
+    try {
+      const fStore = openModelStore(path.join(failoverDir, 'models.json'), storage);
+      const pRec = fStore.put({ ...fStore.draft({ name: 'Main OpenAI', type: 'openai', model: 'gpt-5', key: 'sk-main' }), tested: true });
+      const bRec = fStore.put({ ...fStore.draft({ name: 'Backup Relay', type: 'compatible', base: 'https://backup.test/v1', model: 'gpt-fallback', key: 'sk-bak' }), tested: true });
+      assert.throws(() => fStore.setFallback(pRec.id), /不能与默认主模型相同/);
+      fStore.setFallback(bRec.id);
+      fStore.setPolicy({ assistantModelId: pRec.id, summaryModelId: bRec.id, autoFailover: true, lowReasoning: false });
+      const listState = fStore.list();
+      assert.equal(listState.defaultId, pRec.id);
+      assert.equal(listState.fallbackId, bRec.id);
+      assert.deepEqual(listState.routing, { assistantModelId: pRec.id, summaryModelId: bRec.id });
+      assert.deepEqual(listState.policy, { autoFailover: true, lowReasoning: false });
+      assert.equal(fStore.resolveScene('assistant').primary.id, pRec.id);
+      assert.equal(fStore.resolveScene('assistant').backup.id, bRec.id);
+      assert.equal(fStore.resolveScene('summary').primary.id, bRec.id);
+      assert.equal(fStore.resolveScene('summary').backup, null, 'same backup and summary primary should not duplicate');
+      // Promoting backup swaps primary/backup cleanly
+      fStore.setDefault(bRec.id);
+      assert.equal(fStore.list().defaultId, bRec.id);
+      assert.equal(fStore.list().fallbackId, pRec.id);
+
+      const primaryFull = fStore.get(pRec.id);
+      const backupFull = fStore.get(bRec.id);
+      const hitUrls = [];
+      let failoverNotice = null;
+      const foFetch = async (url) => {
+        hitUrls.push(url);
+        if (url.includes('backup.test')) {
+          return new Response(JSON.stringify({ choices: [{ message: { content: '{"ok":"from-backup"}' } }] }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ error: { message: 'rate limit' } }), { status: 429 });
+      };
+      const fo1 = await askModelWithFallback({
+        primary: primaryFull,
+        backup: backupFull,
+        getKey: (r) => fStore.credentials(r),
+        instruction: 'test',
+        data: [],
+        options: { fetcher: foFetch, instructionOnly: true },
+        onFailover: ({ to }) => { failoverNotice = to.id; },
+      });
+      assert.equal(fo1.failedOver, true);
+      assert.equal(fo1.usedRecord.id, backupFull.id);
+      assert.equal(failoverNotice, backupFull.id);
+      // 2nd failure opens the circuit breaker; 3rd skips primary directly
+      await askModelWithFallback({ primary: primaryFull, backup: backupFull, getKey: (r) => fStore.credentials(r), instruction: 'test', data: [], options: { fetcher: foFetch, instructionOnly: true } });
+      hitUrls.length = 0;
+      const fo3 = await askModelWithFallback({ primary: primaryFull, backup: backupFull, getKey: (r) => fStore.credentials(r), instruction: 'test', data: [], options: { fetcher: foFetch, instructionOnly: true } });
+      assert.equal(fo3.circuitSkippedPrimary, true);
+      assert.deepEqual(hitUrls, ['https://backup.test/v1/chat/completions']);
+      // Privacy guard: local primary never leaks to remote backup when allowRemoteFailover=false
+      const localOllama = { id: 'ol-1', name: 'Ollama', type: 'ollama', base: 'http://127.0.0.1:11434', model: 'qwen', tested: true };
+      await assert.rejects(
+        askModelWithFallback({ primary: localOllama, backup: backupFull, instruction: 't', data: [], allowRemoteFailover: false, options: { fetcher: foFetch } }),
+        /服务限流|HTTP 429/,
+      );
+      resetCircuitBreaker();
+    } finally {
+      fs.rmSync(failoverDir, { recursive: true, force: true });
+    }
+
+    // IPC handlers: summary-model-fallback, summary-model-policy, summary-model-test-id
+    const secondSaved = await invoke('summary-model-save', { ...fields, name: 'Second', key: 'sk-second' });
+    assert.ok(secondSaved.ok);
+    const testedById = await invoke('summary-model-test-id', secondSaved.record.id);
+    assert.ok(testedById.ok && testedById.record.tested);
+    const fbSet = await invoke('summary-model-fallback', secondSaved.record.id);
+    assert.equal(fbSet.fallbackId, secondSaved.record.id);
+    const polSet = await invoke('summary-model-policy', { assistantModelId: secondSaved.record.id, autoFailover: true, lowReasoning: true });
+    assert.equal(polSet.routing.assistantModelId, secondSaved.record.id);
 
     console.log('Summary workflow passed: secure store contract, adapters, batching, confirmation, expired source, evidence.');
   } finally { global.fetch = originalFetch; fs.rmSync(tmp, { recursive: true, force: true }); }
