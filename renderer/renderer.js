@@ -277,7 +277,7 @@ function switchPage(page, { automatic = false } = {}) {
     $('wxAdvanced').open=false;
     $('waAdvanced').open=false;
     concealWechatDbKey?.();
-    concealWechatImageXor?.();
+    concealWechatImageAes?.();
   }
   currentPage = page;
   document.querySelectorAll('.nav-item[data-page]').forEach((b) => {
@@ -354,7 +354,7 @@ function selectSettingsTab(button) {
     $('wxAdvanced').open=false;
     $('waAdvanced').open=false;
     concealWechatDbKey?.();
-    concealWechatImageXor?.();
+    concealWechatImageAes?.();
   }
   if (button.getAttribute('aria-current') !== 'true') {
     for (const pane of $('page-settings').querySelectorAll('[data-workspace-scroll]')) pane.scrollTop = 0;

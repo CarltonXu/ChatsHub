@@ -106,7 +106,7 @@ function syncModelEditor() {
       $('modelAgentDetectStatus').textContent = !isAgent ? '' : agentKind === 'custom'
         ? '自定义 CLI：将以只读空临时目录作工作区，通过 stdin 传入提示并读取 stdout（不使用 Shell）。'
         : detected
-          ? (detected.available ? `✓ 本机已就绪：${detected.path}` : `未在常见 PATH 中检测到「${agentKind}」，请先安装或手动指定完整路径。`)
+          ? (detected.available ? `已找到：${detected.path}。请测试连接以验证可用性。` : `未在常见 PATH 中检测到「${agentKind}」，请先安装或手动指定完整路径。`)
           : '点击「探测本机」检查本机 Codex / Claude / Gemini 安装状态。';
     }
   }

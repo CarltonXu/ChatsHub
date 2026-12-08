@@ -1,6 +1,6 @@
 'use strict';
 
-let wechatSidebarAccount, ensureWechatConversations, concealWechatDbKey, concealWechatImageXor, showWechatStorageEvidence, stopWechatVoice;
+let wechatSidebarAccount, ensureWechatConversations, concealWechatDbKey, concealWechatImageAes, showWechatStorageEvidence, stopWechatVoice;
 
 function bindWechat() {
   if (!window.bridge.wxStatus) return;

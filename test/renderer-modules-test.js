@@ -106,6 +106,49 @@ function createFakeDom(extraIds = []) {
   function $(id) { return document.getElementById(id); }
 }
 
+test('WeChat image credentials use one editor with concealed AES and visible XOR', async () => {
+  const { $ } = createFakeDom();
+  $('wxMediaSample').removeAttribute = () => {};
+  const aes = 'FixtureKey123456';
+  const calls = [];
+  let busy = false;
+  const window = { bridge: {
+    wxMediaStatus: async () => ({ ok: true, connected: true, secureStorage: true, hasAes: true, xor: '64' }),
+    wxMediaRevealAes: async () => ({ ok: true, aes }),
+    wxImageTest: async (input) => { calls.push(input); return { ok: true, encrypted: true, token: 'proof' }; },
+  } };
+  const context = vm.createContext({ $, window, concealWechatImageAes: null });
+  vm.runInContext(read('wechat-credentials-ui.js'), context);
+  const editor = window.bindWechatCredentials({ getStatus: () => ({ connectionId: 'live' }), getMediaBusy: () => busy, setMediaBusy: (value) => { busy = value; } });
+  await editor.refreshMediaSettings();
+  assert.equal($('wxImageAES').type, 'password');
+  assert.equal($('wxImageAES').value, '****');
+  assert.equal($('wxImageXOR').value, '64');
+  assert.equal($('wxImageXOR').readOnly, true);
+  await $('wxMediaRevealAES').onclick();
+  assert.equal($('wxImageAES').type, 'text');
+  assert.equal($('wxImageAES').value, aes);
+  context.concealWechatImageAes();
+  assert.equal($('wxImageAES').value, '****');
+  $('wxMediaEditKeys').onclick();
+  assert.equal($('wxImageAES').value, '');
+  assert.equal($('wxImageXOR').readOnly, false);
+  $('wxImageXOR').value = '0x40';
+  $('wxMediaChat').value = 'chat';
+  await $('wxMediaForm').onsubmit({ preventDefault() {} });
+  await flush();
+  assert.equal(calls[0].keepSavedAes, true);
+  assert.equal(calls[0].aes, '');
+  assert.equal(calls[0].xor, '0x40');
+  assert.equal($('wxMediaSave').disabled, false);
+  $('wxMediaEditKeys').onclick();
+  assert.equal($('wxImageXOR').value, '64');
+  assert.equal($('wxMediaSave').disabled, true);
+  const form = read('index.html').match(/<form id="wxMediaForm"[\s\S]*?<\/form>/)?.[0];
+  assert.match(form, /type="text" id="wxImageXOR"/);
+  assert.doesNotMatch(read('index.html'), /wxMediaSaved(?:AES|XOR)/);
+});
+
 test('conversation exclusions load on demand, find inactive chats, and support direct and batch exclusion', async () => {
   const { $, document, make } = createFakeDom();
   document.createDocumentFragment = () => make('fragment');

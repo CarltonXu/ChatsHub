@@ -14,30 +14,58 @@ window.bindWechatCredentials = ({
 }) => {
   let imageTestRun = 0, imageListRun = 0, imageListConnection, imageChats = [], imageToken, imageSaved = false, imageStorage = false;
   let mediaSettingsRun = 0, autoMediaBusy = false;
-  let xorRun = 0, hasSavedXor = false, xorVisible = false;
+  let aesRun = 0, savedAes = false, savedXor = '', editingImageKeys = false;
 
-  const concealWechatImageXorLocal = () => {
-    xorRun++; xorVisible = false;
-    $('wxMediaSavedXOR').value = hasSavedXor ? '****' : '未配置';
-    $('wxMediaRevealXOR').setAttribute('aria-label', '显示 XOR 值');
-    $('wxMediaRevealXOR').setAttribute('aria-pressed', 'false');
+  function setAesVisibility(visible) {
+    $('wxImageAES').type = visible ? 'text' : 'password';
+    $('wxMediaRevealAES').setAttribute('aria-label', `${visible ? '隐藏' : '显示'} AES 图片密钥`);
+    $('wxMediaRevealAES').setAttribute('aria-pressed', String(visible));
+  }
+  const concealImageAes = () => {
+    aesRun++;
+    if (savedAes && !editingImageKeys) $('wxImageAES').value = '****';
+    setAesVisibility(false);
   };
-  concealWechatImageXor = concealWechatImageXorLocal;
+  concealWechatImageAes = concealImageAes;
 
-  $('wxMediaRevealXOR').onclick = async () => {
-    if (xorVisible) { concealWechatImageXorLocal(); return; }
-    const status = getStatus();
-    const connectionId = status?.connectionId, run = ++xorRun;
-    if (!hasSavedXor || !connectionId) return;
+  $('wxMediaRevealAES').onclick = async () => {
+    if ($('wxImageAES').type === 'text') { concealImageAes(); return; }
+    if (editingImageKeys || !savedAes) { setAesVisibility(true); return; }
+    const connectionId = getStatus()?.connectionId, run = ++aesRun;
+    if (!connectionId) return;
     try {
-      const result = await window.bridge.wxMediaRevealXor(connectionId);
-      if (run !== xorRun || getStatus()?.connectionId !== connectionId) return;
+      const result = await window.bridge.wxMediaRevealAes(connectionId);
+      if (run !== aesRun || getStatus()?.connectionId !== connectionId) return;
       if (!result.ok) throw new Error();
-      xorVisible = true;
-      $('wxMediaSavedXOR').value = result.xor;
-      $('wxMediaRevealXOR').setAttribute('aria-label', '隐藏 XOR 值');
-      $('wxMediaRevealXOR').setAttribute('aria-pressed', 'true');
-    } catch { if (run === xorRun) $('wxMediaNote').textContent = '无法读取已保存的 XOR 值。'; }
+      $('wxImageAES').value = result.aes;
+      setAesVisibility(true);
+    } catch { if (run === aesRun) $('wxMediaNote').textContent = '无法读取已保存的 AES 图片密钥。'; }
+  };
+
+  function renderImageKeyEditor(resetFields = false) {
+    const editing = !savedAes || editingImageKeys;
+    const busy = getMediaBusy();
+    $('wxImageAES').readOnly = $('wxImageXOR').readOnly = !editing || busy;
+    const edit = $('wxMediaEditKeys');
+    edit.hidden = !savedAes;
+    edit.disabled = busy;
+    edit.textContent = editingImageKeys ? '取消编辑' : '编辑';
+    $('wxImageAES').placeholder = editingImageKeys ? '留空保留已保存的 AES' : '16 个字符';
+    $('wxMediaEditHint').textContent = editingImageKeys ? 'AES 留空可保留原值。修改后请先测试图片，再确认保存。'
+      : savedAes ? '可直接测试当前配置，或点击「编辑」原位更新。' : '先测试所选会话的图片，验证通过后才能保存。';
+    if (resetFields || !editing) {
+      $('wxImageAES').value = '';
+      $('wxImageXOR').value = savedXor;
+      concealImageAes();
+    }
+  }
+
+  $('wxMediaEditKeys').onclick = () => {
+    if (!savedAes || getMediaBusy()) return;
+    editingImageKeys = !editingImageKeys;
+    resetImageTest();
+    renderImageKeyEditor(true);
+    if (editingImageKeys) $('wxImageAES').focus();
   };
 
   function resetImageTest(accountChanged = false) {
@@ -46,13 +74,13 @@ window.bindWechatCredentials = ({
     const sample = $('wxMediaSample'); sample.hidden = true; sample.removeAttribute('src');
     $('wxMediaResult').textContent = '测试后在此显示结果。';
     if (accountChanged) {
-      mediaSettingsRun++; imageListRun++; imageListConnection = null; imageChats = []; imageStorage = imageSaved = hasSavedXor = false;
+      mediaSettingsRun++; imageListRun++; imageListConnection = null; imageChats = []; imageStorage = imageSaved = savedAes = editingImageKeys = false;
+      savedXor = '';
       if ($('wxMediaAutoCancel')) $('wxMediaAutoCancel').hidden = true;
       if ($('wxMediaAutoNote')) $('wxMediaAutoNote').textContent = '';
-      $('wxMediaForm').hidden = $('wxMediaSavedKeys').hidden = $('wxMediaRevealXOR').hidden = true;
-      $('wxMediaSavedAES').value = '';
-      concealWechatImageXorLocal();
-      $('wxMediaChat').replaceChildren(); $('wxMediaSearch').value = $('wxImageAES').value = $('wxImageXOR').value = '';
+      $('wxMediaForm').hidden = true;
+      renderImageKeyEditor(true);
+      $('wxMediaChat').replaceChildren(); $('wxMediaSearch').value = '';
     }
   }
 
@@ -113,12 +141,13 @@ window.bindWechatCredentials = ({
       $('wxMediaVerifiedAt').textContent = r.verifiedAt ? new Date(r.verifiedAt).toLocaleString('zh-CN') : r.verified ? '已验证，未记录时间' : '尚未验证';
       $('wxMediaRoot').textContent = r.mediaRoot || (r.connected ? '目录信息不可用' : '微信未连接');
       $('wxMediaCacheState').textContent = { readable: '缓存目录可访问', missing: '未找到缓存目录', unreadable: '缓存目录不可访问' }[r.cacheState] || '未连接';
-      $('wxMediaSavedKeys').hidden = !r.aes;
-      $('wxMediaKeysEmpty').hidden = !!r.aes;
-      $('wxMediaSavedAES').value = r.aes || '';
-      hasSavedXor = r.hasXor === true;
-      $('wxMediaRevealXOR').hidden = !hasSavedXor;
-      concealWechatImageXorLocal();
+      const savedChanged = savedAes !== !!r.hasAes || savedXor !== (r.xor || '');
+      if (!r.statusError) {
+        savedAes = !!r.hasAes;
+        savedXor = r.xor || '';
+        if (savedChanged) editingImageKeys = false;
+      }
+      renderImageKeyEditor(!r.statusError && savedChanged);
       $('wxMediaState').textContent = r.statusError || (!r.connected ? '请先连接微信。' : r.saved && r.verified ? '当前账号已安全保存经过验证的图片密钥。' : r.configured ? '当前账号有图片配置，可选会话重新测试。' : '当前账号尚未配置图片密钥。');
     } catch {
       if (run !== mediaSettingsRun) return;
@@ -126,15 +155,15 @@ window.bindWechatCredentials = ({
       $('wxMediaAccountRoot').textContent = '—';
       $('wxMediaRoot').textContent = '—';
       $('wxMediaCacheState').textContent = '暂不可用';
-      $('wxMediaKeysEmpty').hidden = false;
-      $('wxMediaSavedKeys').hidden = true;
+      renderImageKeyEditor();
+      concealImageAes();
       $('wxMediaState').textContent = '状态读取失败，请刷新状态或重新连接微信。';
     }
   }
 
   $('wxMediaRefreshStatus').onclick = () => { void refreshMediaSettings(); void loadImageChats(); };
   $('wxAdvanced').addEventListener('toggle', () => {
-    if (!$('wxAdvanced').open) { concealWechatDbKey?.(); concealWechatImageXorLocal(); return; }
+    if (!$('wxAdvanced').open) { concealWechatDbKey?.(); concealImageAes(); return; }
     if (currentPage !== 'settings' || $('wxConfig').hidden) return;
     $('wxMediaNote').textContent = '';
     void refreshDbSettings(); void refreshMediaSettings(); void loadImageChats();
@@ -152,6 +181,7 @@ window.bindWechatCredentials = ({
       const run = imageTestRun;
       autoMediaBusy = true;
       setMediaBusy(true);
+      renderImageKeyEditor();
       $('wxMediaAutoDetect').disabled = true;
       if ($('wxMediaAutoCancel')) $('wxMediaAutoCancel').hidden = false;
       $('wxTestMedia').disabled = $('wxClearMedia').disabled = true;
@@ -170,6 +200,8 @@ window.bindWechatCredentials = ({
         const r = await window.bridge.wxMediaAuto({ connectionId, save: true });
         if (run !== imageTestRun || getStatus()?.connectionId !== connectionId) return;
         if (r?.ok) {
+          editingImageKeys = false;
+          renderImageKeyEditor(true);
           if (/^data:image\/(?:png|jpeg|gif|webp);base64,/.test(r.url || '')) {
             $('wxMediaSample').src = r.url;
             $('wxMediaSample').hidden = false;
@@ -203,11 +235,15 @@ window.bindWechatCredentials = ({
     const connectionId = getStatus()?.connectionId, chatId = $('wxMediaChat').value;
     if (!connectionId || !chatId || getMediaBusy()) return;
     resetImageTest(); const run = imageTestRun;
+    const editing = editingImageKeys || !savedAes;
+    const aes = editing ? $('wxImageAES').value.trim() : '';
+    const xor = editing ? $('wxImageXOR').value : '';
     const note = $('wxMediaResult'); setMediaBusy(true);
+    renderImageKeyEditor();
     $('wxTestMedia').disabled = $('wxClearMedia').disabled = true;
     note.textContent = '正在检查此会话近期图片…';
     try {
-      const r = await window.bridge.wxImageTest({ connectionId, chatId, aes: $('wxImageAES').value, xor: $('wxImageXOR').value });
+      const r = await window.bridge.wxImageTest({ connectionId, chatId, aes, xor, keepSavedAes: editingImageKeys && !aes });
       if (run !== imageTestRun || getStatus()?.connectionId !== connectionId) return;
       if (!r.ok) { note.textContent = r.error || '没有找到可解析的图片。'; return; }
       if (/^data:image\/(?:png|jpeg|gif|webp);base64,/.test(r.url || '')) {
@@ -225,11 +261,12 @@ window.bindWechatCredentials = ({
     const connectionId = getStatus()?.connectionId, chatId = $('wxMediaChat').value, token = imageToken;
     if (!connectionId || !token || getMediaBusy()) return;
     setMediaBusy(true); $('wxMediaSave').disabled = true;
+    renderImageKeyEditor();
     try {
       const r = await window.bridge.wxImageSave({ connectionId, chatId, token });
       if (getStatus()?.connectionId !== connectionId) return;
       $('wxMediaNote').textContent = r.ok ? '已加密保存并应用到当前微信账号。' : r.error || '未能保存配置。';
-      if (r.ok) { onMediaUpdated(); $('wxImageAES').value = $('wxImageXOR').value = ''; imageToken = null; }
+      if (r.ok) { onMediaUpdated(); editingImageKeys = false; renderImageKeyEditor(true); imageToken = null; }
     } catch { $('wxMediaNote').textContent = '未能保存配置。'; }
     finally { setMediaBusy(false); void refreshMediaSettings(); }
   };
@@ -237,8 +274,8 @@ window.bindWechatCredentials = ({
   $('wxClearMedia').onclick = async () => {
     const connectionId = getStatus()?.connectionId;
     if (getMediaBusy() || !connectionId || !await confirmAction({ title: '清除图片解密配置', message: '清除当前账号在 ChatsHub 中的图片解密配置？', detail: '不会删除聊天或图片。', confirmText: '清除配置', danger: true })) return;
-    resetImageTest(); concealWechatImageXorLocal();
-    try { const r = await window.bridge.wxImageKeys({ connectionId, clear: true }); if (r.ok) onMediaUpdated(); $('wxMediaNote').textContent = r.ok ? '已清除图片配置。' : r.error; }
+    resetImageTest(); concealImageAes();
+    try { const r = await window.bridge.wxImageKeys({ connectionId, clear: true }); if (r.ok) { editingImageKeys = false; renderImageKeyEditor(true); onMediaUpdated(); } $('wxMediaNote').textContent = r.ok ? '已清除图片配置。' : r.error; }
     catch { $('wxMediaNote').textContent = '未能清除图片配置。'; }
     finally { void refreshMediaSettings(); }
   };

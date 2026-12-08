@@ -1520,11 +1520,11 @@ svg.agent-tab-icon { fill: none; stroke: currentColor; stroke-width: 1.7; stroke
 .wx-media-status-grid div:nth-child(2),.wx-media-status-grid div:last-child { grid-column:1 / -1; }
 .wx-media-status-grid div:nth-child(2) dd,.wx-media-status-grid div:last-child dd { overflow-wrap:anywhere; white-space:normal; }
 .wx-media-keys { margin-top:12px; padding-top:12px; border-top:1px solid var(--line); }
-.wx-media-keys h4 { margin:0 0 8px; font-size:14px; }
 .wx-media-secret { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:8px; align-items:center; }
 .wx-media-secret input,.wx-media-keys input { width:100%; min-width:0; min-height:40px; padding:8px 12px; border:1px solid var(--control-line); border-radius:8px; background:var(--surface); font-family:var(--mono); }
 .wx-media-secret button { display:grid; place-items:center; width:38px; min-height:38px; padding:8px; }
 .wx-media-secret svg { width:18px; height:18px; fill:none; stroke:currentColor; stroke-width:1.7; }
+.wx-media-secret button[aria-pressed='true'] { color:var(--ui-accent-ink); background:var(--ui-accent-wash); }
 @media (max-width:620px) { .wx-media-status-grid div:nth-child(2) { border-bottom:1px solid var(--line); } }
 @media (max-width:620px) { .wx-key-status,.wx-media-status-grid { grid-template-columns:minmax(0,1fr); } .wx-key-status div:nth-last-child(-n+2),.wx-media-status-grid div:nth-last-child(-n+2) { border-bottom:1px solid var(--line); } .wx-key-status div:last-child,.wx-media-status-grid div:last-child { border-bottom:0; } .wx-secret-field { grid-template-columns:minmax(0,1fr) auto auto; } .wx-secret-field button:last-child { grid-column:2 / -1; } }
 

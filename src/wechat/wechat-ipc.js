@@ -697,20 +697,20 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
         saved: !!saved, secureStorage: !!mediaCredentials?.available(), connectionId,
         account: root ? path.basename(root).replace(/_[a-zA-Z0-9]{4}$/, '') : null, accountRoot: root,
         verifiedAt: saved?.verifiedAt || null, mediaRoot: root ? path.join(root, 'msg', 'attach') : null, cacheState,
-        aes: typeof saved?.aes === 'string' ? saved.aes : '', hasXor: typeof saved?.xor === 'string' && saved.xor !== '' };
+        hasAes: !!saved?.aes, xor: saved?.xor ?? '' };
     } catch (error) {
       if (current !== source || expected !== connectionId) return stale();
       console.error('[wechat] 图片解密状态读取失败:', error);
       return { ok: true, connected: !!current, configured: false, verified: false, saved: false,
         secureStorage: !!mediaCredentials?.available(), connectionId, account: null, accountRoot: null,
-        verifiedAt: null, mediaRoot: null, cacheState: 'unreadable', aes: '', hasXor: false,
+        verifiedAt: null, mediaRoot: null, cacheState: 'unreadable', hasAes: false, xor: '',
         statusError: '部分图片解密状态暂不可读取。' };
     }
   });
-  handle('bridge:wx-media-reveal-xor', (_event, expected) => {
+  handle('bridge:wx-media-reveal-aes', (_event, expected) => {
     if (!expected || expected !== connectionId || !source?.ready()) return stale();
     const saved = mediaCredentials?.read(source.mediaAccount());
-    return typeof saved?.xor === 'string' && saved.xor !== '' ? { ok: true, xor: saved.xor } : { ok: false };
+    return typeof saved?.aes === 'string' && saved.aes ? { ok: true, aes: saved.aes } : { ok: false };
   });
   handle('bridge:wx-media-auto-cancel', (_event, expected) => {
     if (!expected || expected !== connectionId) return stale();
@@ -882,6 +882,11 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
         let candidate=input.useDetected === true ? (mediaDraft?.until >= Date.now() ? mediaDraft.keys : null)
           : input.aes || input.xor ? {aes:input.aes,xor:input.xor} : null;
         if (input.useDetected === true && !candidate) return {ok:false,error:'检测结果已失效，请重新检测。'};
+        if (input.useDetected !== true && input.keepSavedAes === true && !input.aes) {
+          const saved = mediaCredentials?.read(s.mediaAccount());
+          if (!saved?.aes) throw new Error('image_key_required');
+          candidate = { aes: saved.aes, xor: input.xor };
+        }
         if (candidate) {
           if (typeof candidate.aes !== 'string' || candidate.aes.length > 32 || typeof candidate.xor === 'string' && candidate.xor.length > 8) throw new Error('image_key_format');
           const normalized = parseImageKeys(candidate.aes,candidate.xor);

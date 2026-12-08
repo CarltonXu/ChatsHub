@@ -97,7 +97,7 @@ contextBridge.exposeInMainWorld('bridge', {
   wxMediaAudit: (input) => invoke('bridge:wx-media-audit', input),
   wxMediaAuto: (input) => invoke('bridge:wx-media-auto', input),
   wxMediaAutoCancel: (connectionId) => invoke('bridge:wx-media-auto-cancel', connectionId),
-  wxMediaRevealXor: (connectionId) => invoke('bridge:wx-media-reveal-xor', connectionId),
+  wxMediaRevealAes: (connectionId) => invoke('bridge:wx-media-reveal-aes', connectionId),
   wxImageKeys: (input) => invoke('bridge:wx-image-keys', input),
   wxDisconnect: () => invoke('bridge:wx-disconnect'),
   wxShare: (enabled, connectionId) => invoke('bridge:wx-share', enabled, connectionId),

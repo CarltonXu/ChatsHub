@@ -81,6 +81,18 @@ async function main() {
       assert.equal((await save(plain,result.token)).ok,false); assert.equal((await save(team,result.token,'other')).ok,false);
       assert.equal((await save(team,result.token)).ok,true); assert.equal((await save(team,result.token)).ok,false);
       assert.equal(media.saved(dir),true); assert.equal((await test(team)).encrypted,true);
+      const mediaStatus = await call('media-status', connectionId);
+      assert.equal(mediaStatus.hasAes, true);
+      assert.equal(mediaStatus.xor, candidate.xor);
+      assert.doesNotMatch(JSON.stringify(mediaStatus), new RegExp(candidate.aes));
+      assert.equal((await call('media-reveal-aes', connectionId)).aes, candidate.aes);
+      assert.equal((await call('media-reveal-aes', 'stale')).ok, false);
+      assert.equal((await test(team, { keepSavedAes: true, xor: '22' })).ok, false);
+      assert.equal(media.read(dir).xor, candidate.xor);
+      const xorEdit = await test(team, { keepSavedAes: true, xor: '0x40' });
+      assert.ok(xorEdit.token);
+      assert.equal((await save(team, xorEdit.token)).ok, true);
+      assert.equal(media.read(dir).aes, candidate.aes);
       const rejectedKey = 'b1'.repeat(32);
       const rejected = await call('db-key',{action:'test',key:rejectedKey});
       assert.equal(rejected.ok,false);
@@ -181,7 +193,9 @@ async function main() {
           const st3 = await handlers3.get('bridge:wx-media-status')(event2, cid3);
           assert.equal(st3.configured, true);
           assert.equal(st3.verified, true);
-          assert.equal(st3.aes, autoAes);
+          assert.equal(st3.hasAes, true);
+          assert.equal(st3.xor, String(autoXor));
+          assert.doesNotMatch(JSON.stringify(st3), new RegExp(autoAes));
         } finally { await app3.stop(); }
       } finally { await app2.stop(); }
     } finally { await app.stop(); }

@@ -126,20 +126,25 @@ function resolveExecutable(commandOrName, { platform = process.platform, env = p
   const clean = typeof commandOrName === 'string' ? commandOrName.trim() : '';
   if (!clean || /[\x00-\x1f\x7f]/.test(clean) || clean.length > 320) return null;
   const dirs = searchDirectories({ platform, env, home });
+  const resolvedFile = (file) => {
+    if (platform === 'win32') return { file, envPath: dirs.join(';') };
+    const absolute = path.resolve(file);
+    return { file: absolute, envPath: [...new Set([path.dirname(absolute), ...dirs])].join(':') };
+  };
   const candidatesFor = (name) => {
     if (platform !== 'win32' || /\.(?:exe|cmd|bat)$/i.test(name)) return [name];
     return [`${name}.exe`, `${name}.cmd`, name];
   };
   if (clean.includes('/') || clean.includes('\\') || path.isAbsolute(clean)) {
     for (const candidate of candidatesFor(clean)) {
-      if (checkFile(candidate)) return { file: candidate, envPath: dirs.join(platform === 'win32' ? ';' : ':') };
+      if (checkFile(candidate)) return resolvedFile(candidate);
     }
     return null;
   }
   for (const dir of dirs) {
     for (const candidateName of candidatesFor(clean)) {
       const full = path.join(dir, candidateName);
-      if (checkFile(full)) return { file: full, envPath: dirs.join(platform === 'win32' ? ';' : ':') };
+      if (checkFile(full)) return resolvedFile(full);
     }
   }
   return null;
@@ -241,7 +246,7 @@ function classifyCliFailure(kind, code, stderrText, stdoutText) {
     [/\b(?:econnrefused|econnreset|enotfound|etimedout)\b|failed to connect|connection refused|network error|error sending request|stream disconnected/, 'CLI 无法连接模型服务，请检查代理、网络及服务地址。'],
     [/\b403\b|forbidden|access denied/, '访问被拒绝，请检查账号权限和服务配置。'],
     [/permission denied|operation not permitted|sandbox-exec/, '本机权限或沙箱阻止了 CLI，请检查执行权限。'],
-    [/cannot find module|node: (?:command )?not found|env: node/, 'CLI 的 Node.js 或依赖不可用，请检查安装。'],
+    [/cannot find module|node: (?:command )?not found|env: (?:['"‘’]?node\b)/, 'CLI 找不到可用的 Node.js 或依赖。请检查所选 CLI 所在的 Node 安装，或填写完整的 CLI 路径后重试。'],
   ];
   const hint = hints.find(([pattern]) => pattern.test(sample))?.[1]
     || 'CLI 未返回可识别的诊断；请在终端用同一可执行文件和模型运行一条测试提示。';

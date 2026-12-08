@@ -288,7 +288,7 @@ async function main() {
     assert.equal(polSet.routing.assistantModelId, secondSaved.record.id);
 
     // Local Agent CLI configuration, execution, sandbox cwd, and HTTP relay workflow
-    const { parseCliArgs, buildInvocation, parseAgentResponse, discoverAgents } = require('../src/summary/agent-cli');
+    const { parseCliArgs, buildInvocation, parseAgentResponse, discoverAgents, resolveExecutable } = require('../src/summary/agent-cli');
     assert.deepEqual(parseCliArgs('--flag "hello world" -m {{model}}'), ['--flag', 'hello world', '-m', '{{model}}']);
     assert.throws(() => parseCliArgs('--broken "unclosed'), /引号未闭合/);
     assert.throws(() => modelConfig({ name: 'Bad Custom', type: 'agent', agentKind: 'custom', agentCommand: '' }), /自定义 Agent CLI/);
@@ -312,6 +312,20 @@ async function main() {
 
     const agentDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-cli-bin-'));
     try {
+      if (process.platform !== 'win32') {
+        const bin = path.join(agentDir, '.nvm', 'versions', 'node', 'v20.20.2', 'bin');
+        const inheritedBin = path.join(agentDir, 'inherited-bin');
+        fs.mkdirSync(bin, { recursive: true });
+        fs.mkdirSync(inheritedBin);
+        fs.symlinkSync(process.execPath, path.join(bin, 'node'));
+        fs.writeFileSync(path.join(inheritedBin, 'node'), '#!/bin/sh\nexit 1\n', { mode: 0o700 });
+        const codex = path.join(bin, 'codex');
+        fs.writeFileSync(codex, `#!/usr/bin/env node\nprocess.stdin.resume();\nprocess.stdin.on('end', () => console.log(${JSON.stringify(reply)}));\n`, { mode: 0o700 });
+        const agentResolver = (command) => resolveExecutable(command, { env: { PATH: `${inheritedBin}:/usr/bin:/bin` }, home: agentDir });
+        for (const agentCommand of ['', codex]) {
+          assert.deepEqual(await testConnection({ ...codexCfg, agentCommand }, '', { agentResolver }), { userOnly: false });
+        }
+      }
       const cliScript = path.join(agentDir, 'fake-agent.js');
       const cwdLog = path.join(agentDir, 'observed-cwd.txt');
       fs.writeFileSync(cliScript, [
