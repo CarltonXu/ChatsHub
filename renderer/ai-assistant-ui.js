@@ -15,6 +15,7 @@
   let stateRequest = 0;
   let proposalOffset = 0;
   let resultIds = null;
+  let chooseResultTab = false;
   let filterTimer;
   let selectedCard = null;
   const collapsedDayGroups = new Set();
@@ -1035,6 +1036,12 @@
     ensureShadowTicker();
   }
 
+  function setShadowDrawerOpen(open) {
+    const drawer = byId('assistantShadowDrawer');
+    if (drawer) drawer.hidden = !open;
+    byId('assistantLiveBadge')?.setAttribute('aria-expanded', String(open));
+  }
+
   function renderShadowDrawer() {
     const traceState = latestTraceState;
     renderShadowStatusBadge(traceState);
@@ -1092,6 +1099,7 @@
     }
 
     for (const run of runs) {
+      if (run.trigger === 'manual' && run.status === 'running') expandedTraceIds.add(run.id);
       const isActive = run.status === 'running' || run.status === 'error' || run.status === 'degraded';
       const isExpanded = isActive || expandedTraceIds.has(run.id);
 
@@ -1101,6 +1109,7 @@
       const toggleBtn = document.createElement('button');
       toggleBtn.type = 'button';
       toggleBtn.className = 'quiet shadow-task-summary-line';
+      toggleBtn.setAttribute('aria-expanded', String(isExpanded));
       toggleBtn.onclick = () => {
         if (expandedTraceIds.has(run.id)) expandedTraceIds.delete(run.id);
         else expandedTraceIds.add(run.id);
@@ -1151,7 +1160,39 @@
       chev.textContent = isExpanded ? '▴' : '▾';
 
       toggleBtn.append(statusBadge, title, stepHint, meterWrap, elapsedEl, chev);
-      rowCard.append(toggleBtn);
+      if (run.status !== 'running' && run.resultIds?.length) {
+        const header = document.createElement('div');
+        header.className = 'shadow-task-result-header';
+        const resultsButton = document.createElement('button');
+        resultsButton.type = 'button';
+        resultsButton.className = 'quiet shadow-task-result-button';
+        resultsButton.textContent = `查看本轮结果（${run.resultIds.length}）`;
+        resultsButton.onclick = async () => {
+          resultIds = run.resultIds;
+          chooseResultTab = true;
+          proposalOffset = 0;
+          const proposalsList = byId('assistantProposalsList');
+          if (proposalsList) proposalsList.scrollTop = 0;
+          selectedProposalId = '';
+          resetSecondaryFilters();
+          selectProposalTab('pending');
+          setShadowDrawerOpen(false);
+          renderShadowStatusBadge(latestTraceState);
+          byId('proposalsTitle')?.focus();
+          await loadAssistantState({ open: true });
+        };
+        header.append(toggleBtn, resultsButton);
+        rowCard.append(header);
+      } else rowCard.append(toggleBtn);
+
+      if (run.counts) {
+        const countsLine = document.createElement('p');
+        countsLine.className = 'shadow-task-counts';
+        const { read, submitted, inserted, updated } = run.counts;
+        countsLine.textContent = `已读入 ${read} 条 · 送 AI ${submitted} 条 · 新建 ${inserted} 项 · 更新 ${updated} 项`;
+        countsLine.title = '已读入含上下文和续读缓存；送 AI 只计参与单会话初审的新增消息，同一条重试或复核不重复计数。';
+        rowCard.append(countsLine);
+      }
 
       if (isExpanded) {
         const body = document.createElement('div');
@@ -1185,20 +1226,6 @@
           sBody.append(det);
 
           if (Array.isArray(st.messages) && st.messages.length) sBody.append(renderStageMessages(st));
-          if (st.key === 'S5' && run.resultIds?.length) {
-            const resultsButton = document.createElement('button');
-            resultsButton.type = 'button';
-            resultsButton.className = 'quiet';
-            resultsButton.textContent = `查看本轮结果（${run.resultIds.length}）`;
-            resultsButton.onclick = async () => {
-              resultIds = run.resultIds;
-              selectedProposalId = '';
-              resetSecondaryFilters();
-              selectProposalTab('pending');
-              await loadAssistantState({ open: true, offset: 0, jumpToResults: true });
-            };
-            sBody.append(resultsButton);
-          }
 
           if (!st.messages && Array.isArray(st.hits) && st.hits.length) {
             const hl = document.createElement('div');
@@ -1237,7 +1264,7 @@
     listEl.replaceChildren(frag);
   }
 
-  async function loadAssistantState({ open = false, offset = proposalOffset, jumpToResults = false } = {}) {
+  async function loadAssistantState({ open = false, offset = proposalOffset } = {}) {
     if (!window.bridge?.assistantState) return null;
     const request = ++stateRequest;
     const st = await window.bridge.assistantState({ offset, filters: workspaceFilters() }).catch(() => null);
@@ -1248,8 +1275,9 @@
       note.textContent = st?.ok ? '' : '事项列表刷新失败，已保留上次结果。切回工作台重试。';
     }
     if (!st?.ok) return null;
-    if (jumpToResults && !st.proposals?.length) {
-      const first = ['pending', 'progressing', 'done'].find((tab) => st.filteredCounts?.[tab]);
+    if (chooseResultTab) {
+      chooseResultTab = false;
+      const first = !st.proposals?.length && ['pending', 'progressing', 'done'].find((tab) => st.filteredCounts?.[tab]);
       if (first && first !== activeTab) {
         selectProposalTab(first);
         return loadAssistantState({ open, offset: 0 });
@@ -1292,7 +1320,7 @@
     const page = byId('page-assistant');
     if (!page) return;
     const exitResults = byId('assistantExitRunResults');
-    if (exitResults) exitResults.onclick = () => { resultIds = null; refreshProposalFilters(); };
+    if (exitResults) exitResults.onclick = () => { resultIds = null; chooseResultTab = false; refreshProposalFilters(); };
     const listEl = byId('assistantProposalsList');
     if (listEl && typeof ResizeObserver === 'function') {
       new ResizeObserver(([entry]) => {
@@ -1303,6 +1331,7 @@
 
     for (const btn of page.querySelectorAll('[data-proposal-tab]')) {
       btn.onclick = () => {
+        chooseResultTab = false;
         selectProposalTab(btn.dataset.proposalTab || 'pending');
         refreshProposalFilters();
       };
@@ -1361,11 +1390,9 @@
 
     const toggleShadowDrawer = async (forceOpen = null) => {
       const drawer = byId('assistantShadowDrawer');
-      const badge = byId('assistantLiveBadge');
       if (!drawer) return;
       const open = forceOpen === null ? drawer.hidden : !!forceOpen;
-      drawer.hidden = !open;
-      if (badge) badge.setAttribute('aria-expanded', String(open));
+      setShadowDrawerOpen(open);
       if (open && window.bridge?.assistantTrace) {
         const ts = await window.bridge.assistantTrace().catch(() => null);
         if (ts?.ok) latestTraceState = ts;
@@ -1388,6 +1415,7 @@
         try {
           await toggleShadowDrawer(true);
           const res = await window.bridge?.assistantRun?.({ days: 3, force: true, trigger: 'manual' });
+          if (res?.trace?.trigger === 'manual') expandedTraceIds.add(res.trace.id);
           if (res?.traceState) latestTraceState = res.traceState;
           if (!res?.ok && typeof notifyApp === 'function') {
             notifyApp(res?.error || '扫描失败，请查看影子详情。', 'error');

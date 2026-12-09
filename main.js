@@ -520,7 +520,7 @@ async function startBridgeService({ strictHost = false } = {}) {
       if (serviceState === 'ready') push('bridge:chats-invalidated', event);
       for(const id of event.chatIds||[])searchIndex?.invalidate('whatsapp',id);
       searchIndex?.wake();
-      proactiveEngine?.scheduleLiveCheck?.(18_000, {
+      proactiveEngine?.scheduleLiveCheck?.({
         provider: 'whatsapp',
         reason: event?.reason || 'chats-changed',
         chatIds: Array.isArray(event?.chatIds) ? event.chatIds : [],
@@ -874,7 +874,7 @@ function registerIpc() {
     onMediaKeyStatus: (event) => push('bridge:wx-media-key-status', event),
     onSearchProgress: (event) => push('bridge:wx-search-progress', event),
     onStatus: (event) => { wechatStorage?.revoke(); push('bridge:wx-status-changed', event); backup?.wake(); },
-    onChange:event=>{push('bridge:wx-data-changed',event);searchIndex?.invalidate('wechat',event.chatId);searchIndex?.wake();proactiveEngine?.scheduleLiveCheck?.(18_000,{provider:'wechat',reason:event?.transport||'db-change',chatId:event?.chatId||''});},
+    onChange:event=>{push('bridge:wx-data-changed',event);searchIndex?.invalidate('wechat',event.chatId);searchIndex?.wake();proactiveEngine?.scheduleLiveCheck?.({provider:'wechat',reason:event?.transport||'db-change',chatId:event?.chatId||''});},
     onVoiceTranscript: ({ chatId, id, text }) => void searchIndex?.enrichMessage({ provider: 'wechat', chatId, id, prefix: '语音转写', text }),
     credentials: openWechatCredentials(path.join(app.getPath('userData'), 'wechat-connection.json'), safeStorage),
     resources: app.isPackaged ? path.join(process.resourcesPath, 'wechat-runtime') : path.join(__dirname, 'build', process.platform === 'win32' ? 'wechat-runtime-win' : 'wechat-runtime') });
@@ -1133,9 +1133,7 @@ function registerIpc() {
     });
     proactiveEngine.startAutopilot();
     const initialRun = setTimeout(() => {
-      if (!isQuitting && connectors.status().autopilot) {
-        void proactiveEngine.runCycle({ force: false, trigger: 'startup' }).catch(() => {});
-      }
+      if (!isQuitting) proactiveEngine.scheduleAutoCheck('startup');
     }, 12_000);
     initialRun.unref?.();
     return db;
@@ -1162,7 +1160,7 @@ function registerIpc() {
   handleMain('bridge:connectors-update', (_event, patch) => {
     const res = connectors.updatePreferences(patch);
     if (typeof patch?.autopilot === 'boolean' || Number.isInteger(patch?.autoIntervalMinutes)) proactiveEngine?.startAutopilot();
-    if (typeof patch?.customPrompt === 'string') proactiveEngine?.scheduleLiveCheck?.(4000, { trigger: 'prompt_update', reason: '自定义规则修改' });
+    if (typeof patch?.customPrompt === 'string') proactiveEngine?.scheduleLiveCheck?.({ trigger: 'prompt_update', reason: '自定义规则修改' });
     return res;
   }, { ok: false });
   handleMain('bridge:connectors-authorize', async (_event, id, opts) => {

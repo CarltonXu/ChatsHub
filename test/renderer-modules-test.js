@@ -259,6 +259,59 @@ test('shadow stage displays message and outcome inline without a separate trace 
   assert.doesNotMatch(js, /查看逐条明细|traceState\.recentSkipped/);
 });
 
+test('manual diagnostic keeps completed results visible across repeat scans and background refreshes', async () => {
+  const { $, document, make, byId } = createFakeDom(['page-assistant', 'assistantShadowDrawer', 'assistantTraceList', 'btnShadowRunNow',
+    'assistantProposalsList', 'assistantRunResultFilter', 'assistantExitRunResults']);
+  document.getElementById = (id) => byId.get(id) || null;
+  document.createDocumentFragment = () => make('fragment');
+  $('page-assistant').classList.toggle('active', true);
+  const item = { id: 'saved-item', status: 'approved', title: '已同步的事项', createdAt: Date.now() };
+  let traceState = { ok: true, traces: [] };
+  let onUpdated, scanNumber = 0;
+  const readState = ({ filters }) => ({ ok: true, traceState: structuredClone(traceState),
+    filteredCounts: { pending: 0, progressing: 1, done: 0 },
+    proposals: filters.tab === 'progressing' && (!filters.resultIds || filters.resultIds.includes(item.id)) ? [item] : [] });
+  const window = { bridge: {
+    assistantState: async (request) => readState(request),
+    assistantTrace: async () => structuredClone(traceState),
+    onAssistantUpdated: (callback) => { onUpdated = callback; },
+    assistantRun: async () => {
+      const id = ++scanNumber;
+      const running = { id: `run-${id}`, trigger: 'manual', status: 'running', startedAt: Date.now() + id, stages: [] };
+      traceState.runningTrace = running;
+      onUpdated({ type: 'trace-updated', traceState: structuredClone(traceState) });
+      const trace = { ...running, status: 'ok', summaryText: id === 1 ? '新建 1' : '水位线后无有效新增，未创建或更新事项',
+        counts: { read: 8, submitted: id === 1 ? 3 : 0, inserted: id === 1 ? 1 : 0, updated: 0 },
+        resultIds: id === 1 ? [item.id] : [], stages: [{ key: 'S5', name: '入库分流', state: 'ok' }] };
+      traceState.runningTrace = null;
+      traceState.traces.unshift(trace);
+      onUpdated({ type: id === 1 ? 'updated' : 'trace-updated', traceState: structuredClone(traceState) });
+      assert.match($('assistantTraceList').children[0].children[0].className, /is-open/);
+      return { ok: true, trace };
+    },
+  } };
+  vm.runInContext(read('ai-assistant-ui.js'), vm.createContext({ document, window }));
+  window.refreshAssistantPage();
+  await flush();
+  await $('btnShadowRunNow').onclick();
+  await $('btnShadowRunNow').onclick();
+  const runs = $('assistantTraceList').children[0].children;
+  assert.equal(runs.length, 2);
+  assert.match(runs[0].children[0].children[2].textContent, /无有效新增/);
+  assert.match(runs[1].children[1].textContent, /已读入 8 条 · 送 AI 3 条 · 新建 1 项 · 更新 0 项/);
+  const resultButton = runs[1].children[0].children[1];
+  assert.equal(resultButton.textContent, '查看本轮结果（1）');
+
+  const opening = resultButton.onclick();
+  onUpdated({ type: 'proposal-updated' });
+  await opening;
+  await flush();
+  assert.equal($('assistantShadowDrawer').hidden, true);
+  assert.equal($('assistantRunResultFilter').hidden, false);
+  const group = $('assistantProposalsList').children[0].children.find((node) => node.className === 'triage-day-group-body');
+  assert.equal(group.children[0].dataset.triageProposal, item.id);
+});
+
 test('workbench selects cards in place, acknowledges only displayed updates, and refreshes the off-page menu count', async () => {
   const { $, document, make, byId } = createFakeDom(['page-assistant', 'assistantProposalsList', 'assistantNavCount']);
   document.getElementById = (id) => byId.get(id) || null;

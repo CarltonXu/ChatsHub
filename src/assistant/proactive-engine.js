@@ -17,6 +17,10 @@ const BANTER_RE = /^(?:哈哈+|呵呵+|嘿嘿+|好的|收到|ok|嗯嗯|666+|厉�
 const RESOLVED_ME_RE = /(?:已发|发好了|发过去了|请查收|查收一下|搞定|已处理|已确认|确认好|没问题|ok了|完成啦|sent|done)/i;
 const RESOLVED_ANY_RE = /(?:已拍板|就按这个|已定下来|已解决|已处理完|感谢确认|closed|resolved)/i;
 const ACTIVE_PROPOSAL_STATUSES = new Set(['pending', 'progressing', 'approved', 'auto_executed']);
+const LIVE_QUIET_MS = 30_000;
+const LIVE_MAX_WAIT_MS = 90_000;
+const LIVE_CHAT_COOLDOWN_MS = 120_000;
+const AUTO_SCAN_GAP_MS = 10_000;
 
 const MATTER_STOP_WORDS = new Set([
   '跟进', '处理', '确认', '回复', '待办', '事项', '事件', '聊天', '对话', '讨论',
@@ -882,15 +886,16 @@ function decodeGatekeeperResponse(raw, evidence, existingIds = new Set()) {
 function createProactiveEngine({ assistantStore, connectors, modelStore, searchIndex, getWechat, getWhatsapp, notify }) {
   let inflight = null;
   let timer = null;
-  let liveDebounceTimer = null;
+  let scanQueueTimer = null;
+  let nextAutoScanAt = 0;
   let runningTrace = null;
   let pendingTrigger = null;
   let followupRun = null;
   let bootstrapNeedsRecheck = false;
   const pendingChats = new Map();
+  const liveCooldowns = new Map();
   const observedActivity = new Map();
   const deliveryJobs = new Map();
-  const pendingProviders = new Set();
   const completionSyncs = new Map();
   const completable = ACTIVE_PROPOSAL_STATUSES;
 
@@ -1048,7 +1053,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
     return [...new Map([...left, ...right].map((item) => [JSON.stringify([item.provider, item.chatId]), item])).values()];
   }
 
-  async function collectRecentThreads({ days = 3, maxChats = 16, watermark = 0, coverage = [], backfill, targets, bootstrap } = {}) {
+  async function collectRecentThreads({ days = 3, maxChats = 16, watermark = 0, coverage = [], backfill, targets, bootstrap, live } = {}) {
     const sinceTs = backfill?.from ?? Math.floor(Date.now() / 1000) - days * 86400;
     const threads = [];
     const remaining = [];
@@ -1094,6 +1099,10 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
           const key = JSON.stringify([provider, source.account || source.readyAt || '', chat.id]);
           const stamp = JSON.stringify([chat.lastMessageTime, chat.lastMessageId || chat.lastMessageKey, chat.unreadCount, chat.preview || chat.lastMessage?.body]);
           const previous = observedActivity.get(key);
+          if (live && (liveCooldowns.get(liveKey(provider, chat.id)) || 0) > Date.now()) {
+            if (explicit.has(chat.id) || previous !== stamp) queueLiveSignal({ provider, chatId: chat.id });
+            return false;
+          }
           if (backfill || explicit.has(chat.id)) return true;
           if (bootstrap) {
             const saved = edges.get(chatWatermarkKey(provider, chat.id));
@@ -1107,6 +1116,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
         for (const [index, chat] of candidates.entries()) {
           const item = { provider, chatName: chat.name || chat.id, stage: 'S2' };
           if (index >= maxChats) { remaining.push({ provider, chatId: chat.id }); continue; }
+          if (live) liveCooldowns.set(liveKey(provider, chat.id), Date.now() + LIVE_CHAT_COOLDOWN_MS);
           const scope = chatWatermarkKey(provider, chat.id);
           const saved = edges.get(scope);
           const edge = { time: Math.max(watermark, saved?.time || 0), ids: saved?.time >= watermark ? saved.ids : null, receiptsReady: !!saved?.receiptsReady };
@@ -1363,8 +1373,9 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
   }
 
   function queueFollowup(options) {
-    if (!followupRun) { followupRun = options; return; }
-    followupRun = { ...options, days: Math.max(followupRun.days || 0, options.days || 0) || undefined,
+    if (!followupRun) { followupRun = { ...options, queuedAt: Date.now() }; return; }
+    followupRun = { ...options, queuedAt: followupRun.queuedAt, days: Math.max(followupRun.days || 0, options.days || 0) || undefined,
+      trigger: followupRun.force ? followupRun.trigger : options.trigger,
       force: options.force || followupRun.force, bootstrap: options.bootstrap || followupRun.bootstrap,
       targets: mergeScanTargets(followupRun.targets, options.targets) };
   }
@@ -1391,7 +1402,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
       const startedAt = Date.now();
       const nowSec = Math.floor(startedAt / 1000);
       const dayKey = localDayKey();
-      if (!liveDebounceTimer) pendingTrigger = null;
+      const manualDiagnostic = force && trigger === 'manual';
 
       if (!bootstrap && !await assistantStore.getWatermark('proactive_bootstrap_finished_v1')) {
         const started = await assistantStore.getWatermark('proactive_bootstrap_started_v1');
@@ -1413,6 +1424,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
         progressPct: 12,
         currentStepIndex: 1,
         status: 'running',
+        counts: { read: 0, submitted: 0, inserted: 0, updated: 0 },
         summaryText: '正在采集微信与 WhatsApp 会话并检查水位线…',
         stages: [
           { key: 'S1', name: '监听捕获', state: 'ok', detail: backfill ? '指定会话补扫，不改增量水位' : bootstrap ? `首扫最近 ${days} 天，按活跃度分批处理` : `触发：${trigger}${force ? '（手动增量诊断）' : ''}` },
@@ -1426,7 +1438,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
       const setStage = (idx, patch) => {
         trace.stages[idx] = { ...trace.stages[idx], ...patch };
       };
-      const coverage = [], messagesAudit = new Map();
+      const coverage = [], messagesAudit = new Map(), submittedIds = new Set();
       const record = (entry, stage, outcome, reason) => {
         const item = messagesAudit.get(auditKey(entry));
         if (item) item.steps.push({ stage, outcome, reason });
@@ -1468,7 +1480,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
         });
 
         const [{ threads, skippedBlacklist, remaining, sourcesRead }, ignoredPatterns] = await Promise.all([
-          collectRecentThreads({ days, maxChats: 16, watermark, coverage, backfill, targets, bootstrap }),
+          collectRecentThreads({ days, maxChats: 16, watermark, coverage, backfill, targets, bootstrap, live: !force && !bootstrap && String(trigger).startsWith('live:') }),
           assistantStore.listIgnoredPatterns(10).catch(() => []),
         ]);
         const completeThreads = threads.filter((thread) => thread.complete);
@@ -1492,6 +1504,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
           else if (message.timestamp < thread.edge.time || backfill) record(entry, 'S2', 'recovered', backfill ? '指定范围内待复核的消息。' : '短时回看发现此前未处理的消息。');
           else record(entry, 'S2', 'read', '水位之后或水位同秒的新消息。');
         }
+        trace.counts.read = messagesAudit.size;
         const radarItemsAfterWm = completeThreads.flatMap((thread) => thread.messages.flatMap((message) => {
           if (!isScanCandidate(message, thread) || !evidenceText(message)) return [];
           const hit = classifyRadarMessage(message, { selfName: thread.selfName, selfNames: thread.selfNames, selfId: thread.selfId });
@@ -1590,7 +1603,6 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
           detail: `${scopeCounts}，黑名单跳过 ${skippedBlacklist} 个${skipGroupNote}${recoveredCount ? ` · ${backfill ? '指定补扫' : '短时回看发现'} ${recoveredCount} 条` : ''}｜最新时间 ${latestItemTs ? new Date(latestItemTs * 1000).toLocaleTimeString('zh-CN', { hour12: false }) : '无'}`,
         });
 
-        // If no new substantive messages after watermark, skip gracefully WITHOUT polluting task history or reviving old items
         if (!hasNewSignals || !chatBuckets.length) {
           const checked = await checkpoint(skippedCheckpoints);
           await continueScan();
@@ -1611,10 +1623,11 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
           trace.progressPct = 100;
           trace.currentStepIndex = 6;
           const readError = coverage.some((entry) => entry.outcome === 'error');
-          trace.status = readError || threads.some((thread) => !thread.complete) || (backfill && incompleteCoverage) ? 'degraded' : hasNewSignals || backfill ? 'ok' : 'skipped';
+          trace.status = readError || threads.some((thread) => !thread.complete) || (backfill && incompleteCoverage) ? 'degraded' : hasNewSignals || backfill || manualDiagnostic ? 'ok' : 'skipped';
           trace.summaryText = incompleteCoverage ? '部分会话未完成读取，等待后续重试' : skippedIrrelevantGroups
             ? `初筛结束：拦截 ${skippedIrrelevantGroups} 个无关群聊`
-            : hasNewSignals ? '初筛结束：新增消息未形成待办' : '水位线后无有效新增';
+            : hasNewSignals ? '初筛结束：新增消息未形成待办' : '水位线后无有效新增，未创建或更新事项';
+          runningTrace = null;
           if (trace.status !== 'skipped') {
             traceBuffer = [trace, ...traceBuffer].slice(0, 40);
             await saveStageDetails();
@@ -1622,10 +1635,9 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
             recentIdleTraces.unshift(trace);
             if (recentIdleTraces.length > 5) recentIdleTraces = recentIdleTraces.slice(0, 5);
           }
-          runningTrace = null;
           emitTraceUpdate();
           const snapshot = await getWorkspaceState();
-          return { ok: true, skipped: true, skippedIrrelevantGroups, usedModel: false, insertedCount: 0, evolvedCount: 0, autoExecutedCount: 0, snapshot, ...(backfill ? { trace } : {}) };
+          return { ok: true, skipped: true, skippedIrrelevantGroups, usedModel: false, insertedCount: 0, evolvedCount: 0, autoExecutedCount: 0, snapshot, ...(backfill || manualDiagnostic ? { trace } : {}) };
         }
 
         const mentionHits = radarItemsAfterWm.filter((r) => r.category === 'mentions');
@@ -1745,7 +1757,6 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
 
           const runSingleChunk = async (chunk, allowSplitOnTimeout) => {
             const numberedChunk = chunk.newMessages.map((e, idx) => ({ ...e, ref: idx + 1 }));
-            numberedChunk.forEach((entry) => record(entry, 'S4', 'submitted', '已送入该会话的模型研判。'));
             const ranked = [...staged].map(([id, proposal]) => ({ id, proposal, score: numberedChunk.reduce((score, message) =>
               score + (proposal.evidence.some((entry) => inChat(entry) && entry.id === message.quote?.targetId) ? 8 : supportsMatter(proposal, message) ? 1 : 0), 0) }));
             ranked.sort((left, right) => right.score - left.score);
@@ -1780,6 +1791,12 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
             const findContextAnchor = (event) => personalAnchors.find((anchor) => anchor.id === event.contextAnchorId
               && event.evidence.every((entry) => followsPersonalAnchor(anchor, numberedChunk.find((message) => message.id === entry.id) || entry, contextForCheck)));
             const askGatekeeper = async (contextualReview = false) => {
+              for (const entry of numberedChunk) {
+                if (submittedIds.has(auditKey(entry))) continue;
+                submittedIds.add(auditKey(entry));
+                record(entry, 'S4', 'submitted', '已送入该会话的模型研判。');
+              }
+              trace.counts.submitted = submittedIds.size;
               const callRes = await askModelWithFallback({
                 primary: chosen,
                 backup: backupModel,
@@ -2057,6 +2074,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
               if (updated) {
                 mergedIntoExisting++;
                 changedMatterIds.add(updated.id);
+                trace.counts.updated = changedMatterIds.size;
                 Object.assign(match, updated);
               }
               const retrying = !updated && await retryChangedProposal(match, additions, retainForRetry);
@@ -2075,6 +2093,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
             if (updated) {
               mergedIntoExisting++;
               changedMatterIds.add(updated.id);
+              trace.counts.updated = changedMatterIds.size;
               Object.assign(match, updated);
             }
             const retrying = !updated && await retryChangedProposal(match, additions, retainForRetry);
@@ -2091,6 +2110,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
         }
 
         const { inserted } = await assistantStore.upsertProposals(trulyNew);
+        trace.counts.inserted = inserted.length;
         trace.resultIds = [...new Set([...inserted.map((proposal) => proposal.id), ...changedMatterIds])];
         const insertedIds = new Set(inserted.map((proposal) => proposal.dedupKey));
         for (const proposal of trulyNew) {
@@ -2113,7 +2133,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
 
         setStage(4, {
           state: retryChats.size ? 'warn' : (inserted.length || mergedIntoExisting) ? 'ok' : 'skip',
-          detail: `新建待确认 ${inserted.length} 条 · 原事件末尾追加更新 ${mergedIntoExisting} 条（原标题与原描述已锁定不变）`,
+          detail: `新建事项 ${inserted.length} 条 · 原事件末尾追加更新 ${mergedIntoExisting} 条（原标题与原描述已锁定不变）`,
         });
         setStage(5, {
           state: deliveryFailed ? 'warn' : autoExecuted.length ? 'ok' : 'skip',
@@ -2183,9 +2203,13 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
       return await inflight;
     } finally {
       inflight = null;
-      const nextRun = followupRun;
-      followupRun = null;
-      if (nextRun && (nextRun.force || connectors.status()?.autopilot)) queueMicrotask(() => { void runCycle(nextRun).catch(() => {}); });
+      nextAutoScanAt = Date.now() + AUTO_SCAN_GAP_MS;
+      if (followupRun?.force || (followupRun?.bootstrap && connectors.status()?.autopilot)) {
+        const nextRun = followupRun;
+        followupRun = null;
+        queueMicrotask(() => { void runCycle(nextRun).catch(() => {}); });
+      }
+      armScanQueue();
     }
   }
 
@@ -2421,51 +2445,81 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
     };
   }
 
-  function scheduleLiveCheck(delayMs = 18_000, meta = {}) {
-    if (meta?.provider) {
-      recordSourceSignal(meta);
-      if (meta.provider === 'wechat' || meta.provider === 'whatsapp') pendingProviders.add(meta.provider);
+  const liveKey = (provider, chatId) => JSON.stringify([provider, chatId]);
+
+  function queueLiveSignal(meta) {
+    const key = liveKey(meta.provider || '', meta.chatId || '');
+    const now = Date.now();
+    const previous = pendingChats.get(key);
+    const quiet = meta.provider ? LIVE_QUIET_MS : 4000;
+    const scheduledAt = previous?.scheduledAt ?? now;
+    const deadline = scheduledAt + (meta.provider ? LIVE_MAX_WAIT_MS : quiet);
+    pendingChats.set(key, { ...meta, key, scheduledAt, readyAt: Math.min(deadline, now + quiet) });
+  }
+
+  function armScanQueue() {
+    if (scanQueueTimer) clearTimeout(scanQueueTimer);
+    scanQueueTimer = null;
+    const now = Date.now();
+    for (const [key, until] of liveCooldowns) if (until <= now) liveCooldowns.delete(key);
+    const wasPending = !!pendingTrigger;
+    const signals = [...pendingChats.values()];
+    const eligibleAt = (signal) => Math.max(signal.readyAt, liveCooldowns.get(signal.key) || 0);
+    const liveAt = Math.min(...signals.map(eligibleAt));
+    const followupAt = followupRun?.queuedAt ?? Infinity;
+    const fireAt = Math.max(nextAutoScanAt, Math.min(liveAt, followupAt));
+    if (!Number.isFinite(fireAt) || !connectors?.status?.()?.autopilot) {
+      pendingTrigger = null;
+      if (wasPending) emitTraceUpdate();
+      return;
     }
+    const providers = new Set(signals.map((signal) => signal.provider).filter(Boolean));
+    const trigger = providers.size > 1 ? 'live:both' : providers.size === 1 ? `live:${[...providers][0]}` : signals[0]?.trigger || followupRun?.trigger || 'live';
+    const queuedKeys = new Set([...signals, ...(followupRun?.targets || [])].filter((item) => item.chatId).map((item) => liveKey(item.provider, item.chatId)));
+    pendingTrigger = { trigger, fireAt, waiting: !!inflight, queuedCount: queuedKeys.size };
+    emitTraceUpdate();
+    if (inflight) return;
+    scanQueueTimer = setTimeout(() => {
+      scanQueueTimer = null;
+      const time = Date.now();
+      if (inflight || time < fireAt || !connectors?.status?.()?.autopilot) { armScanQueue(); return; }
+      let options;
+      if (followupAt <= liveAt && followupRun) {
+        options = followupRun;
+        followupRun = null;
+      } else {
+        const ready = signals.filter((signal) => eligibleAt(signal) <= time);
+        const targets = ready.filter((signal) => signal.provider).map(({ provider, chatId }) => ({ provider, chatId }));
+        const readyProviders = new Set(targets.map((item) => item.provider));
+        for (const signal of ready) pendingChats.delete(signal.key);
+        options = { trigger: readyProviders.size > 1 ? 'live:both' : targets.length ? `live:${targets[0].provider}` : ready[0]?.trigger || 'live',
+          targets: targets.length ? targets : null };
+        if (targets.length && ready.some((signal) => !signal.provider)) {
+          for (const signal of ready) if (!signal.provider) pendingChats.set(signal.key, signal);
+        }
+      }
+      pendingTrigger = null;
+      const run = runCycle(options);
+      armScanQueue();
+      void run.catch(() => {});
+    }, Math.max(0, fireAt - now));
+    scanQueueTimer.unref?.();
+  }
+
+  function scheduleLiveCheck(meta = {}) {
+    if (meta.provider) recordSourceSignal(meta);
     if (!connectors?.status?.()?.autopilot) return;
     if (meta.provider === 'wechat' || meta.provider === 'whatsapp') {
       const ids = [...new Set([...(Array.isArray(meta.chatIds) ? meta.chatIds : []), meta.chatId].filter((id) => typeof id === 'string' && id))];
-      for (const chatId of ids.length ? ids : ['']) pendingChats.set(JSON.stringify([meta.provider, chatId]), { provider: meta.provider, chatId });
-    }
-    const scheduledAt = liveDebounceTimer ? pendingTrigger.scheduledAt : Date.now();
-    const deadline = liveDebounceTimer ? pendingTrigger.deadline : scheduledAt + Math.max(500, Number(delayMs) || 18_000);
-    if (liveDebounceTimer) clearTimeout(liveDebounceTimer);
-    const now = Date.now();
-    const fireAt = Math.min(deadline, now + 5000);
-    const triggerTag = pendingProviders.has('wechat') && pendingProviders.has('whatsapp')
-      ? 'live:both'
-      : (meta?.provider ? `live:${meta.provider}` : (meta?.trigger || 'live'));
-    pendingTrigger = {
-      scheduledAt,
-      deadline,
-      fireAt,
-      queuedCount: [...pendingChats.values()].filter((item) => item.chatId).length,
-      trigger: triggerTag,
-      provider: meta?.provider || '',
-      chatName: meta?.chatName || '',
-      reason: meta?.reason || '消息变动防抖队列',
-    };
-    emitTraceUpdate();
-    liveDebounceTimer = setTimeout(() => {
-      liveDebounceTimer = null;
-      pendingTrigger = null;
-      const firedTag = pendingProviders.has('wechat') && pendingProviders.has('whatsapp') ? 'live:both' : triggerTag;
-      pendingProviders.clear();
-      const targets = pendingChats.size ? [...pendingChats.values()] : null;
-      pendingChats.clear();
-      if (connectors?.status?.()?.autopilot) {
-        if (inflight) {
-          pendingTrigger = { trigger: firedTag, waiting: true, queuedCount: targets?.filter((item) => item.chatId).length || 0 };
-          emitTraceUpdate();
-        }
-        void runCycle({ force: false, trigger: firedTag, targets }).catch(() => {});
-      }
-    }, Math.max(0, fireAt - now));
-    liveDebounceTimer.unref?.();
+      for (const chatId of ids.length ? ids : ['']) queueLiveSignal({ provider: meta.provider, chatId });
+    } else queueLiveSignal({ trigger: meta.trigger });
+    armScanQueue();
+  }
+
+  function scheduleAutoCheck(trigger) {
+    if (!connectors?.status?.()?.autopilot) return;
+    queueFollowup({ trigger });
+    armScanQueue();
   }
 
   function startAutopilot() {
@@ -2473,19 +2527,14 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
     const prefs = connectors.status();
     if (!prefs.autopilot) return;
     const ms = Math.max(10, prefs.autoIntervalMinutes || 30) * 60_000;
-    timer = setInterval(() => {
-      if (connectors.status().autopilot) {
-        void runCycle({ force: false, trigger: 'interval' }).catch(() => {});
-      }
-    }, ms);
+    timer = setInterval(() => scheduleAutoCheck('interval'), ms);
     timer.unref?.();
   }
 
   function stopAutopilot() {
     if (timer) { clearInterval(timer); timer = null; }
-    if (liveDebounceTimer) { clearTimeout(liveDebounceTimer); liveDebounceTimer = null; }
+    if (scanQueueTimer) { clearTimeout(scanQueueTimer); scanQueueTimer = null; }
     pendingTrigger = null;
-    pendingProviders.clear();
     pendingChats.clear();
     if (!followupRun?.force) followupRun = null;
   }
@@ -2506,6 +2555,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
     },
     recordSourceSignal,
     scheduleLiveCheck,
+    scheduleAutoCheck,
     startAutopilot,
     stopAutopilot,
     detectOpenLoopsFromThreads,

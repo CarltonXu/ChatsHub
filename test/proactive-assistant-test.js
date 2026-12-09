@@ -995,11 +995,22 @@ test('scan catches paginated and same-second messages and persists concise stage
     const second = await engine.runCycle({ force: true });
     assert.equal(second.insertedCount, 1);
     assert.ok(second.snapshot.proposals.some((proposal) => proposal.evidence[0].id === 'same-second'));
-    assert.equal((await engine.runCycle({ force: true })).skipped, true);
+    const emptyDiagnostic = await engine.runCycle({ force: true, trigger: 'manual' });
+    assert.equal(emptyDiagnostic.skipped, true);
+    assert.equal(emptyDiagnostic.insertedCount, 0);
+    assert.equal(emptyDiagnostic.trace.status, 'ok');
+    assert.match(emptyDiagnostic.trace.summaryText, /无有效新增/);
+    assert.equal(emptyDiagnostic.snapshot.counts.total, 2);
+    assert.equal((await engine.runCycle({ trigger: 'interval' })).skipped, true);
+    const traceState = await engine.getTraceState();
+    assert.equal(traceState.runningTrace, null);
+    assert.equal(traceState.traces[0].id, emptyDiagnostic.trace.id);
+    assert.equal(traceState.recentSkipped[0].status, 'skipped');
     const reopened = await openAssistantStore(db);
     try {
       const history = await reopened.listTraces();
       assert.equal(history.some((run) => run.status === 'skipped'), false);
+      assert.ok(history.some((run) => run.id === emptyDiagnostic.trace.id));
       assert.ok(history.find((run) => run.id === first.trace.id).stages[4].messages.some((entry) => entry.outcome === 'created'));
     }
     finally { await reopened.close(); }
@@ -1279,41 +1290,60 @@ test('first scan uses the configured days and drains all batches without another
   }
 });
 
-test('live notifications cap the debounce window and only read changed conversations', async (t) => {
+test('live scanning caps the debounce window, cools hot chats, and keeps quiet chats moving', { timeout: 5000 }, async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chatshub-live-targets-'));
   const store = await openAssistantStore(path.join(dir, 'assistant.db'));
   let engine;
   try {
     const now = Date.now(), reads = [];
-    let clock = now;
-    const mockedClock = t.mock.method(Date, 'now', () => clock);
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now });
     await store.setWatermark('proactive_bootstrap_finished_v1', Math.floor(now / 1000));
     const connectors = createConnectorManager(path.join(dir, 'connectors.json'));
-    let done;
-    const completion = new Promise((resolve) => { done = resolve; });
+    let done, reading, release;
+    const completion = () => new Promise((resolve) => { done = resolve; });
+    const firstRead = new Promise((resolve) => { reading = resolve; });
+    const holdFirst = new Promise((resolve) => { release = resolve; });
     engine = createProactiveEngine({ assistantStore: store, connectors,
       getWechat: () => ({ account: 'fixture', readyAt: 'fixture', service: { ready: () => true, profile: async () => ({ name: '测试' }),
         conversations: async () => ({ chats: ['first', 'second', 'untouched'].map((id) => ({ id })) }),
         messages: async (id) => {
           reads.push(id);
-          return { ok: true, messages: [{ id, timestamp: Math.floor(now / 1000) - 5, body: `@测试 请核对交付 ${id}` }] };
+          if (reads.length === 1) { reading(); await holdFirst; }
+          return { ok: true, messages: [{ id: `${id}-${reads.length}`, timestamp: Math.floor(Date.now() / 1000) - 1, body: `@测试 请核对交付 ${id}` }] };
         },
       } }), notify: (event) => { if (event.type === 'updated') done(event); },
     });
-    engine.scheduleLiveCheck(18000, { provider: 'wechat', chatId: 'first' });
+    const signal = (chatId) => engine.scheduleLiveCheck({ provider: 'wechat', chatId });
+    signal('first');
     const initial = (await engine.getTraceState()).pendingTrigger;
-    assert.equal(initial.fireAt, now + 5000);
-    clock = now + 17750;
-    engine.scheduleLiveCheck(18000, { provider: 'wechat', chatIds: ['first', 'second'] });
-    const queued = (await engine.getTraceState()).pendingTrigger;
-    assert.equal(queued.scheduledAt, now);
-    assert.equal(queued.fireAt, now + 18000);
-    assert.equal(queued.queuedCount, 2);
-    mockedClock.mock.restore();
-    const result = await waitForSignal(completion);
+    assert.equal(initial.fireAt, now + 30_000);
+    for (let repeat = 0; repeat < 4; repeat++) { t.mock.timers.tick(20_000); signal('first'); }
+    assert.equal((await engine.getTraceState()).pendingTrigger.fireAt, now + 90_000);
+    const firstDone = completion();
+    t.mock.timers.tick(10_000);
+    await firstRead;
+    signal('first');
+    signal('second');
+    assert.equal((await engine.getTraceState()).pendingTrigger.queuedCount, 2);
+    assert.equal((await engine.getTraceState()).pendingTrigger.waiting, true);
+    t.mock.timers.tick(38_000);
+    assert.deepEqual(reads, ['first']);
+    release();
+    const result = await firstDone;
+    assert.deepEqual(result.traceState.traces[0].counts, { read: 1, submitted: 0, inserted: 1, updated: 0 });
+    await new Promise(setImmediate);
+    assert.equal((await engine.getTraceState()).pendingTrigger.fireAt, now + 138_000);
+    const secondDone = completion();
+    t.mock.timers.tick(10_000);
+    await secondDone;
+    await new Promise(setImmediate);
     assert.deepEqual(reads, ['first', 'second']);
-    assert.equal(result.insertedCount, 2);
-    assert.equal(result.traceState.traces[0].resultIds.length, 2);
+    assert.equal((await engine.getTraceState()).pendingTrigger.fireAt, now + 210_000);
+    const thirdDone = completion();
+    t.mock.timers.tick(72_000);
+    await thirdDone;
+    await new Promise(setImmediate);
+    assert.deepEqual(reads, ['first', 'second', 'first']);
   } finally {
     engine?.stopAutopilot();
     await store.close();
@@ -1436,12 +1466,13 @@ test('Proactive engine automatically fails over to backup model when primary fai
     assert.equal(cycle.ok, true);
     assert.equal(cycle.usedModel, true);
     assert.equal(cycle.insertedCount, 1);
+    assert.deepEqual(cycle.trace.counts, { read: 1, submitted: 1, inserted: 1, updated: 0 });
     assert.equal(cycle.snapshot.proposals[0].title, '备用模型接管生成待办');
     assert.match(cycle.trace.stages[1].detail, /读取 微信 1 个会话 \/ WhatsApp 0 个会话/);
     assert.match(cycle.trace.stages[3].detail, /容灾.*备用模型/);
     connectors.updatePreferences({ autopilot: true });
-    engine.scheduleLiveCheck(8000, { provider: 'wechat', chatName: 'wx-room' });
-    engine.scheduleLiveCheck(8000, { provider: 'whatsapp', chatName: 'wa-room' });
+    engine.scheduleLiveCheck({ provider: 'wechat', chatName: 'wx-room' });
+    engine.scheduleLiveCheck({ provider: 'whatsapp', chatName: 'wa-room' });
     const pendingState = await engine.getTraceState();
     assert.equal(pendingState.pendingTrigger?.trigger, 'live:both');
     engine.stopAutopilot();
