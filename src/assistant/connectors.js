@@ -460,8 +460,9 @@ function createConnectorManager(configFile, { platform = process.platform, runSc
       String(overrides.summary || proposal.summary || '').trim(),
       payload.body ? `\n${String(payload.body).trim()}` : '',
     ];
-    if (Array.isArray(proposal.evidence) && proposal.evidence.length) {
-      const refs = proposal.evidence.slice(0, 4).map((ev) => {
+    const shareableEvidence = (proposal.evidence || []).filter((entry) => !entry.localOnly);
+    if (shareableEvidence.length) {
+      const refs = shareableEvidence.slice(0, 4).map((ev) => {
         const dt = ev.timestamp ? new Date(ev.timestamp * 1000).toLocaleString('zh-CN', { hour12: false }) : '';
         return `- [${ev.chatName || '会话'}] ${ev.sender || ''}${dt ? ` (${dt})` : ''}：${ev.text || ''}`;
       }).join('\n');

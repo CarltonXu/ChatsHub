@@ -200,6 +200,21 @@ async function openAssistantStore(file, { execute: customExecute } = {}) {
     return hydrateProposal(row);
   }
 
+  async function listProposalCatalog(threads) {
+    const pairs = threads.map(({ provider, chatId }) => [provider, chatId]);
+    if (!pairs.length) return [];
+    const rows = await read(`WITH wanted(provider, chat_id) AS (VALUES ${pairs.map(([provider, chatId]) => `(${sql(provider)},${sql(chatId)})`).join(',')}),
+      scoped AS (SELECT DISTINCT p.id, w.provider, w.chat_id, p.updated_at,
+        p.status IN ('pending','progressing','approved','auto_executed') AS active
+        FROM proposals p JOIN json_each(p.evidence_json) evidence JOIN wanted w
+        ON json_extract(evidence.value,'$.provider')=w.provider AND json_extract(evidence.value,'$.chatId')=w.chat_id),
+      ranked AS (SELECT id, active, ROW_NUMBER() OVER (PARTITION BY provider, chat_id, active ORDER BY updated_at DESC, id) AS priority FROM scoped)
+      SELECT p.* FROM proposals p JOIN (SELECT id, MIN(priority) AS priority FROM ranked
+        WHERE priority <= CASE WHEN active THEN 32 ELSE 10 END GROUP BY id ORDER BY priority LIMIT 320) available ON available.id=p.id
+      ORDER BY p.updated_at DESC;`);
+    return rows.map(hydrateProposal);
+  }
+
   async function countProgressingProposals() {
     const [row] = await read("SELECT COUNT(*) AS total FROM proposals WHERE status IN ('progressing','approved','auto_executed');");
     return Number(row?.total || 0);
@@ -211,7 +226,7 @@ async function openAssistantStore(file, { execute: customExecute } = {}) {
     return true;
   }
 
-  async function updateProposal(id, patch = {}) {
+  async function updateProposal(id, patch = {}, { expected } = {}) {
     const current = await getProposal(id);
     if (!current) return null;
     const next = {
@@ -221,15 +236,17 @@ async function openAssistantStore(file, { execute: customExecute } = {}) {
       payload: patch.payload !== undefined ? patch.payload : current.payload,
       evidence: patch.evidence !== undefined ? (Array.isArray(patch.evidence) ? patch.evidence.slice(0, 30) : current.evidence) : current.evidence,
       externalRef: patch.externalRef !== undefined ? patch.externalRef : current.externalRef,
-      updatedAt: Date.now(),
+      updatedAt: Math.max(Date.now(), current.updatedAt + 1),
     };
     const increment = Number.isSafeInteger(patch.messageUpdateIncrement) ? Math.max(0, patch.messageUpdateIncrement) : 0;
-    await write(
+    const guard = expected
+      ? ` AND status=${sql(expected.status)} AND updated_at=${Number(expected.updatedAt) || 0}` : '';
+    const [row] = await write(
       `UPDATE proposals SET status=${sql(next.status)}, title=${sql(next.title)}, summary=${sql(next.summary)}, `
       + `payload_json=${sql(JSON.stringify(next.payload))}, evidence_json=${sql(JSON.stringify(next.evidence))}, external_ref_json=${sql(JSON.stringify(next.externalRef))}, `
-      + `message_update_count=message_update_count+${increment}, updated_at=${next.updatedAt} WHERE id=${sql(current.id)};`,
+      + `message_update_count=message_update_count+${increment}, updated_at=MAX(updated_at+1, ${next.updatedAt}) WHERE id=${sql(current.id)}${guard} RETURNING *;`,
     );
-    return getProposal(current.id);
+    return hydrateProposal(row);
   }
 
   async function deleteProposal(id) {
@@ -335,6 +352,7 @@ async function openAssistantStore(file, { execute: customExecute } = {}) {
     upsertProposals,
     listProposals,
     getProposal,
+    listProposalCatalog,
     countProgressingProposals,
     markProposalSeen,
     updateProposal,

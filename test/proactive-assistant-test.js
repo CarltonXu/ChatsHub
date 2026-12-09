@@ -68,9 +68,11 @@ test('Connector manager persists custom prompt, blacklist, Markdown appendOutcom
       title: '12月报销发票汇总',
       summary: '共 2 张发票',
       payload: { title: '12月报销发票汇总', body: '- 发票A\n- 发票B', targetConnector: 'markdown' },
-      evidence: [{ chatName: '财务群', sender: '王会计', timestamp: 1700000000, text: '请核对发票' }],
+      evidence: [{ chatName: '财务群', sender: '王会计', timestamp: 1700000000, text: '请核对发票' },
+        { chatName: '内部私聊', text: '内部审批备注', localOnly: true }],
     });
     assert.equal(fs.existsSync(refMd.filePath), true);
+    assert.doesNotMatch(fs.readFileSync(refMd.filePath, 'utf8'), /内部审批备注/);
 
     await manager.appendOutcomeNote(refMd, '[已完成] 报销已入账');
     assert.match(fs.readFileSync(refMd.filePath, 'utf8'), /报销已入账/);
@@ -171,7 +173,8 @@ test('Proactive engine filters banter & blacklist, evolves timelines, appends ex
               { id: 'x-banter', fromMe: false, senderName: '小王', timestamp: nowSec - 1800, type: 'chat', body: '@Carlton 哈哈哈' },
             ];
             if (round >= 2) {
-              base.push({ id: 'x-done', fromMe: true, senderName: '我', timestamp: nowSec - 60, type: 'chat', body: '报价表已发，请查收！' });
+              base.push({ id: 'x-unrelated', fromMe: true, senderName: '我', timestamp: nowSec - 70, type: 'chat', body: '培训用报价表模板已发，请查收！' });
+              base.push({ id: 'x-done', fromMe: true, senderName: '我', timestamp: nowSec - 60, type: 'chat', body: '报价表已发，请查收！', quote: { targetId: 'x1' } });
             }
             return { ok: true, messages: base };
           },
@@ -198,6 +201,7 @@ test('Proactive engine filters banter & blacklist, evolves timelines, appends ex
     assert.ok(appendedNotes.length >= 1);
     const evolvedProp = r2.snapshot.proposals[0];
     assert.ok(evolvedProp.evidence.some((e) => e.id === 'x-done'));
+    assert.equal(evolvedProp.evidence.some((entry) => entry.id === 'x-unrelated'), false);
     assert.match(evolvedProp.payload.resolutionNote, /已发/);
     assert.equal(evolvedProp.status, 'auto_resolved');
     assert.equal(evolvedProp.isNew, false);
@@ -546,6 +550,7 @@ test('Gatekeeper supports compact droppedRefs, overlap chunking, and per-chat wa
     global.fetch = async (_url, options) => {
       const body = JSON.parse(options.body);
       const userData = JSON.parse(body.input[1].content);
+      if (userData.crossChatReview) return new Response(JSON.stringify({ output_text: '{"matches":[],"deferredRefs":[]}' }));
       const chatName = userData.chatInfo?.chatName;
       seenChatsByCycle.push(chatName);
       if (failChatB && chatName === '超时大群B') {
@@ -623,6 +628,195 @@ test('Gatekeeper supports compact droppedRefs, overlap chunking, and per-chat wa
     await store.close();
   } finally {
     global.fetch = origFetch;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('workbench independently reviews evidence, routes paraphrased duplicates, and freezes closed cards even during a scan', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chatshub-review-'));
+  const originalFetch = global.fetch;
+  const store = await openAssistantStore(path.join(dir, 'assistant.db'));
+  try {
+    const now = Math.floor(Date.now() / 1000);
+    const chatId = 'project@chatroom';
+    const evidence = (id, text) => ({ id, text, timestamp: now - 600, provider: 'wechat', chatId, sender: '王工' });
+    const { inserted: [contract, release, signing] } = await store.upsertProposals([
+      { dedupKey: 'contract', title: '核对采购合同附件', summary: '法务等待附件 B 复核', evidence: [evidence('anchor-a', '请核对采购合同附件 B')] },
+      { dedupKey: 'release', title: '确认移动端上线日期', summary: '确认审核进度', evidence: [evidence('anchor-b', '移动端等待审核')] },
+      { dedupKey: 'signing', title: '采购合同盖章排期', summary: '等待办公室安排盖章时间', evidence: [evidence('anchor-d', '办公室会另行通知盖章时间')] },
+    ]);
+    const mailbox = [
+      { id: 'anchor-a', body: '请核对采购合同附件 B', timestamp: now - 600 },
+      { id: 'new-a', body: 'B 表已审核，等法务确认', timestamp: now - 90, quote: { targetId: 'anchor-a' } },
+      { id: 'noise', body: '明天采购部团建地点改到北门', timestamp: now - 80 },
+      { id: 'new-b', body: '移动端审核通过，安排上线', timestamp: now - 70 },
+      { id: 'new-c', body: '给财务递交差旅报销单', timestamp: now - 60 },
+      { id: 'new-a2', body: '采购合同附件已交法务复核', timestamp: now - 55 },
+      { id: 'vague', body: '发了，请查收', timestamp: now - 53 },
+      { id: 'shared', body: '采购合同今天有进展', timestamp: now - 50 },
+      { id: 'shifted', body: '另外，工牌已发，请查收', timestamp: now - 48, quote: { targetId: 'anchor-a' } },
+    ];
+    const connectors = createConnectorManager(path.join(dir, 'connectors.json'));
+    const engine = createProactiveEngine({
+      assistantStore: store, connectors,
+      modelStore: { list: () => ({ defaultId: 'review-model' }), get: () => ({ id: 'review-model', type: 'openai', tested: true, model: 'test', base: 'https://fixture.example/v1' }), credentials: () => 'fixture-key' },
+      getWechat: () => ({ readyAt: 'wx-fixture', account: 'fixture', service: {
+        ready: () => true, profile: async () => ({ name: '测试者' }),
+        conversations: async () => ({ chats: [{ id: chatId, name: '多主题项目群', isGroup: true, lastMessageTime: now }] }),
+        messages: async () => ({ ok: true, messages: mailbox.map((message) => ({ ...message, type: 'chat', senderName: '王工' })) }),
+      } }),
+    });
+    await store.setWatermark('proactive_last_ts_v3', now - 100);
+    const reply = (body) => new Response(JSON.stringify({ output_text: JSON.stringify(body) }), { status: 200 });
+    const event = (title, refs, extra = {}) => ({ title, refs, kind: 'reminder_todo', ...extra });
+    let reviewCalls = 0;
+    global.fetch = async (_url, options) => {
+      const data = JSON.parse(JSON.parse(options.body).input[1].content);
+      if (!data.reviewCandidates) {
+        assert.ok(data.existingChatEvents.some((entry) => entry.id === contract.id && entry.summary === contract.summary && entry.evidence[0].id === 'anchor-a'));
+        assert.ok(data.contextMessages.some((entry) => entry.id === 'anchor-a' && entry.ref === undefined));
+        return reply({ events: [event('移动端可上线', [3], { mergeIntoId: release.id }),
+          event('跟进 B 表', [1, 2, 5]), event('递交差旅报销单', [4]), event('伪造目标不能变新卡', [2], { mergeIntoId: 'missing' }),
+          event('据说已经发送', [6], { mergeIntoId: contract.id }), event('用同项目词强行归并', [7], { mergeIntoId: contract.id }),
+          event('引用后换了主题', [8], { mergeIntoId: contract.id })] });
+      }
+      reviewCalls++;
+      await engine.resolveProposal(release.id, '扫描途中手动完结');
+      const candidate = (title) => data.reviewCandidates.find((entry) => entry.title === title).candidate;
+      return reply({ decisions: [
+        { candidate: candidate('跟进 B 表'), mergeIntoId: contract.id, refs: [1, 5], status: 'progressing', outcomeNote: '附件 B 已交法务复核', links: [
+          { ref: 1, excerpt: 'B 表已审核' }, { ref: 5, excerpt: '采购合同附件已交法务复核', subject: '采购合同附件' },
+        ] },
+        { candidate: candidate('移动端可上线'), mergeIntoId: release.id, refs: [3], status: 'progressing', links: [{ ref: 3, excerpt: '移动端审核通过', subject: '移动端' }] },
+        { candidate: candidate('递交差旅报销单'), mergeIntoId: null, refs: [4], status: 'pending' },
+        { candidate: candidate('据说已经发送'), mergeIntoId: contract.id, refs: [6], status: 'resolved', outcomeNote: '已完成', links: [{ ref: 6, excerpt: '采购合同附件已发', subject: '采购合同附件' }] },
+        { candidate: candidate('用同项目词强行归并'), mergeIntoId: contract.id, refs: [7], status: 'progressing', links: [{ ref: 7, excerpt: '采购合同今天有进展', subject: '采购合同' }] },
+        { candidate: candidate('引用后换了主题'), mergeIntoId: contract.id, refs: [8], status: 'progressing', links: [{ ref: 8, excerpt: '工牌已发' }] },
+      ] });
+    };
+    const result = await engine.runCycle({ force: true });
+    assert.equal(reviewCalls, 1);
+    assert.equal(result.insertedCount, 1);
+    assert.equal(result.evolvedCount, 1);
+    const updated = await store.getProposal(contract.id);
+    assert.equal(updated.title, contract.title);
+    assert.equal(updated.summary, contract.summary);
+    assert.deepEqual(updated.evidence.map((entry) => entry.id), ['anchor-a', 'new-a', 'new-a2']);
+    assert.equal(updated.messageUpdateCount, 2);
+    assert.equal(updated.status, 'progressing');
+    assert.deepEqual(await store.getProposal(signing.id), signing);
+    const frozen = await store.getProposal(release.id);
+    assert.equal(frozen.status, 'auto_resolved');
+    assert.deepEqual(frozen.evidence.map((entry) => entry.id), ['anchor-b']);
+    mailbox.push({ id: 'late', body: '补发移动端上线结果', timestamp: now - 20, quote: { targetId: 'anchor-b', text: '移动端等待审核' } });
+    global.fetch = async (_url, options) => {
+      const data = JSON.parse(JSON.parse(options.body).input[1].content);
+      assert.ok(data.existingChatEvents.some((entry) => entry.id === release.id && entry.status === 'auto_resolved'));
+      if (data.reviewCandidates) return reply({ decisions: [{ candidate: 1, mergeIntoId: null, refs: [1], status: 'pending' }] });
+      return reply({ events: [event('再追踪移动端上线', [1], { mergeIntoId: release.id }), event('试图换标题另开一条', [1])] });
+    };
+    const later = await engine.runCycle({ force: true });
+    assert.equal(later.trace.status, 'ok');
+    assert.equal(later.insertedCount, 0);
+    assert.deepEqual(await store.getProposal(release.id), frozen);
+    await assert.rejects(engine.reanalyzeProposal(release.id, { instruction: '尝试重新研判' }), /已完结/);
+  } finally {
+    global.fetch = originalFetch;
+    await store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('cross-chat review waits for corroboration, then appends only proved originals without syncing private details', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chatshub-cross-chat-'));
+  const originalFetch = global.fetch;
+  const store = await openAssistantStore(path.join(dir, 'assistant.db'));
+  try {
+    const now = Math.floor(Date.now() / 1000);
+    const anchor = '把修改后的产品报价在周五之前交给客户';
+    const internal = ['这个版本暂时不要发给对方', '费用已经按审批结果改好，可以周五把最新那份交给对方'];
+    const messages = {
+      customer: [{ id: 'public', body: anchor, timestamp: now - 90 }],
+      internal: [{ id: 'hold', body: internal[0], timestamp: now - 110 }],
+    };
+    const { inserted: [proposal] } = await store.upsertProposals([{
+      dedupKey: 'cross-chat-seed', title: '周五提交修订报价', status: 'approved', externalRef: { connector: 'reminders', externalId: 'rem' },
+      evidence: [{ id: 'public', provider: 'wechat', chatId: 'customer', chatName: '客户群', timestamp: now - 90, text: anchor }],
+    }]);
+    await store.setWatermark('proactive_last_ts_v3', now - 120);
+    const appended = [];
+    const connectors = createConnectorManager(path.join(dir, 'connectors.json'), { platform: 'darwin', runScript: async (_script, payload) => {
+      if (payload?.noteLine) appended.push(payload.noteLine);
+      return { updated: true };
+    } });
+    const engine = createProactiveEngine({ assistantStore: store, connectors,
+      modelStore: { list: () => ({ defaultId: 'cross-model' }), get: () => ({ id: 'cross-model', type: 'openai', tested: true, model: 'test', base: 'https://fixture.example/v1' }), credentials: () => 'fixture-key' },
+      getWechat: () => ({ account: 'fixture', readyAt: 'fixture', service: { ready: () => true, profile: async () => ({ name: '我' }),
+        conversations: async () => ({ chats: [{ id: 'customer', name: '客户群' }, { id: 'internal', name: '内部私聊' }] }),
+        messages: async (id) => ({ ok: true, messages: messages[id].map((entry) => ({ ...entry, type: 'chat', senderName: '测试同事' })) }),
+      } }),
+    });
+    const reply = (data) => new Response(JSON.stringify({ output_text: JSON.stringify(data) }));
+    let confirmed = false;
+    global.fetch = async (_url, options) => {
+      const data = JSON.parse(JSON.parse(options.body).input[1].content);
+      if (!data.crossChatReview) return reply({ events: [] });
+      if (data.chatInfo.chatName !== '内部私聊') return reply({ matches: [], deferredRefs: [] });
+      const first = data.messages.find((entry) => entry.text === internal[0]);
+      const followup = data.messages.find((entry) => entry.text === internal[1]);
+      assert.equal(data.existingMatters[0].id, proposal.id);
+      if (!followup) return reply({ matches: [], deferredRefs: [first.ref] });
+      assert.equal(first.fresh, false);
+      assert.equal(followup.fresh, true);
+      confirmed = true;
+      return reply({ deferredRefs: [], matches: [{ targetId: proposal.id, anchorRef: 1, anchorExcerpt: anchor,
+        messages: [{ ref: first.ref, excerpt: internal[0] }, { ref: followup.ref, excerpt: internal[1] }] },
+      { targetId: proposal.id, anchorRef: 1, anchorExcerpt: '这是并不存在的原文摘录', messages: [{ ref: data.messages.at(-1).ref, excerpt: data.messages.at(-1).text }] }] });
+    };
+    const initial = await engine.runCycle({ force: true });
+    assert.equal(initial.evolvedCount, 0);
+    assert.equal(initial.insertedCount, 0);
+    assert.deepEqual((await store.getProposal(proposal.id)).evidence.map((entry) => entry.id), ['public']);
+    messages.internal.push({ id: 'confirmed', body: internal[1], timestamp: now - 70 }, { id: 'irrelevant', body: '部门年会的座位安排已确认', timestamp: now - 60 });
+    const followup = await engine.runCycle({ force: true });
+    assert.equal(followup.evolvedCount, 1);
+    assert.equal(followup.insertedCount, 0);
+    assert.equal(confirmed, true);
+    const updated = await store.getProposal(proposal.id);
+    assert.deepEqual(updated.evidence.map((entry) => [entry.id, !!entry.localOnly]), [['public', false], ['hold', true], ['confirmed', true]]);
+    assert.equal(updated.messageUpdateCount, 2);
+    assert.equal(updated.status, 'approved');
+    assert.deepEqual(appended, []);
+    assert.equal((await engine.runCycle({ force: true })).skipped, true);
+  } finally {
+    global.fetch = originalFetch;
+    await store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a capped scan does not advance the watermarks of queued conversations', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chatshub-queued-scan-'));
+  const store = await openAssistantStore(path.join(dir, 'assistant.db'));
+  try {
+    const now = Math.floor(Date.now() / 1000);
+    const chats = Array.from({ length: 11 }, (_, index) => ({ id: `queued-${index}`, lastMessageTime: now - index - 10 }));
+    const engine = createProactiveEngine({
+      assistantStore: store, connectors: createConnectorManager(path.join(dir, 'connectors.json')),
+      getWechat: () => ({ account: 'fixture', readyAt: 'fixture', service: {
+        ready: () => true, profile: async () => ({ name: '测试者' }), conversations: async () => ({ chats }),
+        messages: async (id) => ({ ok: true, messages: [{ id: `${id}-first`, type: 'chat', fromMe: false,
+          timestamp: chats.find((chat) => chat.id === id).lastMessageTime, body: '@测试者 请确认明天的交付安排' }] }),
+      } }),
+    });
+    const first = await engine.runCycle({ force: true });
+    assert.equal(first.insertedCount, 10);
+    const second = await engine.runCycle({ force: true });
+    assert.equal(second.insertedCount, 1);
+    assert.ok(second.snapshot.proposals.some((proposal) => proposal.evidence[0].chatId === 'queued-10'));
+    assert.equal((await engine.runCycle({ force: true })).skipped, true);
+  } finally {
+    await store.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

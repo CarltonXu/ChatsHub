@@ -509,6 +509,7 @@
     const directiveInput = byId('inspectorDirectiveInput');
     const updateBtn = byId('inspectorUpdateBtn');
     const footer = byId('inspectorFooterActions');
+    const analysisLocked = ['auto_resolved', 'dismissed'].includes(prop.status);
 
     if (titleInput) titleInput.value = prop.title || prop.payload?.title || '';
 
@@ -719,9 +720,10 @@
     }
 
     if (updateBtn) {
-      updateBtn.disabled = updating;
+      updateBtn.disabled = updating || analysisLocked;
+      updateBtn.title = analysisLocked ? '已完结或忽略的事项不再重新研判' : '';
       updateBtn.onclick = async () => {
-        if (updating) return;
+        if (updating || analysisLocked) return;
         updating = true;
         updateBtn.disabled = true;
         updateBtn.textContent = '更新分析中…';
@@ -737,11 +739,12 @@
             return;
           }
           if (directiveInput) directiveInput.value = '';
-          if (typeof notifyApp === 'function') notifyApp('已根据最新信息与跨源上下文更新事件。');
+          if (typeof notifyApp === 'function') notifyApp('已更新事件分析，原始时间线保持不变。');
           await loadAssistantState();
         } finally {
           updating = false;
-          updateBtn.disabled = false;
+          const current = latestState?.proposals?.find((item) => item.id === selectedProposalId);
+          updateBtn.disabled = ['auto_resolved', 'dismissed'].includes(current?.status);
           updateBtn.textContent = '更新事件';
         }
       };
