@@ -220,14 +220,47 @@ async function openAssistantStore(file, { execute: customExecute } = {}) {
     return { inserted, existing };
   }
 
-  async function listProposals({ status = 'all', limit = 100, offset = 0, completionSyncPending = false } = {}) {
+  const workspaceTabs = {
+    pending: "status='pending'",
+    progressing: "status IN ('progressing','approved','auto_executed')",
+    done: "status IN ('auto_resolved','dismissed')",
+  };
+  const eventTimeSql = `COALESCE((SELECT MAX(CAST(json_extract(value,'$.timestamp') AS INTEGER)) * 1000 FROM json_each(evidence_json)
+    WHERE CAST(json_extract(value,'$.timestamp') AS INTEGER) > 0),NULLIF(updated_at,0),created_at)`;
+  const scheduledTimeSql = `CAST(strftime('%s',COALESCE(NULLIF(json_extract(payload_json,'$.startIso'),''),json_extract(payload_json,'$.dueIso'))) AS INTEGER)*1000`;
+
+  function workspaceConditions(filter = {}) {
+    const conditions = [];
+    if (['wechat', 'whatsapp'].includes(filter.source)) conditions.push(`EXISTS (SELECT 1 FROM json_each(evidence_json) WHERE json_extract(value,'$.provider')=${sql(filter.source)})`);
+    if (typeof filter.kind === 'string' && filter.kind && filter.kind !== 'all') conditions.push(`kind=${sql(filter.kind.slice(0, 64))}`);
+    if (typeof filter.query === 'string' && filter.query.trim()) {
+      const query = sql(filter.query.trim().slice(0, 250).toLowerCase());
+      conditions.push(`(instr(lower(title||' '||summary||' '||COALESCE(json_extract(payload_json,'$.analysisReason'),'')||' '||COALESCE(json_extract(payload_json,'$.resolutionNote'),'')),${query})>0
+        OR EXISTS(SELECT 1 FROM json_each(evidence_json) WHERE instr(lower(COALESCE(json_extract(value,'$.chatName'),'')||' '||COALESCE(json_extract(value,'$.sender'),'')||' '||COALESCE(json_extract(value,'$.text'),'')),${query})>0))`);
+    }
+    if (Number.isSafeInteger(filter.from)) {
+      const within = (field) => `(${field}>=${filter.from}${Number.isSafeInteger(filter.until) ? ` AND ${field}<${filter.until}` : ''})`;
+      conditions.push(filter.includeScheduled ? `(${within(eventTimeSql)} OR ${within(scheduledTimeSql)})` : within(eventTimeSql));
+    }
+    if (Array.isArray(filter.resultIds)) {
+      const ids = filter.resultIds.filter((id) => typeof id === 'string' && id.length <= 100).slice(0, 4000);
+      conditions.push(ids.length ? `id IN (${ids.map(sql).join(',')})` : '0');
+    }
+    return conditions;
+  }
+
+  async function listProposals({ status = 'all', limit = 100, offset = 0, completionSyncPending = false, workspace } = {}) {
     const safeLimit = Math.max(1, Math.min(300, Number(limit) || 100));
     const conditions = [];
     if (status === 'active') conditions.push("status IN ('pending','progressing','approved','auto_executed')");
     else if (status && status !== 'all') conditions.push(`status=${sql(String(status))}`);
     if (completionSyncPending) conditions.push("status='auto_resolved' AND json_extract(payload_json, '$.completionSyncPending')=1 AND external_ref_json IS NOT NULL");
+    if (workspace && typeof workspace === 'object') {
+      conditions.push(...workspaceConditions(workspace));
+      if (Object.hasOwn(workspaceTabs, workspace.tab)) conditions.push(workspaceTabs[workspace.tab]);
+    }
     const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
-    const order = completionSyncPending ? 'updated_at ASC, created_at ASC, id' : 'updated_at DESC, created_at DESC, id';
+    const order = completionSyncPending ? 'updated_at ASC, created_at ASC, id' : workspace ? `${eventTimeSql} DESC, updated_at DESC, id` : 'updated_at DESC, created_at DESC, id';
     const skip = Number.isSafeInteger(offset) && offset >= 0 ? offset : 0;
     const rows = await read(`SELECT * FROM proposals ${where} ORDER BY ${order} LIMIT ${safeLimit} OFFSET ${skip};`);
     return rows.map(hydrateProposal);
@@ -260,6 +293,14 @@ async function openAssistantStore(file, { execute: customExecute } = {}) {
       COUNT(*) FILTER (WHERE status IN ('auto_resolved','dismissed')) done,
       COUNT(*) FILTER (WHERE status IN ('pending','progressing') AND kind='open_loop') openLoops,
       COUNT(*) FILTER (WHERE status IN ('pending','progressing') AND kind='conflict_alert') conflicts FROM proposals;`);
+    return counts;
+  }
+
+  async function workspaceCounts(filter) {
+    const conditions = workspaceConditions(filter);
+    const [counts] = await read(`SELECT COUNT(*) FILTER (WHERE ${workspaceTabs.pending}) pending,
+      COUNT(*) FILTER (WHERE ${workspaceTabs.progressing}) progressing, COUNT(*) FILTER (WHERE ${workspaceTabs.done}) done
+      FROM proposals${conditions.length ? ` WHERE ${conditions.join(' AND ')}` : ''};`);
     return counts;
   }
 
@@ -371,6 +412,12 @@ async function openAssistantStore(file, { execute: customExecute } = {}) {
     await write(`INSERT OR REPLACE INTO watermarks(scope_key,last_ts,updated_at) VALUES(${sql(String(scopeKey))},${Math.max(0, Number(lastTs) || 0)},${Date.now()});`);
   }
 
+  async function hasScanHistory() {
+    const [row] = await read(`SELECT EXISTS(SELECT 1 FROM scan_edges WHERE last_ts > 0 UNION ALL
+      SELECT 1 FROM watermarks WHERE last_ts > 0 UNION ALL SELECT 1 FROM proposals) AS seen;`);
+    return !!row?.seen;
+  }
+
   async function listScanEdges(keys) {
     if (!keys.length) return new Map();
     const filter = keys.map(sql).join(',');
@@ -460,6 +507,7 @@ async function openAssistantStore(file, { execute: customExecute } = {}) {
     getProposal,
     listProposalCatalog,
     proposalCounts,
+    workspaceCounts,
     markProposalSeen,
     updateProposal,
     deleteProposal,
@@ -471,6 +519,7 @@ async function openAssistantStore(file, { execute: customExecute } = {}) {
     listBriefings,
     getWatermark,
     setWatermark,
+    hasScanHistory,
     listScanEdges,
     listScanReceipts,
     settleScan,

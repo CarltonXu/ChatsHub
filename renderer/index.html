@@ -745,6 +745,28 @@
               </fieldset>
               <p id="appearanceNote" class="hint appearance-note" role="status"></p>
             </section>
+            <section class="settings-card settings-subsection conversation-view-settings" aria-labelledby="conversationViewTitle">
+              <fieldset class="appearance-picker" id="conversationViewPicker" aria-describedby="conversationViewHint">
+                <legend id="conversationViewTitle">会话视图</legend>
+                <p class="hint" id="conversationViewHint">同时应用于微信和 WhatsApp。</p>
+                <div class="appearance-options conversation-view-options">
+                  <label class="appearance-option">
+                    <input type="radio" name="conversationView" value="grouped" checked>
+                    <span class="appearance-card">
+                      <span class="conversation-view-preview" aria-hidden="true"><i class="preview-heading"></i><i class="preview-row preview-unread"></i><i class="preview-heading"></i><i class="preview-row"></i></span>
+                      <strong>分类（默认）</strong><small>未读集中在顶部，其余按类型分组</small>
+                    </span>
+                  </label>
+                  <label class="appearance-option">
+                    <input type="radio" name="conversationView" value="flat">
+                    <span class="appearance-card">
+                      <span class="conversation-view-preview" aria-hidden="true"><i class="preview-row"></i><i class="preview-row preview-unread"></i><i class="preview-row"></i><i class="preview-row"></i></span>
+                      <strong>平铺</strong><small>不分组，按最新消息时间排列</small>
+                    </span>
+                  </label>
+                </div>
+              </fieldset>
+            </section>
             <section class="settings-card settings-subsection launch-settings" aria-labelledby="launchSettingsTitle">
               <header class="settings-heading" data-window-drag><h3 id="launchSettingsTitle">开机启动</h3></header>
               <label class="switch-row launch-option">
@@ -1174,6 +1196,7 @@
                 <input type="checkbox" id="chkAssistantAutopilot" class="toggle-switch" role="switch" checked>
               </label>
               <p id="integrationsSummary" class="hint" role="status">正在读取智能配置与联动状态…</p>
+              <label class="switch-row launch-option"><span><strong>首次扫描范围</strong><small>从最近活跃的会话开始。仅影响尚未开始的首扫，不重置已有进度。</small></span><input type="number" id="assistantInitialScanDays" min="1" max="30" step="1" value="3" aria-label="首次扫描天数"></label>
               <label class="switch-row launch-option">
                 <span><strong>允许云端模型进行跨会话关联</strong><small>开启后，跨会话复核会把候选原文发送给工作台所选模型（包括备用模型）。默认关闭；本机 Ollama 不受影响。</small></span>
                 <input type="checkbox" id="chkAssistantCloudCrossChat" class="toggle-switch" role="switch">
@@ -1399,6 +1422,8 @@
                 </select>
               </div>
             </div>
+            <div id="assistantRunResultFilter" class="actions" hidden><span class="hint">正在查看本轮写入的事项</span><button type="button" id="assistantExitRunResults" class="quiet">返回全部事项</button></div>
+            <p id="assistantProposalLoadNote" class="hint" role="status" hidden></p>
             <div id="assistantProposalsList" class="triage-list"></div>
             <div id="assistantProposalPagination" class="actions" hidden>
               <button type="button" id="assistantProposalsPrevious" class="quiet">上一页</button>

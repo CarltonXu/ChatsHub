@@ -523,7 +523,7 @@ async function startBridgeService({ strictHost = false } = {}) {
       proactiveEngine?.scheduleLiveCheck?.(18_000, {
         provider: 'whatsapp',
         reason: event?.reason || 'chats-changed',
-        chatId: Array.isArray(event?.chatIds) ? (event.chatIds[0] || '') : '',
+        chatIds: Array.isArray(event?.chatIds) ? event.chatIds : [],
       });
     },
   });
@@ -1134,7 +1134,7 @@ function registerIpc() {
     proactiveEngine.startAutopilot();
     const initialRun = setTimeout(() => {
       if (!isQuitting && connectors.status().autopilot) {
-        void proactiveEngine.runCycle({ days: 3, force: false, trigger: 'startup' }).catch(() => {});
+        void proactiveEngine.runCycle({ force: false, trigger: 'startup' }).catch(() => {});
       }
     }, 12_000);
     initialRun.unref?.();
@@ -1161,7 +1161,7 @@ function registerIpc() {
   }, { ok: false, chats: [] });
   handleMain('bridge:connectors-update', (_event, patch) => {
     const res = connectors.updatePreferences(patch);
-    proactiveEngine?.startAutopilot();
+    if (typeof patch?.autopilot === 'boolean' || Number.isInteger(patch?.autoIntervalMinutes)) proactiveEngine?.startAutopilot();
     if (typeof patch?.customPrompt === 'string') proactiveEngine?.scheduleLiveCheck?.(4000, { trigger: 'prompt_update', reason: '自定义规则修改' });
     return res;
   }, { ok: false });

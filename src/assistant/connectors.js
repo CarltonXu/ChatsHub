@@ -14,6 +14,7 @@ const DEFAULT_CUSTOM_PROMPT = '重点关注真实的工作任务、项目排期�
 const DEFAULT_CONFIG = () => ({
   autopilot: true,
   autoIntervalMinutes: 30,
+  initialScanDays: 3,
   desktopNotify: false,
   crossChatCloudAllowed: false,
   customPrompt: DEFAULT_CUSTOM_PROMPT,
@@ -292,6 +293,7 @@ function createConnectorManager(configFile, { platform = process.platform, runSc
     if (!raw || typeof raw !== 'object') return base;
     base.autopilot = raw.autopilot !== false;
     base.autoIntervalMinutes = Number.isInteger(raw.autoIntervalMinutes) ? Math.max(10, Math.min(240, raw.autoIntervalMinutes)) : 30;
+    base.initialScanDays = Number.isInteger(raw.initialScanDays) ? Math.max(1, Math.min(30, raw.initialScanDays)) : 3;
     base.desktopNotify = raw.desktopNotify === true;
     base.crossChatCloudAllowed = raw.crossChatCloudAllowed === true;
     base.customPrompt = typeof raw.customPrompt === 'string' && raw.customPrompt.trim()
@@ -357,6 +359,7 @@ function createConnectorManager(configFile, { platform = process.platform, runSc
       platform,
       autopilot: state.autopilot,
       autoIntervalMinutes: state.autoIntervalMinutes,
+      initialScanDays: state.initialScanDays,
       desktopNotify: state.desktopNotify,
       crossChatCloudAllowed: state.crossChatCloudAllowed,
       customPrompt: state.customPrompt,
@@ -380,6 +383,7 @@ function createConnectorManager(configFile, { platform = process.platform, runSc
     if (Number.isInteger(patch.autoIntervalMinutes)) {
       state.autoIntervalMinutes = Math.max(10, Math.min(240, patch.autoIntervalMinutes));
     }
+    if (Number.isInteger(patch.initialScanDays)) state.initialScanDays = Math.max(1, Math.min(30, patch.initialScanDays));
     if (typeof patch.desktopNotify === 'boolean') state.desktopNotify = patch.desktopNotify;
     if (typeof patch.crossChatCloudAllowed === 'boolean') state.crossChatCloudAllowed = patch.crossChatCloudAllowed;
     if (typeof patch.customPrompt === 'string') {

@@ -477,12 +477,13 @@ function bindWechat() {
   let chatTotal = 0, categoryCounts = null;
   const wxRows = new Map(), wxExpansion = new Map();
   const unreadScope = () => status?.unreadAccount && `wechat:${status.unreadAccount}`;
+  const unreadFor = (row) => conversationUnread.count(unreadScope(), row);
   const applyChatsFilter = () => {
     const q = $('wxChatSearch').value.trim().toLowerCase();
     const rows = [...wxRows.values()], matches = q ? rows.filter((c) => (c.name || c.id).toLowerCase().includes(q)) : rows;
     chatAvatarObserver.disconnect();pendingAvatars.clear();avatarNodes.clear();
     renderConversationGroups(list, matches, { provider: 'wechat', activeId: selected?.id, query: q, totals: categoryCounts, expansion: wxExpansion,
-      unreadFor: (row) => conversationUnread.count(unreadScope(),row),
+      mode: conversationListView(), unreadFor,
       onAvatar(row,avatar,li,button){avatarNodes.set(row.id,{avatar,row:li,button});if(!row.avatarUrl&&!row.avatarUrls&&window.bridge.wxChatAvatars){avatar.dataset.chatId=row.id;chatAvatarObserver.observe(avatar);}},
       open(c) { void thread(c); if (window.matchMedia('(max-width: 760px)').matches) $('wxBackToChats').focus(); } });
     if (status?.connected) $('wxChatNote').textContent = q ? `匹配 ${matches.length} / ${chatTotal} 个会话` : `共 ${chatTotal.toLocaleString('zh-CN')} 个会话`;
@@ -504,6 +505,7 @@ function bindWechat() {
       if (conversationUnread.count(unreadScope(), row) > 0 && coversUnreadSnapshot(sample, [...seen.values()])
         && conversationUnread.read(unreadScope(), sample, row)) {
         clearConversationBadge(list,selected.id);
+        if (conversationListView() === 'grouped') applyChatsFilter();
         updateConversationNavUnread('wechat', unreadScope(), [...wxRows.values()]);
       }
     }
@@ -1431,10 +1433,14 @@ function bindWechat() {
   function openFirstWechatChat(first = false) {
     if (!visible() || !status?.connected || (!first && selected)) return;
     const query = $('wxChatSearch').value;
-    const chat = firstConversationInList([...wxRows.values()], 'wechat', wxExpansion, query);
+    const mode = conversationListView();
+    const chat = firstConversationInList([...wxRows.values()], 'wechat', wxExpansion, query, { mode, unreadFor });
     if (!chat) return;
     const kind = conversationKind(chat, 'wechat');
-    if (!query.trim() && wxExpansion.get(kind) === false) wxExpansion.set(kind, true);
+    if (mode === 'grouped' && !unreadFor(chat) && !query.trim() && wxExpansion.get(kind) === false) {
+      wxExpansion.set(kind, true);
+      applyChatsFilter();
+    }
     void thread(chat, 0, !window.matchMedia('(max-width: 760px)').matches);
   }
   ensureWechatConversations = ({ first = false } = {}) => {
@@ -2505,5 +2511,5 @@ function bindWechat() {
   void window.bridge.wxStatus().then((s) => { if (initialEvent === statusEvents && !status && !changing) showStartupState(s); }).catch(() => {
     if (!status) $('wxNote').textContent = '无法读取微信连接状态，请尝试重新打开或刷新。';
   });
-
+  return applyChatsFilter;
 }

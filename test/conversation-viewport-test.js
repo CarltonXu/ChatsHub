@@ -109,7 +109,7 @@ test('WhatsApp defaults to the first shown conversation and replaces a previous 
   const source=js.slice(js.indexOf('function openFirstWhatsAppChat'),js.indexOf('function openChat('));
   const {firstConversationInList,conversationKind}=require('../renderer/conversation-list');
   const opened=[], workspace={hidden:true};
-  const ctx=vm.createContext({opened,workspace,firstConversationInList,conversationKind,$:()=>workspace,window:{matchMedia:()=>({matches:false})}});
+  const ctx=vm.createContext({opened,workspace,firstConversationInList,conversationKind,conversationListView:()=> 'grouped',waUnreadFor:()=>0,$:()=>workspace,window:{matchMedia:()=>({matches:false})}});
   vm.runInContext(`let currentPage='chats',currentState='ready',currentChatId=null,chatSearchQuery='',waExpansion=new Map();
     let allChats=[{id:'contact',name:'联系人'},{id:'group@g.us',name:'首个可见群聊'}];
     let redraws=0;
@@ -121,6 +121,67 @@ test('WhatsApp defaults to the first shown conversation and replaces a previous 
     waExpansion.set('group',false);waExpansion.set('contact',false);openFirstWhatsAppChat(true);
     if(redraws!==1||waExpansion.get('group')!==true)throw Error('collapsed fallback not revealed');`,ctx);
   assert.equal(JSON.stringify(opened),JSON.stringify([['group@g.us',true],['group@g.us',true],['group@g.us',true]]));
+});
+
+test('conversation modes put unread from every category on top or flatten by activity, without duplicates', () => {
+  const { arrangeConversations, firstConversationInList } = require('../renderer/conversation-list');
+  const rows = [
+    { id: 'group@chatroom', lastMessageTime: 10, unreadCount: 2 },
+    { id: 'gh_channel', lastMessageTime: 20, unreadCount: 1 },
+    { id: 'contact', lastMessageTime: 30, unreadCount: 4 },
+    { id: 'recent-read', lastMessageTime: 40, unreadCount: 0 },
+  ];
+  const unreadFor = (row) => row.unreadCount;
+  const keys = (entries) => entries.map((entry) => entry.id);
+  const grouped = arrangeConversations(rows, 'wechat', { unreadFor });
+  assert.deepEqual(keys(grouped.unread), ['contact', 'gh_channel', 'group@chatroom']);
+  assert.deepEqual(keys(Object.values(grouped.buckets).flat()), ['recent-read']);
+  const mode = 'flat';
+  assert.deepEqual(keys(arrangeConversations(rows, 'wechat', { mode, unreadFor }).flat), ['recent-read', 'contact', 'gh_channel', 'group@chatroom']);
+  assert.equal(firstConversationInList(rows, 'wechat', new Map([['contact', false]]), '', { unreadFor }).id, 'contact');
+  assert.equal(firstConversationInList(rows, 'wechat', new Map(), '', { mode }).id, 'recent-read');
+  rows[2].unreadCount = 0;
+  const updated = arrangeConversations(rows, 'wechat', { unreadFor });
+  assert.deepEqual(keys(updated.unread), ['gh_channel', 'group@chatroom']);
+  assert.deepEqual(keys(updated.buckets.contact), ['recent-read', 'contact']);
+});
+
+test('General settings offers both conversation view previews below the theme picker', () => {
+  const html = read('index.html');
+  assert.match(html, /data-settings-panel="general"[\s\S]+?id="appearancePicker"[\s\S]+?id="conversationViewPicker"[\s\S]+?id="chkAutoLaunch"/);
+  assert.doesNotMatch(html, /(?:wa|wx)InboxView/);
+  const picker = html.match(/id="conversationViewPicker"[\s\S]*?<\/fieldset>/)[0];
+  assert.deepEqual([...picker.matchAll(/name="conversationView" value="([^"]+)"/g)].map(([, value]) => value), ['grouped', 'flat']);
+  assert.match(picker, /value="grouped" checked/);
+  assert.equal([...picker.matchAll(/class="conversation-view-preview"/g)].length, 2);
+});
+
+test('the shared inbox view defaults to grouped and restores the saved choice on reload', () => {
+  const data = new Map();
+  const storage = { getItem: (key) => data.get(key), setItem: (key, value) => data.set(key, value) };
+  const load = () => {
+    const options = ['grouped', 'flat'].map((value) => ({ value, checked: false }));
+    let change;
+    const control = { querySelectorAll: () => options, addEventListener: (event, listener) => { assert.equal(event, 'change'); change = listener; } };
+    const context = vm.createContext({ localStorage: storage, control, redraws: 0 });
+    vm.runInContext(read('conversation-list.js') + '\nbindConversationListView(control, () => redraws++);', context);
+    const select = (value) => {
+      for (const option of options) option.checked = option.value === value;
+      change({ target: options.find((option) => option.checked) });
+    };
+    return { context, select, checked: () => options.find((option) => option.checked)?.value };
+  };
+  const { context, select, checked } = load();
+  assert.equal(checked(), 'grouped');
+  select('flat');
+  assert.equal(data.get('chatshub.inbox-view'), 'flat');
+  assert.equal(vm.runInContext('conversationListView()', context), 'flat');
+  assert.equal(context.redraws, 1);
+  select('flat');
+  assert.equal(context.redraws, 1);
+  assert.equal(load().checked(), 'flat');
+  select('grouped');
+  assert.equal(load().checked(), 'grouped');
 });
 
 test('WeChat day markers are shared with WhatsApp labels and reconcile after prepend/filter',()=>{

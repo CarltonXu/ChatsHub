@@ -17,11 +17,50 @@ function countConversations(items, provider) {
   return counts;
 }
 
-function firstConversationInList(rows, provider, expansion, query = '') {
+const conversationViewStorageKey = 'chatshub.inbox-view';
+let conversationViewPreference;
+
+function conversationListView() {
+  if (!conversationViewPreference) {
+    try {
+      conversationViewPreference = globalThis.localStorage?.getItem(conversationViewStorageKey) === 'flat' ? 'flat' : 'grouped';
+    } catch { conversationViewPreference = 'grouped'; }
+  }
+  return conversationViewPreference;
+}
+
+function bindConversationListView(control, refresh) {
+  for (const option of control.querySelectorAll('input[name="conversationView"]')) option.checked = option.value === conversationListView();
+  control.addEventListener('change', ({ target }) => {
+    const next = target.value;
+    if (!target.checked || !['grouped', 'flat'].includes(next) || next === conversationListView()) return;
+    conversationViewPreference = next;
+    try { globalThis.localStorage?.setItem(conversationViewStorageKey, next); } catch {}
+    refresh();
+  });
+}
+
+function arrangeConversations(rows, provider, { mode = 'grouped', unreadFor = () => 0 } = {}) {
+  const ordered = rows.filter((row) => row.id).sort((left, right) => (Number(right.lastMessageTime) || 0) - (Number(left.lastMessageTime) || 0));
+  if (mode === 'flat') return { flat: ordered, unread: [], buckets: {}, unreadCounts: {} };
+  const unread = [], unreadCounts = {}, buckets = Object.fromEntries(Object.keys(conversationGroups(provider)).map((key) => [key, []]));
+  for (const row of ordered) {
+    const kind = conversationKind(row, provider);
+    if (unreadFor(row) > 0) {
+      unread.push(row);
+      unreadCounts[kind] = (unreadCounts[kind] || 0) + 1;
+    } else buckets[kind].push(row);
+  }
+  return { unread, buckets, unreadCounts };
+}
+
+function firstConversationInList(rows, provider, expansion, query = '', options) {
   const q = query.trim().toLowerCase();
+  const layout = arrangeConversations(rows.filter((row) => row.id && (!q || (row.name || row.id).toLowerCase().includes(q))), provider, options);
+  if (layout.flat) return layout.flat[0];
+  if (layout.unread.length) return layout.unread[0];
   const ordered = Object.keys(conversationGroups(provider)).flatMap((kind) => {
-    const row = rows.find((c) => c.id && conversationKind(c, provider) === kind
-      && (!q || (c.name || c.id).toLowerCase().includes(q)));
+    const row = layout.buckets[kind][0];
     return row ? [[kind, row]] : [];
   });
   return (ordered.find(([kind]) => q || expansion.get(kind) !== false) || ordered[0])?.[1];
@@ -56,31 +95,20 @@ function bindConversationListDelegate(root) {
   return state;
 }
 
-function renderConversationGroups(root, rows, { provider, activeId, query, totals, expansion, open, onAvatar, unreadFor = (row) => nativeUnread(row) || 0 }) {
+function renderConversationGroups(root, rows, { provider, activeId, query, totals, expansion, open, onAvatar, mode, unreadFor = (row) => nativeUnread(row) || 0 }) {
+  const focused = document.activeElement;
+  const focusedId = root.contains?.(focused) ? focused?.closest?.('li[data-chat-id]')?.dataset.chatId : null;
+  let focusTarget;
   const delegate = bindConversationListDelegate(root) || conversationListDelegates.get(root);
   if (delegate) {
     delegate.rowsById.clear();
     delegate.open = open;
   }
   const fragment = document.createDocumentFragment();
-  const groups = Object.keys(conversationGroups(provider));
-  const buckets = Object.fromEntries(groups.map((key) => [key, []]));
-  for (const row of rows) if (row.id) buckets[conversationKind(row, provider)].push(row);
-  for (const [key, title] of Object.entries(conversationGroups(provider))) {
-    const items = buckets[key], total = totals?.[key] ?? items.length;
-    if (key === 'other' && !total) continue;
-    if (!total && !rows.length && !totals) continue;
-    const section = document.createElement('details');
-    section.className = 'conversation-group';
-    section.open = query ? items.length > 0 : expansion.get(key) !== false;
-    const summary = document.createElement('summary');
-    const label = document.createElement('span'), number = document.createElement('span');
-    label.textContent = title;
-    number.className = 'conversation-count';
-    number.textContent = (query ? items.length : total).toLocaleString('zh-CN');
-    summary.append(label, number);
-    summary.addEventListener('click', () => { if (!query) expansion.set(key, !section.open); });
+  const layout = arrangeConversations(rows, provider, { mode, unreadFor });
+  const buildList = (items) => {
     const list = document.createElement('ul');
+    list.className = 'conversation-rows';
     for (const row of items) {
       if (delegate) delegate.rowsById.set(row.id, row);
       const li = document.createElement('li');
@@ -91,6 +119,7 @@ function renderConversationGroups(root, rows, { provider, activeId, query, total
       const prefix = last && (row.isGroup || last.fromMe) ? `${senderLabel(last, name, row.isGroup)}：` : '';
       const button = document.createElement('button');
       button.type = 'button'; button.className = 'chat-row'; button.title = name;
+      if (row.id === focusedId) focusTarget = button;
       li.classList.toggle('active', row.id === activeId);
       if (row.id === activeId) button.setAttribute('aria-current', 'true');
       const avatarWrap = document.createElement('span'), avatar = document.createElement('span'), badge = document.createElement('span');
@@ -105,10 +134,47 @@ function renderConversationGroups(root, rows, { provider, activeId, query, total
       if (!delegate) button.onclick = () => open(row);
       li.append(button); list.append(li);
     }
-    if (!items.length) { const empty = document.createElement('li'); empty.className = 'conversation-group-empty'; empty.textContent = total ? '继续加载以查看本分类' : '暂无会话'; list.append(empty); }
-    section.append(summary, list); fragment.append(section);
+    return list;
+  };
+  if (layout.flat) {
+    if (layout.flat.length) fragment.append(buildList(layout.flat));
+  } else {
+    if (layout.unread.length) {
+      const section = document.createElement('section');
+      section.className = 'conversation-group conversation-unread-group';
+      const title = document.createElement('div'), count = document.createElement('span');
+      title.className = 'conversation-unread-heading';
+      title.textContent = '未读会话';
+      count.className = 'conversation-count';
+      count.textContent = layout.unread.length.toLocaleString('zh-CN');
+      title.append(count);
+      section.append(title, buildList(layout.unread));
+      fragment.append(section);
+    }
+    for (const [key, title] of Object.entries(conversationGroups(provider))) {
+      const items = layout.buckets[key], moved = layout.unreadCounts[key] || 0;
+      const total = query ? items.length : Math.max(items.length, (totals?.[key] || 0) - moved);
+      if (key === 'other' && !total) continue;
+      if (!total && (query || layout.unreadCounts[key] || (!rows.length && !totals))) continue;
+      const section = document.createElement('details');
+      section.className = 'conversation-group';
+      section.open = query ? items.length > 0 : expansion.get(key) !== false;
+      const summary = document.createElement('summary');
+      const label = document.createElement('span'), number = document.createElement('span');
+      label.textContent = title;
+      number.className = 'conversation-count';
+      number.textContent = total.toLocaleString('zh-CN');
+      summary.append(label, number);
+      summary.addEventListener('click', () => { if (!query) expansion.set(key, !section.open); });
+      const list = buildList(items);
+      if (!section.open && items.some((row) => row.id === focusedId)) focusTarget = summary;
+      if (!items.length) { const empty = document.createElement('li'); empty.className = 'conversation-group-empty'; empty.textContent = total ? '继续加载以查看本分类' : '暂无会话'; list.append(empty); }
+      section.append(summary, list);
+      fragment.append(section);
+    }
   }
   root.replaceChildren(fragment);
+  focusTarget?.focus?.({ preventScroll: true });
 }
 
-if (typeof module !== 'undefined') module.exports = { conversationKind, countConversations, firstConversationInList };
+if (typeof module !== 'undefined') module.exports = { conversationKind, countConversations, firstConversationInList, arrangeConversations, conversationListView, bindConversationListView };

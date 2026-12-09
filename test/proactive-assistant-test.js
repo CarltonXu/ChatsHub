@@ -24,6 +24,12 @@ const {
 } = require('../src/assistant/proactive-engine');
 const { TOOLS, executeMcpTool } = require('../src/api/mcp-server');
 
+function waitForSignal(signal) {
+  let timer;
+  const timeout = new Promise((_resolve, reject) => { timer = setTimeout(() => reject(new Error('未收到测试运行完成信号。')), 5000); });
+  return Promise.race([signal, timeout]).finally(() => clearTimeout(timer));
+}
+
 test('Summary workflow supports selected message transcripts', () => {
   assert.deepEqual(
     validatedRange({ selected: true, messages: [{ id: '1', body: 'hi' }, { id: '2', body: 'ok' }] }),
@@ -1239,6 +1245,118 @@ test('an omitted model decision is retried without resending messages already wr
   }
 });
 
+test('first scan uses the configured days and drains all batches without another arrival', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chatshub-bootstrap-'));
+  const store = await openAssistantStore(path.join(dir, 'assistant.db'));
+  let engine;
+  try {
+    const now = Math.floor(Date.now() / 1000);
+    const chats = Array.from({ length: 19 }, (_, index) => ({ id: `chat-${index}`, lastMessageTime: now - 4 * 86400 - index })).reverse();
+    const connectors = createConnectorManager(path.join(dir, 'connectors.json'));
+    connectors.updatePreferences({ initialScanDays: 7 });
+    const reads = [];
+    let written = 0, finish;
+    const finished = new Promise((resolve) => { finish = resolve; });
+    engine = createProactiveEngine({ assistantStore: store, connectors,
+      getWechat: () => ({ account: 'fixture', readyAt: 'fixture', service: { ready: () => true, profile: async () => ({ name: '测试' }),
+        conversations: async () => ({ chats }), messages: async (id) => {
+          reads.push(id);
+          return { ok: true, messages: [{ id, timestamp: chats.find((chat) => chat.id === id).lastMessageTime, body: `@测试 请确认交付 ${id}` }] };
+        },
+      } }), notify: (event) => { if (event.type === 'updated') { written += event.insertedCount; if (written === chats.length) finish(event); } },
+    });
+    const first = await engine.runCycle({ trigger: 'startup' });
+    assert.equal(first.trace.trigger, 'bootstrap');
+    assert.match(first.trace.stages[0].detail, /最近 7 天/);
+    assert.equal(reads[0], 'chat-0');
+    const fourth = await waitForSignal(finished);
+    assert.equal(fourth.snapshot.counts.total, 19);
+    assert.ok(await store.getWatermark('proactive_bootstrap_finished_v1'));
+  } finally {
+    engine?.stopAutopilot();
+    await store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('live notifications cap the debounce window and only read changed conversations', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chatshub-live-targets-'));
+  const store = await openAssistantStore(path.join(dir, 'assistant.db'));
+  let engine;
+  try {
+    const now = Date.now(), reads = [];
+    let clock = now;
+    const mockedClock = t.mock.method(Date, 'now', () => clock);
+    await store.setWatermark('proactive_bootstrap_finished_v1', Math.floor(now / 1000));
+    const connectors = createConnectorManager(path.join(dir, 'connectors.json'));
+    let done;
+    const completion = new Promise((resolve) => { done = resolve; });
+    engine = createProactiveEngine({ assistantStore: store, connectors,
+      getWechat: () => ({ account: 'fixture', readyAt: 'fixture', service: { ready: () => true, profile: async () => ({ name: '测试' }),
+        conversations: async () => ({ chats: ['first', 'second', 'untouched'].map((id) => ({ id })) }),
+        messages: async (id) => {
+          reads.push(id);
+          return { ok: true, messages: [{ id, timestamp: Math.floor(now / 1000) - 5, body: `@测试 请核对交付 ${id}` }] };
+        },
+      } }), notify: (event) => { if (event.type === 'updated') done(event); },
+    });
+    engine.scheduleLiveCheck(18000, { provider: 'wechat', chatId: 'first' });
+    const initial = (await engine.getTraceState()).pendingTrigger;
+    assert.equal(initial.fireAt, now + 5000);
+    clock = now + 17750;
+    engine.scheduleLiveCheck(18000, { provider: 'wechat', chatIds: ['first', 'second'] });
+    const queued = (await engine.getTraceState()).pendingTrigger;
+    assert.equal(queued.scheduledAt, now);
+    assert.equal(queued.fireAt, now + 18000);
+    assert.equal(queued.queuedCount, 2);
+    mockedClock.mock.restore();
+    const result = await waitForSignal(completion);
+    assert.deepEqual(reads, ['first', 'second']);
+    assert.equal(result.insertedCount, 2);
+    assert.equal(result.traceState.traces[0].resultIds.length, 2);
+  } finally {
+    engine?.stopAutopilot();
+    await store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a configured model sees user rules and unmentioned evidence without a keyword-based group cutoff', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chatshub-prompt-scope-'));
+  const previousFetch = global.fetch;
+  const store = await openAssistantStore(path.join(dir, 'assistant.db'));
+  try {
+    const connectors = createConnectorManager(path.join(dir, 'connectors.json'));
+    const prompt = '通常只看@我的消息，但数据库上线风险即使未@我也要保留。';
+    connectors.updatePreferences({ customPrompt: prompt });
+    const engine = createProactiveEngine({ assistantStore: store, connectors,
+      modelStore: { list: () => ({ defaultId: 'scope-fixture' }), get: () => ({ id: 'scope-fixture', type: 'openai', tested: true, model: 'fixture', base: 'https://fixture.example/v1' }), credentials: () => 'fixture-key' },
+      getWechat: () => ({ readyAt: 'fixture', service: { ready: () => true, profile: async () => ({ name: '测试' }),
+        conversations: async () => ({ chats: [{ id: 'work@chatroom', isGroup: true }] }),
+        messages: async () => ({ ok: true, messages: [{ id: 'risk', body: '数据库上线有阻塞，需要确认回滚安排', timestamp: Math.floor(Date.now() / 1000) - 3 }] }),
+      } }),
+    });
+    global.fetch = async (_url, options) => {
+      const data = JSON.parse(JSON.parse(options.body).input[1].content);
+      assert.equal(data.userDirectives, prompt);
+      assert.equal(data.newMessages[0].mentionsMe, false);
+      return new Response(JSON.stringify({ output_text: JSON.stringify({ events: [{ kind: 'reminder_todo', title: '确认数据库回滚安排', refs: [1] }] }) }));
+    };
+    const result = await engine.runCycle({ force: true });
+    assert.equal(result.insertedCount, 1);
+    const target = result.snapshot.proposals[0];
+    await store.upsertProposals(Array.from({ length: 155 }, (_, index) => ({ dedupKey: `fresh-${index}`, title: `其他会话的新事项 ${index}` })));
+    const page = await engine.getWorkspaceState({ filters: { tab: 'pending', query: '数据库回滚' } });
+    assert.equal(page.proposalPage.total, 1);
+    assert.equal(page.proposals[0].id, target.id);
+    assert.deepEqual((await engine.getWorkspaceState({ filters: { tab: 'pending', resultIds: result.trace.resultIds } })).proposals.map((item) => item.id), [target.id]);
+  } finally {
+    global.fetch = previousFetch;
+    await store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('a capped scan does not advance the watermarks of queued conversations', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chatshub-queued-scan-'));
   const store = await openAssistantStore(path.join(dir, 'assistant.db'));
@@ -1319,7 +1437,7 @@ test('Proactive engine automatically fails over to backup model when primary fai
     assert.equal(cycle.usedModel, true);
     assert.equal(cycle.insertedCount, 1);
     assert.equal(cycle.snapshot.proposals[0].title, '备用模型接管生成待办');
-    assert.match(cycle.trace.stages[1].detail, /扫描 微信 1 群 \/ WhatsApp 0 群/);
+    assert.match(cycle.trace.stages[1].detail, /读取 微信 1 个会话 \/ WhatsApp 0 个会话/);
     assert.match(cycle.trace.stages[3].detail, /容灾.*备用模型/);
     connectors.updatePreferences({ autopilot: true });
     engine.scheduleLiveCheck(8000, { provider: 'wechat', chatName: 'wx-room' });

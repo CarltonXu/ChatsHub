@@ -796,6 +796,7 @@ const waUnreadScope = () => {
   }
   return latestStatus?.me?.wid ? `whatsapp:${latestStatus.me.wid}` : null;
 };
+const waUnreadFor = (row) => conversationUnread.count(waUnreadScope(), row);
 function renderChatList() {
   const listEl = $('chatList'), q = chatSearchQuery.trim().toLowerCase();
   const filtered = q ? allChats.filter((c) => (c.name || c.id || '').toLowerCase().includes(q)) : allChats;
@@ -804,17 +805,18 @@ function renderChatList() {
   $('chatsEmpty').classList.toggle('hidden', filtered.length > 0);
   renderConversationGroups(listEl, filtered, { provider: 'whatsapp', activeId: currentChatId, query: q,
     totals: allChats.length ? countConversations(allChats, 'whatsapp') : null, expansion: waExpansion,
-    unreadFor: (row) => conversationUnread.count(waUnreadScope(),row),
+    mode: conversationListView(), unreadFor: waUnreadFor,
     open(c) { openChat(c); if (window.matchMedia('(max-width: 760px)').matches) $('btnBackToChats').focus(); },
   });
 }
 
 function openFirstWhatsAppChat(first = false) {
   if (currentPage !== 'chats' || $('waWorkspace').hidden || currentState !== 'ready' || (!first && currentChatId)) return;
-  const chat = firstConversationInList(allChats, 'whatsapp', waExpansion, chatSearchQuery);
+  const mode = conversationListView();
+  const chat = firstConversationInList(allChats, 'whatsapp', waExpansion, chatSearchQuery, { mode, unreadFor: waUnreadFor });
   if (!chat) return;
   const kind = conversationKind(chat, 'whatsapp');
-  if (!chatSearchQuery.trim() && waExpansion.get(kind) === false) {
+  if (mode === 'grouped' && !waUnreadFor(chat) && !chatSearchQuery.trim() && waExpansion.get(kind) === false) {
     waExpansion.set(kind, true);
     renderChatList();
   }
@@ -1052,6 +1054,7 @@ function updateThreadJumps() {
     if (conversationUnread.count(waUnreadScope(), currentChat) > 0 && coversUnreadSnapshot(sample, currentMessages)
       && conversationUnread.read(waUnreadScope(), sample, currentChat)) {
       clearConversationBadge($('chatList'),currentChatId);
+      if (conversationListView() === 'grouped') renderChatList();
       updateConversationNavUnread('whatsapp', waUnreadScope(), allChats);
     }
   }
@@ -2510,7 +2513,11 @@ function bindEvents() {
 async function init() {
   bindEvents();
   bindWorkspace();
-  bindWechat();
+  const refreshWechatList = bindWechat();
+  bindConversationListView($('conversationViewPicker'), () => {
+    if (allChats.length) renderChatList();
+    refreshWechatList?.();
+  });
   bindWechatStorage();
   resetThread();
   buildApiWorkbench();

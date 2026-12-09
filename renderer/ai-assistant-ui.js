@@ -14,6 +14,8 @@
   let latestState = null;
   let stateRequest = 0;
   let proposalOffset = 0;
+  let resultIds = null;
+  let filterTimer;
   let selectedCard = null;
   const collapsedDayGroups = new Set();
   const seenThrough = new Map();
@@ -205,6 +207,7 @@
   }
 
   function filteredProposals(tab = activeTab) {
+    if (latestState?.filteredCounts) return tabProposals(tab);
     const q = searchQuery.trim().toLowerCase();
     return tabProposals(tab)
       .filter((p) => {
@@ -231,6 +234,42 @@
 
   function hasActiveSecondaryFilter() {
     return dateFilter !== 'all' || !!customDate || !!searchQuery.trim() || sourceFilter !== 'all' || kindFilter !== 'all';
+  }
+
+  function workspaceFilters() {
+    const filters = { tab: activeTab, source: sourceFilter, kind: kindFilter, query: searchQuery.trim(), resultIds };
+    const midnight = new Date();
+    midnight.setHours(0, 0, 0, 0);
+    if (dateFilter === 'custom' && customDate) {
+      filters.from = new Date(`${customDate}T00:00:00`).getTime();
+    } else if (dateFilter === 'today' || dateFilter === 'yesterday') {
+      if (dateFilter === 'yesterday') midnight.setDate(midnight.getDate() - 1);
+      filters.from = midnight.getTime();
+    }
+    if (Number.isFinite(filters.from)) {
+      const end = new Date(filters.from);
+      end.setDate(end.getDate() + 1);
+      filters.until = end.getTime();
+      filters.includeScheduled = true;
+    } else if (dateFilter === '3d' || dateFilter === '7d') {
+      midnight.setDate(midnight.getDate() - (dateFilter === '3d' ? 2 : 6));
+      filters.from = midnight.getTime();
+    }
+    return filters;
+  }
+
+  function selectProposalTab(tab) {
+    activeTab = tab;
+    for (const button of byId('page-assistant')?.querySelectorAll('[data-proposal-tab]') || []) {
+      button.setAttribute('aria-pressed', String(button.dataset.proposalTab === activeTab));
+    }
+  }
+
+  function refreshProposalFilters(delay = 0) {
+    if (filterTimer) clearTimeout(filterTimer);
+    if (!latestState?.filteredCounts) renderTriageList();
+    if (delay && typeof setTimeout === 'function') filterTimer = setTimeout(() => { filterTimer = null; void loadAssistantState({ offset: 0 }); }, delay);
+    else void loadAssistantState({ offset: 0 });
   }
 
   function resetSecondaryFilters() {
@@ -300,7 +339,7 @@
     selectedCard = null;
 
     const rowsByTab = Object.fromEntries(['pending', 'progressing', 'done'].map((tab) => [tab, filteredProposals(tab)]));
-    const c = Object.fromEntries(Object.entries(rowsByTab).map(([tab, rows]) => [tab, rows.length]));
+    const c = latestState?.filteredCounts || Object.fromEntries(Object.entries(rowsByTab).map(([tab, rows]) => [tab, rows.length]));
     if (summaryEl) {
       summaryEl.textContent = `待确认 ${c.pending} · 跟进/同步 ${c.progressing} · 已完结/忽略 ${c.done}`;
     }
@@ -344,7 +383,7 @@
         resetBtn.textContent = '重置筛选条件';
         resetBtn.onclick = () => {
           resetSecondaryFilters();
-          renderTriageList();
+          refreshProposalFilters();
         };
         empty.append(resetBtn);
       }
@@ -913,6 +952,8 @@
       startup: '启动首扫',
       interval: '定时扫描',
       manual: '手动诊断',
+      bootstrap: '首次扫描',
+      continuation: '继续扫描',
       conversation_backfill: '指定会话补扫',
       prompt_update: '规则更新触发',
     }[trigger] || trigger || '后台任务';
@@ -978,7 +1019,7 @@
     } else if (traceState.pendingTrigger) {
       badge.classList.add('is-pending');
       const sec = Math.max(1, Math.round((traceState.pendingTrigger.fireAt - Date.now()) / 1000));
-      txt.textContent = `待执行 (${sec}s 后启动) · 影子 ${arrow}`;
+      txt.textContent = traceState.pendingTrigger.waiting ? `等待本轮结束 · 影子 ${arrow}` : `待执行 (${sec}s 后启动) · 影子 ${arrow}`;
     } else if (traceState.lastError) {
       badge.classList.add('is-error');
       txt.textContent = `⚠ 上轮异常/降级 · 影子 ${arrow}`;
@@ -1026,8 +1067,10 @@
       title.textContent = `${triggerLabel(traceState.pendingTrigger.trigger)}${traceState.pendingTrigger.chatName ? ` · ${traceState.pendingTrigger.chatName}` : ''}`;
       const cd = document.createElement('span');
       cd.className = 'shadow-task-elapsed';
-      cd.dataset.liveCountdown = String(traceState.pendingTrigger.fireAt || 0);
-      cd.textContent = `预计 ${Math.max(0, Math.round((traceState.pendingTrigger.fireAt - Date.now()) / 1000))}s 后执行`;
+      if (!traceState.pendingTrigger.waiting) cd.dataset.liveCountdown = String(traceState.pendingTrigger.fireAt || 0);
+      const queued = traceState.pendingTrigger.queuedCount;
+      cd.textContent = traceState.pendingTrigger.waiting ? `等待本轮结束${queued ? ` · ${queued} 个会话` : ''}`
+        : `预计 ${Math.max(0, Math.round((traceState.pendingTrigger.fireAt - Date.now()) / 1000))}s 后执行`;
       top.append(stBadge, title, cd);
       pRow.append(top);
       frag.append(pRow);
@@ -1142,6 +1185,20 @@
           sBody.append(det);
 
           if (Array.isArray(st.messages) && st.messages.length) sBody.append(renderStageMessages(st));
+          if (st.key === 'S5' && run.resultIds?.length) {
+            const resultsButton = document.createElement('button');
+            resultsButton.type = 'button';
+            resultsButton.className = 'quiet';
+            resultsButton.textContent = `查看本轮结果（${run.resultIds.length}）`;
+            resultsButton.onclick = async () => {
+              resultIds = run.resultIds;
+              selectedProposalId = '';
+              resetSecondaryFilters();
+              selectProposalTab('pending');
+              await loadAssistantState({ open: true, offset: 0, jumpToResults: true });
+            };
+            sBody.append(resultsButton);
+          }
 
           if (!st.messages && Array.isArray(st.hits) && st.hits.length) {
             const hl = document.createElement('div');
@@ -1180,19 +1237,34 @@
     listEl.replaceChildren(frag);
   }
 
-  async function loadAssistantState({ open = false, offset = proposalOffset } = {}) {
+  async function loadAssistantState({ open = false, offset = proposalOffset, jumpToResults = false } = {}) {
     if (!window.bridge?.assistantState) return null;
     const request = ++stateRequest;
-    const st = await window.bridge.assistantState(offset).catch(() => null);
-    if (!st?.ok || request !== stateRequest) return null;
+    const st = await window.bridge.assistantState({ offset, filters: workspaceFilters() }).catch(() => null);
+    if (request !== stateRequest) return null;
+    const note = byId('assistantProposalLoadNote');
+    if (note) {
+      note.hidden = !!st?.ok;
+      note.textContent = st?.ok ? '' : '事项列表刷新失败，已保留上次结果。切回工作台重试。';
+    }
+    if (!st?.ok) return null;
+    if (jumpToResults && !st.proposals?.length) {
+      const first = ['pending', 'progressing', 'done'].find((tab) => st.filteredCounts?.[tab]);
+      if (first && first !== activeTab) {
+        selectProposalTab(first);
+        return loadAssistantState({ open, offset: 0 });
+      }
+    }
     latestState = st;
+    const resultsFilter = byId('assistantRunResultFilter');
+    if (resultsFilter) resultsFilter.hidden = !resultIds;
     const { offset: start = 0, limit = 150, total = 0 } = st.proposalPage || {};
     const resetScroll = start !== proposalOffset;
     proposalOffset = start;
     const pagination = byId('assistantProposalPagination');
     if (pagination) {
       pagination.hidden = total <= limit;
-      byId('assistantProposalPageInfo').textContent = `${Math.floor(start / limit) + 1} / ${Math.max(1, Math.ceil(total / limit))} 页 · 筛选当前页`;
+      byId('assistantProposalPageInfo').textContent = `${Math.floor(start / limit) + 1} / ${Math.max(1, Math.ceil(total / limit))} 页 · ${total} 项`;
       byId('assistantProposalsPrevious').disabled = start === 0;
       byId('assistantProposalsNext').disabled = start + limit >= total;
     }
@@ -1219,6 +1291,8 @@
     }
     const page = byId('page-assistant');
     if (!page) return;
+    const exitResults = byId('assistantExitRunResults');
+    if (exitResults) exitResults.onclick = () => { resultIds = null; refreshProposalFilters(); };
     const listEl = byId('assistantProposalsList');
     if (listEl && typeof ResizeObserver === 'function') {
       new ResizeObserver(([entry]) => {
@@ -1229,11 +1303,8 @@
 
     for (const btn of page.querySelectorAll('[data-proposal-tab]')) {
       btn.onclick = () => {
-        activeTab = btn.dataset.proposalTab || 'pending';
-        for (const b of page.querySelectorAll('[data-proposal-tab]')) {
-          b.setAttribute('aria-pressed', String(b === btn));
-        }
-        renderTriageList();
+        selectProposalTab(btn.dataset.proposalTab || 'pending');
+        refreshProposalFilters();
       };
     }
 
@@ -1245,7 +1316,7 @@
         for (const b of page.querySelectorAll('[data-date-filter]')) {
           b.setAttribute('aria-pressed', String(b === btn));
         }
-        renderTriageList();
+        refreshProposalFilters();
       };
     }
 
@@ -1257,7 +1328,7 @@
         for (const b of page.querySelectorAll('[data-date-filter]')) {
           b.setAttribute('aria-pressed', String(!customDate && b.dataset.dateFilter === 'all'));
         }
-        renderTriageList();
+        refreshProposalFilters();
       };
     }
 
@@ -1265,7 +1336,7 @@
     if (searchInput) {
       searchInput.oninput = () => {
         searchQuery = searchInput.value || '';
-        renderTriageList();
+        refreshProposalFilters(180);
       };
     }
 
@@ -1273,7 +1344,7 @@
     if (sourceSel) {
       sourceSel.onchange = () => {
         sourceFilter = sourceSel.value || 'all';
-        renderTriageList();
+        refreshProposalFilters();
       };
     }
 
@@ -1281,7 +1352,7 @@
     if (kindSel) {
       kindSel.onchange = () => {
         kindFilter = kindSel.value || 'all';
-        renderTriageList();
+        refreshProposalFilters();
       };
     }
 

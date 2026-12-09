@@ -111,6 +111,15 @@ test('conversation-list delegates row clicks through the root container across r
   const secondButton = rootEl.children[1].children[1].children[0].children[0];
   assert.equal(secondButton.onclick, undefined, 'per-row onclick closure must not be attached');
   rootEl.listeners.get('click')({ target: secondButton });
+  const fixtures = [{ id: 'group@chatroom', lastMessageTime: 10, unreadCount: 1 }, { id: 'gh_channel', lastMessageTime: 20, unreadCount: 1 }, { id: 'contact', lastMessageTime: 30 }];
+  const options = { provider: 'wechat', expansion: new Map(), unreadFor: (row) => row.unreadCount, open() {} };
+  ctx.renderConversationGroups(rootEl, fixtures, options);
+  assert.equal(rootEl.children[0].className, 'conversation-group conversation-unread-group');
+  assert.deepEqual(rootEl.children[0].children[1].children.map((entry) => entry.dataset.chatId), ['gh_channel', 'group@chatroom']);
+  assert.deepEqual(rootEl.children.slice(1).flatMap((section) => section.children[1].children.map((entry) => entry.dataset.chatId)), ['contact']);
+  ctx.renderConversationGroups(rootEl, fixtures, { ...options, mode: 'flat' });
+  assert.equal(rootEl.children.length, 1);
+  assert.deepEqual(rootEl.children[0].children.map((entry) => entry.dataset.chatId), ['contact', 'gh_channel', 'group@chatroom']);
   assert.deepEqual(opened, [['second', 'c2@c.us']]);
 });
 

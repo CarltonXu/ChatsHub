@@ -203,6 +203,8 @@
     latestState = state;
     const chkAutopilot = byId('chkAssistantAutopilot');
     if (chkAutopilot) chkAutopilot.checked = state.autopilot !== false;
+    const initialDays = byId('assistantInitialScanDays');
+    if (initialDays && document.activeElement !== initialDays) initialDays.value = String(state.initialScanDays || 3);
     const crossChat = byId('chkAssistantCloudCrossChat');
     if (crossChat) crossChat.checked = state.crossChatCloudAllowed === true;
     const promptInput = byId('customPromptInput');
@@ -315,6 +317,17 @@
     const crossChat = byId('chkAssistantCloudCrossChat');
     if (crossChat) crossChat.onchange = async () => {
       const result = await window.bridge?.connectorsUpdate?.({ crossChatCloudAllowed: crossChat.checked }).catch(() => null);
+      renderState(result?.ok ? result : latestState);
+    };
+    const initialDays = byId('assistantInitialScanDays');
+    if (initialDays) initialDays.onchange = async () => {
+      const initialScanDays = Number(initialDays.value);
+      if (!Number.isInteger(initialScanDays) || initialScanDays < 1 || initialScanDays > 30) {
+        initialDays.value = String(latestState?.initialScanDays || 3);
+        return;
+      }
+      const result = await window.bridge?.connectorsUpdate?.({ initialScanDays }).catch(() => null);
+      if (!result?.ok) initialDays.value = String(latestState?.initialScanDays || 3);
       renderState(result?.ok ? result : latestState);
     };
 
