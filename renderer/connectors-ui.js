@@ -203,6 +203,8 @@
     latestState = state;
     const chkAutopilot = byId('chkAssistantAutopilot');
     if (chkAutopilot) chkAutopilot.checked = state.autopilot !== false;
+    const crossChat = byId('chkAssistantCloudCrossChat');
+    if (crossChat) crossChat.checked = state.crossChatCloudAllowed === true;
     const promptInput = byId('customPromptInput');
     if (promptInput && document.activeElement !== promptInput && state.customPrompt) {
       promptInput.value = state.customPrompt;
@@ -310,6 +312,11 @@
         if (res?.ok) renderState(res);
       };
     }
+    const crossChat = byId('chkAssistantCloudCrossChat');
+    if (crossChat) crossChat.onchange = async () => {
+      const result = await window.bridge?.connectorsUpdate?.({ crossChatCloudAllowed: crossChat.checked }).catch(() => null);
+      renderState(result?.ok ? result : latestState);
+    };
 
     for (const btn of panel.querySelectorAll('[data-prompt-preset]')) {
       btn.onclick = () => {

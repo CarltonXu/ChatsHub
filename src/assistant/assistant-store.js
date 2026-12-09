@@ -71,6 +71,27 @@ CREATE TABLE IF NOT EXISTS scan_edges (
   message_ids_json TEXT NOT NULL,
   updated_at INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS scan_backlogs (
+  scope_key TEXT PRIMARY KEY,
+  data_json TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS scan_receipts (
+  scope_key TEXT NOT NULL,
+  message_id TEXT NOT NULL,
+  message_ts INTEGER NOT NULL,
+  outcome TEXT NOT NULL,
+  PRIMARY KEY (scope_key, message_id)
+);
+CREATE INDEX IF NOT EXISTS idx_scan_receipts_time ON scan_receipts(message_ts);
+CREATE INDEX IF NOT EXISTS idx_scan_receipts_scope_time ON scan_receipts(scope_key,message_ts);
+
+CREATE TABLE IF NOT EXISTS proposal_deliveries (
+  proposal_id TEXT PRIMARY KEY,
+  result_json TEXT
+);
 `;
 
 function safeJsonParse(raw, fallback) {
@@ -133,6 +154,8 @@ async function openAssistantStore(file, { execute: customExecute } = {}) {
   for (const column of ['is_new', 'message_update_count', 'seen_update_count']) {
     if (!proposalColumns.has(column)) await execute(`ALTER TABLE proposals ADD COLUMN ${column} INTEGER NOT NULL DEFAULT 0;`);
   }
+  const edgeColumns = new Set((await execute('PRAGMA table_info(scan_edges);')).map((column) => column.name));
+  if (!edgeColumns.has('receipts_ready')) await execute('ALTER TABLE scan_edges ADD COLUMN receipts_ready INTEGER NOT NULL DEFAULT 0;');
 
   let tail = Promise.resolve();
   const write = (command) => {
@@ -197,14 +220,16 @@ async function openAssistantStore(file, { execute: customExecute } = {}) {
     return { inserted, existing };
   }
 
-  async function listProposals({ status = 'all', limit = 100, completionSyncPending = false } = {}) {
+  async function listProposals({ status = 'all', limit = 100, offset = 0, completionSyncPending = false } = {}) {
     const safeLimit = Math.max(1, Math.min(300, Number(limit) || 100));
     const conditions = [];
-    if (status && status !== 'all') conditions.push(`status=${sql(String(status))}`);
+    if (status === 'active') conditions.push("status IN ('pending','progressing','approved','auto_executed')");
+    else if (status && status !== 'all') conditions.push(`status=${sql(String(status))}`);
     if (completionSyncPending) conditions.push("status='auto_resolved' AND json_extract(payload_json, '$.completionSyncPending')=1 AND external_ref_json IS NOT NULL");
     const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
-    const order = completionSyncPending ? 'updated_at ASC, created_at ASC' : 'updated_at DESC, created_at DESC';
-    const rows = await read(`SELECT * FROM proposals ${where} ORDER BY ${order} LIMIT ${safeLimit};`);
+    const order = completionSyncPending ? 'updated_at ASC, created_at ASC, id' : 'updated_at DESC, created_at DESC, id';
+    const skip = Number.isSafeInteger(offset) && offset >= 0 ? offset : 0;
+    const rows = await read(`SELECT * FROM proposals ${where} ORDER BY ${order} LIMIT ${safeLimit} OFFSET ${skip};`);
     return rows.map(hydrateProposal);
   }
 
@@ -229,9 +254,13 @@ async function openAssistantStore(file, { execute: customExecute } = {}) {
     return rows.map(hydrateProposal);
   }
 
-  async function countProgressingProposals() {
-    const [row] = await read("SELECT COUNT(*) AS total FROM proposals WHERE status IN ('progressing','approved','auto_executed');");
-    return Number(row?.total || 0);
+  async function proposalCounts() {
+    const [counts] = await read(`SELECT COUNT(*) total, COUNT(*) FILTER (WHERE status='pending') pending,
+      COUNT(*) FILTER (WHERE status IN ('progressing','approved','auto_executed')) progressing,
+      COUNT(*) FILTER (WHERE status IN ('auto_resolved','dismissed')) done,
+      COUNT(*) FILTER (WHERE status IN ('pending','progressing') AND kind='open_loop') openLoops,
+      COUNT(*) FILTER (WHERE status IN ('pending','progressing') AND kind='conflict_alert') conflicts FROM proposals;`);
+    return counts;
   }
 
   async function markProposalSeen(id, throughCount) {
@@ -345,33 +374,74 @@ async function openAssistantStore(file, { execute: customExecute } = {}) {
   async function listScanEdges(keys) {
     if (!keys.length) return new Map();
     const filter = keys.map(sql).join(',');
-    const rows = await read(`SELECT scope_key,last_ts,updated_at,message_ids_json FROM scan_edges WHERE scope_key IN (${filter})
-      UNION ALL SELECT scope_key,last_ts,0,NULL FROM watermarks WHERE scope_key IN (${filter}) AND scope_key NOT IN (SELECT scope_key FROM scan_edges);`);
-    return new Map(rows.map((row) => [row.scope_key, { time: row.last_ts, ids: safeJsonParse(row.message_ids_json, null), checkedAt: row.updated_at }]));
+    const rows = await read(`WITH edges AS (
+      SELECT scope_key,last_ts,updated_at,message_ids_json,receipts_ready FROM scan_edges WHERE scope_key IN (${filter})
+      UNION ALL SELECT scope_key,last_ts,0,NULL,0 FROM watermarks WHERE scope_key IN (${filter}) AND scope_key NOT IN (SELECT scope_key FROM scan_edges)
+      UNION ALL SELECT scope_key,0,0,NULL,0 FROM scan_backlogs WHERE scope_key IN (${filter})
+        AND scope_key NOT IN (SELECT scope_key FROM scan_edges) AND scope_key NOT IN (SELECT scope_key FROM watermarks)
+    ) SELECT edges.scope_key,last_ts,MAX(edges.updated_at,COALESCE(scan_backlogs.updated_at,0)) updated_at,message_ids_json,receipts_ready
+      FROM edges LEFT JOIN scan_backlogs USING(scope_key);`);
+    return new Map(rows.map((row) => [row.scope_key, { time: row.last_ts, ids: safeJsonParse(row.message_ids_json, null), checkedAt: row.updated_at, receiptsReady: !!row.receipts_ready }]));
   }
 
-  async function setScanEdge(scopeKey, time, ids) {
-    await write(`INSERT OR REPLACE INTO scan_edges VALUES(${sql(scopeKey)},${sql(time)},${sql(JSON.stringify(ids))},${Date.now()});`);
+  async function listScanReceipts(scopeKey, from, until) {
+    const rows = await read(`SELECT message_id,outcome FROM scan_receipts WHERE scope_key=${sql(scopeKey)} AND message_ts BETWEEN ${sql(from)} AND ${sql(until)};`);
+    return new Map(rows.map((row) => [row.message_id, row.outcome]));
   }
 
-  async function saveTrace(trace, audit = []) {
+  async function settleScan(scopeKey, receipts, edge = null, backlogKey = scopeKey) {
+    const statements = receipts.map(({ id, time, outcome }) => `INSERT INTO scan_receipts VALUES(${sql(scopeKey)},${sql(id)},${sql(time)},${sql(outcome)})
+      ON CONFLICT(scope_key,message_id) DO UPDATE SET message_ts=excluded.message_ts,outcome=excluded.outcome
+      WHERE scan_receipts.outcome NOT IN ('created','merged') OR excluded.outcome IN ('created','merged');`);
+    if (edge) statements.push(`INSERT OR REPLACE INTO scan_edges(scope_key,last_ts,message_ids_json,updated_at,receipts_ready)
+      VALUES(${sql(scopeKey)},${sql(edge.time)},${sql(JSON.stringify(edge.ids))},${Date.now()},1);`);
+    if (backlogKey) statements.push(`DELETE FROM scan_backlogs WHERE scope_key=${sql(backlogKey)};`);
+    if (statements.length) await write(statements.join('\n'));
+  }
+
+  async function purgeScanReceipts(before) {
+    await write(`DELETE FROM scan_receipts WHERE message_ts < ${sql(before)} AND outcome NOT IN ('created','merged');
+      DELETE FROM scan_backlogs WHERE scope_key LIKE '%:backfill:%' AND updated_at < ${Date.now() - 7 * 86400_000};`);
+  }
+
+  async function getScanBacklog(scopeKey) {
+    const [row] = await read(`SELECT data_json FROM scan_backlogs WHERE scope_key=${sql(scopeKey)};`);
+    return safeJsonParse(row?.data_json, null);
+  }
+
+  async function saveScanBacklog(scopeKey, data) {
+    await write(`INSERT OR REPLACE INTO scan_backlogs VALUES(${sql(scopeKey)},${sql(JSON.stringify(data))},${Date.now()});`);
+  }
+
+  async function reserveDelivery(id) {
+    const [row] = await write(`INSERT OR IGNORE INTO proposal_deliveries(proposal_id,result_json) VALUES(${sql(id)},NULL) RETURNING proposal_id;`);
+    return !!row;
+  }
+
+  async function getDelivery(id) {
+    const [row] = await read(`SELECT result_json FROM proposal_deliveries WHERE proposal_id=${sql(id)};`);
+    return row ? { result: safeJsonParse(row.result_json, null) } : null;
+  }
+
+  async function saveDelivery(id, result) {
+    await write(`UPDATE proposal_deliveries SET result_json=${sql(JSON.stringify(result))} WHERE proposal_id=${sql(id)};`);
+  }
+
+  async function clearDelivery(id) {
+    await write(`DELETE FROM proposal_deliveries WHERE proposal_id=${sql(id)};`);
+  }
+
+  async function saveTrace(trace) {
     if (!trace?.id) return;
     const createdAt = Number(trace.startedAt || Date.now());
     const id = sql(String(trace.id));
     await write(
-      `DELETE FROM run_trace_items WHERE trace_id=${id};\n`
-      + audit.map((item, index) => `INSERT INTO run_trace_items VALUES(${id},${index},${sql(JSON.stringify(item))});`).join('\n')
-      + `\nINSERT OR REPLACE INTO run_traces(id,trace_json,created_at) VALUES(${id},${sql(JSON.stringify(trace))},${createdAt});\n`
+      `INSERT OR REPLACE INTO run_traces(id,trace_json,created_at) VALUES(${id},${sql(JSON.stringify(trace))},${createdAt});\n`
       + `DELETE FROM run_traces WHERE id NOT IN (SELECT id FROM run_traces ORDER BY created_at DESC LIMIT 40);\n`
       + `DELETE FROM run_trace_items WHERE trace_id NOT IN (SELECT id FROM run_traces);`,
     );
   }
 
-  async function listTraceItems(id, offset = 0) {
-    if (typeof id !== 'string' || id.length > 100 || !Number.isSafeInteger(offset) || offset < 0) return { ok: false };
-    const rows = await read(`SELECT position,item_json FROM run_trace_items WHERE trace_id=${sql(id)} AND position>=${offset} ORDER BY position LIMIT 21;`);
-    return { ok: true, rows: rows.slice(0, 20).map((row) => safeJsonParse(row.item_json, null)).filter(Boolean), nextOffset: rows[20]?.position ?? null };
-  }
 
   async function listTraces(limit = 40) {
     const safeLimit = Math.max(1, Math.min(50, Number(limit) || 40));
@@ -389,7 +459,7 @@ async function openAssistantStore(file, { execute: customExecute } = {}) {
     listProposals,
     getProposal,
     listProposalCatalog,
-    countProgressingProposals,
+    proposalCounts,
     markProposalSeen,
     updateProposal,
     deleteProposal,
@@ -402,10 +472,17 @@ async function openAssistantStore(file, { execute: customExecute } = {}) {
     getWatermark,
     setWatermark,
     listScanEdges,
-    setScanEdge,
+    listScanReceipts,
+    settleScan,
+    purgeScanReceipts,
+    getScanBacklog,
+    saveScanBacklog,
+    reserveDelivery,
+    getDelivery,
+    saveDelivery,
+    clearDelivery,
     saveTrace,
     listTraces,
-    listTraceItems,
     close,
   };
 }

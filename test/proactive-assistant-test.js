@@ -860,7 +860,7 @@ test('workbench follows delayed troubleshooting and screenshots without acceptin
       assert.equal(byId.get('screenshot-a').type, 'image');
       assert.equal(byId.get('screenshot-a').text, '[图片]');
       const refs = updates.map((entry) => entry.ref);
-      if (!data.reviewCandidates) return reply({ events: [
+      if (!data.reviewCandidates) return reply({ droppedRefs: [byId.get('wait').ref], events: [
         { kind: 'reminder_todo', title: '继续排查', mergeIntoId: proposal.id, refs },
         { kind: 'reminder_todo', title: '不相关的图片', mergeIntoId: proposal.id, refs: [others.ref] },
         { kind: 'reminder_todo', title: '超出截图窗口的图片', mergeIntoId: proposal.id, refs: [late.ref] },
@@ -911,12 +911,13 @@ test('cross-chat review waits for corroboration, then appends only proved origin
     const engine = createProactiveEngine({ assistantStore: store, connectors,
       modelStore: { list: () => ({ defaultId: 'cross-model' }), get: () => ({ id: 'cross-model', type: 'openai', tested: true, model: 'test', base: 'https://fixture.example/v1' }), credentials: () => 'fixture-key' },
       getWechat: () => ({ account: 'fixture', readyAt: 'fixture', service: { ready: () => true, profile: async () => ({ name: '我' }),
-        conversations: async () => ({ chats: [{ id: 'customer', name: '客户群' }, { id: 'internal', name: '内部私聊' }] }),
+        conversations: async () => ({ chats: [{ id: 'internal', name: '内部私聊' }] }),
         messages: async (id) => ({ ok: true, messages: messages[id].map((entry) => ({ ...entry, type: 'chat', senderName: '测试同事' })) }),
       } }),
     });
     const reply = (data) => new Response(JSON.stringify({ output_text: JSON.stringify(data) }));
     let confirmed = false;
+    connectors.updatePreferences({ crossChatCloudAllowed: true });
     global.fetch = async (_url, options) => {
       const data = JSON.parse(JSON.parse(options.body).input[1].content);
       if (!data.crossChatReview) return reply({ events: [] });
@@ -954,7 +955,7 @@ test('cross-chat review waits for corroboration, then appends only proved origin
   }
 });
 
-test('scan reads past the first page, catches new IDs at the same second, and persists detailed audit pages', async () => {
+test('scan catches paginated and same-second messages and persists concise stage details', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chatshub-scan-audit-'));
   const db = path.join(dir, 'assistant.db');
   const store = await openAssistantStore(db);
@@ -979,28 +980,260 @@ test('scan reads past the first page, catches new IDs at the same second, and pe
     const first = await engine.runCycle({ force: true });
     assert.deepEqual(offsets, [0, 80]);
     assert.equal(first.insertedCount, 1);
-    const rows = [];
-    for (let offset = 0; offset !== null;) {
-      const page = await store.listTraceItems(first.trace.id, offset);
-      assert.ok(page.ok);
-      assert.ok(page.rows.length <= 20);
-      rows.push(...page.rows);
-      offset = page.nextOffset;
-    }
-    assert.equal(rows.filter((entry) => entry.id).length, 91);
-    assert.ok(rows.some((entry) => entry.chatName === '已排除群' && entry.outcome === 'blocked' && !entry.text));
-    const buried = rows.find((entry) => entry.id === 'msg-90');
-    assert.equal(buried.text, body);
-    assert.deepEqual(buried.steps.map((step) => step.outcome), ['read', 'hit', 'rule', 'created']);
+    assert.ok(first.trace.stages[1].messages.some((entry) => entry.chatName === '已排除群' && entry.outcome === 'blocked' && !entry.text));
+    assert.ok(first.trace.stages[2].messages.some((entry) => entry.outcome === 'hit' && entry.text === body));
+    assert.ok(first.trace.stages[4].messages.some((entry) => entry.outcome === 'created' && entry.text === body));
+    assert.ok(first.trace.stages.every((stage) => (stage.messages?.length || 0) <= 12));
+    assert.ok(first.trace.stages[4].omittedMessages > 0);
     messages.unshift({ id: 'same-second', timestamp: now - 10, senderName: '群友', body: '@测试者 请帮忙核对办公网络故障' });
     const second = await engine.runCycle({ force: true });
     assert.equal(second.insertedCount, 1);
     assert.ok(second.snapshot.proposals.some((proposal) => proposal.evidence[0].id === 'same-second'));
     assert.equal((await engine.runCycle({ force: true })).skipped, true);
     const reopened = await openAssistantStore(db);
-    try { assert.equal((await reopened.listTraceItems(first.trace.id)).rows[0].provider, 'wechat'); }
+    try {
+      const history = await reopened.listTraces();
+      assert.equal(history.some((run) => run.status === 'skipped'), false);
+      assert.ok(history.find((run) => run.id === first.trace.id).stages[4].messages.some((entry) => entry.outcome === 'created'));
+    }
     finally { await reopened.close(); }
   } finally {
+    await store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a deep scan resumes after reopening the database and still picks up newly arrived head messages', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chatshub-resume-scan-'));
+  const file = path.join(dir, 'assistant.db');
+  let store = await openAssistantStore(file);
+  try {
+    const now = Math.floor(Date.now() / 1000);
+    const messages = Array.from({ length: 481 }, (_, index) => ({ id: `row-${index}`, timestamp: now - index - 10, body: index === 480 ? '@测试 请确认最终版报价' : `普通项目通知 ${index}` }));
+    const offsets = [];
+    const makeEngine = () => createProactiveEngine({ assistantStore: store, connectors: createConnectorManager(path.join(dir, 'connectors.json')),
+      getWechat: () => ({ account: 'fixture', readyAt: 'fixture', service: { ready: () => true, profile: async () => ({ name: '测试' }),
+        conversations: async () => ({ chats: [{ id: 'deep', name: '忙群' }] }),
+        messages: async (_id, limit, offset) => {
+          offsets.push(offset);
+          return { ok: true, messages: messages.slice(offset, offset + limit), nextOffset: offset + limit < messages.length ? offset + limit : null };
+        },
+      } }),
+    });
+    assert.equal((await makeEngine().runCycle({ force: true })).insertedCount, 0);
+    assert.deepEqual(offsets.splice(0), [0, 80, 160, 240, 320, 400]);
+    messages.unshift({ id: 'new-head', timestamp: now - 1, body: '@测试 请确认新的登录流程' });
+    await store.close();
+    store = await openAssistantStore(file);
+    const result = await makeEngine().runCycle({ force: true });
+    assert.deepEqual(offsets, [0, 481]);
+    assert.equal(result.insertedCount, 2);
+    assert.deepEqual(new Set(result.snapshot.proposals.map((entry) => entry.evidence[0].id)), new Set(['row-480', 'new-head']));
+  } finally {
+    await store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('same-round cross-chat candidates reuse one card and the workspace can page beyond 150 cards', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chatshub-cross-draft-'));
+  const store = await openAssistantStore(path.join(dir, 'assistant.db'));
+  const previousFetch = global.fetch;
+  try {
+    const now = Math.floor(Date.now() / 1000);
+    const texts = { customer: '下周请提交客户环境的验收材料', internal: '验收材料的财务内审已经通过' };
+    const connectors = createConnectorManager(path.join(dir, 'connectors.json'));
+    connectors.updatePreferences({ crossChatCloudAllowed: true });
+    const engine = createProactiveEngine({ assistantStore: store, connectors,
+      modelStore: { list: () => ({ defaultId: 'draft-cross-model' }), get: () => ({ id: 'draft-cross-model', type: 'openai', tested: true, model: 'test', base: 'https://fixture.example/v1' }), credentials: () => 'fixture-key' },
+      getWechat: () => ({ account: 'fixture', readyAt: 'fixture', service: { ready: () => true,
+        conversations: async () => ({ chats: Object.keys(texts).map((id) => ({ id, name: id })) }),
+        messages: async (id) => ({ ok: true, messages: [{ id, body: texts[id], timestamp: now - (id === 'customer' ? 20 : 10) }] }),
+      } }),
+    });
+    let crossCalls = 0;
+    global.fetch = async (_url, options) => {
+      const data = JSON.parse(JSON.parse(options.body).input[1].content);
+      const body = data.crossChatReview ? (() => {
+        crossCalls++;
+        assert.equal(data.chatInfo.chatName, 'internal');
+        return { matches: [{ targetId: data.existingMatters[0].id, anchorRef: 1, anchorExcerpt: texts.customer,
+          messages: [{ ref: 1, excerpt: texts.internal }] }], deferredRefs: [] };
+      })() : { events: [{ kind: 'reminder_todo', title: '验收材料交付', refs: [1] }] };
+      return new Response(JSON.stringify({ output_text: JSON.stringify(body) }));
+    };
+    const result = await engine.runCycle({ force: true });
+    assert.equal(crossCalls, 1);
+    assert.equal(result.insertedCount, 1);
+    assert.deepEqual(result.snapshot.proposals[0].evidence.map((entry) => [entry.id, !!entry.localOnly]), [['customer', false], ['internal', true]]);
+    await store.upsertProposals(Array.from({ length: 150 }, (_, index) => ({ dedupKey: `history-${index}`, title: `历史事项 ${index}`, status: 'dismissed' })));
+    const first = await engine.getWorkspaceState();
+    const second = await engine.getWorkspaceState(150);
+    assert.equal(first.counts.total, 151);
+    assert.equal(second.proposalPage.offset, 150);
+    assert.equal(second.proposals.length, 1);
+    assert.ok(!first.proposals.some((entry) => entry.id === second.proposals[0].id));
+  } finally {
+    global.fetch = previousFetch;
+    await store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('delivery shares concurrent calls and blocks uncertain retries across engine instances', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chatshub-delivery-'));
+  const store = await openAssistantStore(path.join(dir, 'assistant.db'));
+  try {
+    const { inserted: [good, uncertain] } = await store.upsertProposals([{ dedupKey: 'good' }, { dedupKey: 'uncertain' }]);
+    let calls = 0;
+    const connectors = { execute: async (proposal) => {
+      calls++;
+      if (proposal.id === uncertain.id) throw new Error('结果超时');
+      return { externalId: 'fixture-id', connector: 'reminders' };
+    } };
+    const makeEngine = () => createProactiveEngine({ assistantStore: store, connectors });
+    const engine = makeEngine();
+    const results = await Promise.all([engine.approveProposal(good.id), engine.approveProposal(good.id)]);
+    assert.equal(calls, 1);
+    assert.equal(results[1].proposal.externalRef.externalId, 'fixture-id');
+    await assert.rejects(engine.approveProposal(uncertain.id), { code: 'delivery_uncertain' });
+    await assert.rejects(makeEngine().approveProposal(uncertain.id), { code: 'delivery_uncertain' });
+    assert.equal(calls, 2);
+  } finally {
+    await store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a concurrent edit leaves the message eligible and a trigger during the run causes a follow-up', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chatshub-retry-write-'));
+  const store = await openAssistantStore(path.join(dir, 'assistant.db'));
+  const previousFetch = global.fetch;
+  try {
+    const now = Math.floor(Date.now() / 1000), chatId = 'edit@chatroom';
+    const [{ id: proposalId }] = (await store.upsertProposals([{ dedupKey: 'retry', title: '核对报价清单',
+      evidence: [{ id: 'anchor', provider: 'wechat', chatId, timestamp: now - 20, text: '请核对报价清单' }] }])).inserted;
+    await store.setWatermark('proactive_last_ts_v3', now - 20);
+    const message = '报价清单已提交给财务复核';
+    let reviews = 0, completed = 0;
+    let signalReview, releaseReview, signalCompletion;
+    const reached = new Promise((resolve) => { signalReview = resolve; });
+    const held = new Promise((resolve) => { releaseReview = resolve; });
+    const finished = new Promise((resolve) => { signalCompletion = resolve; });
+    const connectors = createConnectorManager(path.join(dir, 'connectors.json'));
+    const engine = createProactiveEngine({ assistantStore: store, connectors,
+      modelStore: { list: () => ({ defaultId: 'retry-model' }), get: () => ({ id: 'retry-model', type: 'openai', tested: true, model: 'test', base: 'https://fixture.example/v1' }), credentials: () => 'fixture-key' },
+      getWechat: () => ({ account: 'fixture', readyAt: 'fixture', service: { ready: () => true,
+        conversations: async () => ({ chats: [{ id: chatId, name: '测试群' }] }), messages: async () => ({ ok: true, messages: [{ id: 'update', timestamp: now - 10, body: message }] }),
+      } }), notify: (event) => { if (event.type === 'updated' && ++completed === 2) signalCompletion(event); },
+    });
+    const reply = (data) => new Response(JSON.stringify({ output_text: JSON.stringify(data) }));
+    global.fetch = async (_url, options) => {
+      const data = JSON.parse(JSON.parse(options.body).input[1].content);
+      assert.ok(!data.crossChatReview, 'no cloud cross-chat request without opt-in');
+      if (!data.reviewCandidates) return reply({ events: [{ kind: 'reminder_todo', title: '核对报价清单', mergeIntoId: proposalId, refs: [1] }] });
+      if (++reviews === 1) { signalReview(); await held; }
+      return reply({ decisions: [{ candidate: 1, mergeIntoId: proposalId, refs: [1], status: 'progressing', links: [{ ref: 1, subject: '报价清单', excerpt: message }] }] });
+    };
+    const first = engine.runCycle({ force: true });
+    await reached;
+    await store.updateProposal(proposalId, { title: '手动修改：核对报价清单' });
+    const joined = engine.runCycle({ force: true });
+    releaseReview();
+    const [initial] = await Promise.all([first, joined]);
+    assert.equal(initial.evolvedCount, 0);
+    assert.equal(initial.trace.status, 'degraded');
+    assert.ok(initial.trace.stages[4].messages.some((entry) => entry.outcome === 'deferred'));
+    assert.equal((await finished).evolvedCount, 1);
+    assert.deepEqual((await store.getProposal(proposalId)).evidence.map((entry) => entry.id), ['anchor', 'update']);
+    assert.equal(reviews, 2);
+  } finally {
+    global.fetch = previousFetch;
+    await store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('lookback recovers older arrivals once; targeted backfill leaves the normal cursor and other chats alone', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chatshub-lookback-'));
+  const file = path.join(dir, 'assistant.db');
+  let store = await openAssistantStore(file);
+  try {
+    const now = Math.floor(Date.now() / 1000), chatId = 'project@chatroom';
+    const makeMessage = (id, age, body) => ({ id, timestamp: now - age, body, senderName: '测试同事', type: 'chat' });
+    const messages = {
+      [chatId]: [makeMessage('old', 4000, '@测试 请确认历史验收表'), makeMessage('head', 1200, '@测试 请确认服务器采购')],
+      'other@chatroom': [],
+    };
+    await store.setWatermark('proactive_last_ts_v3', now - 1300);
+    const reads = [];
+    const makeEngine = () => createProactiveEngine({ assistantStore: store, connectors: createConnectorManager(path.join(dir, 'connectors.json')),
+      getWechat: () => ({ account: 'fixture', readyAt: 'fixture', service: { ready: () => true, profile: async () => ({ name: '测试' }),
+        conversations: async () => ({ chats: Object.keys(messages).map((id) => ({ id, name: id })) }),
+        messages: async (id) => { reads.push(id); return { ok: true, messages: messages[id] }; },
+      } }),
+    });
+    assert.equal((await makeEngine().runCycle({ force: true })).insertedCount, 1);
+    await store.close();
+    store = await openAssistantStore(file);
+    messages[chatId].push(makeMessage('late', 1500, '@测试 请确认移动端部署'), makeMessage('noise', 1400, '项目群普通信息播报'));
+    const engine = makeEngine();
+    const late = await engine.runCycle({ force: true });
+    assert.equal(late.insertedCount, 1);
+    assert.ok(late.trace.stages[1].messages.some((entry) => entry.outcome === 'recovered' && entry.text.includes('移动端部署')));
+    assert.match(late.trace.stages[4].detail, /过滤 1 条/);
+    assert.equal((await engine.runCycle({ force: true })).skipped, true);
+
+    reads.length = 0;
+    const range = { provider: 'wechat', chatId, from: now - 5000, until: now - 3500 };
+    const backfill = await engine.runCycle({ backfill: range });
+    assert.equal(backfill.trace.trigger, 'conversation_backfill');
+    assert.equal(backfill.insertedCount, 1);
+    assert.equal(backfill.autoExecutedCount, 0);
+    assert.deepEqual(reads, [chatId]);
+    assert.ok(backfill.snapshot.proposals.some((proposal) => proposal.evidence[0].id === 'old'));
+    assert.equal((await engine.runCycle({ backfill: range })).insertedCount, 0);
+    assert.equal((await engine.runCycle({ force: true })).skipped, true);
+    await assert.rejects(engine.runCycle({ backfill: { ...range, from: now - 8 * 86400 } }), /不超过 7 天/);
+  } finally {
+    await store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('an omitted model decision is retried without resending messages already written or explicitly dropped', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chatshub-receipts-'));
+  const originalFetch = global.fetch;
+  const store = await openAssistantStore(path.join(dir, 'assistant.db'));
+  try {
+    const now = Math.floor(Date.now() / 1000);
+    const batch = ['核对财务资料', '确认部署排期', '同事闲聊消息'].map((body, index) => ({ id: `msg-${index}`, body, timestamp: now - 15 + index }));
+    const connector = createConnectorManager(path.join(dir, 'connectors.json'));
+    const engine = createProactiveEngine({ assistantStore: store, connectors: connector,
+      modelStore: { list: () => ({ defaultId: 'ledger-fixture' }), get: () => ({ id: 'ledger-fixture', type: 'openai', tested: true, model: 'fixture', base: 'https://fixture.example/v1' }), credentials: () => 'fixture-key' },
+      getWechat: () => ({ account: 'fixture', readyAt: 'fixture', service: { ready: () => true,
+        conversations: async () => ({ chats: [{ id: 'audit', name: '待重试会话' }] }), messages: async () => ({ ok: true, messages: batch }),
+      } }),
+    });
+    const seen = [];
+    global.fetch = async (_url, options) => {
+      const data = JSON.parse(JSON.parse(options.body).input[1].content);
+      let out;
+      if (data.reviewCandidates) out = { decisions: [{ candidate: 1, mergeIntoId: null, refs: [1], status: 'pending' }] };
+      else {
+        seen.push(data.newMessages.map((entry) => entry.id));
+        out = { events: [{ kind: 'reminder_todo', title: data.newMessages[0].text, refs: [1] }], ...(seen.length === 1 ? { droppedRefs: [3] } : {}) };
+      }
+      return new Response(JSON.stringify({ output_text: JSON.stringify(out) }));
+    };
+    const first = await engine.runCycle({ force: true });
+    assert.equal(first.insertedCount, 1);
+    assert.match(first.trace.stages[4].detail, /待重试 1 条/);
+    assert.equal((await engine.runCycle({ force: true })).insertedCount, 1);
+    assert.deepEqual(seen, [['msg-0', 'msg-1', 'msg-2'], ['msg-1']]);
+    assert.equal((await engine.runCycle({ force: true })).skipped, true);
+  } finally {
+    global.fetch = originalFetch;
     await store.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }

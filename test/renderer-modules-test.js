@@ -247,29 +247,16 @@ test('workbench tab badges match the displayed rows after filtering', async () =
   assert.match($('proposalsSummary').textContent, /待确认 0 · 跟进\/同步 1 · 已完结\/忽略 0/);
 });
 
-test('shadow trace pages keep message text and explain each stage even for earlier pages', async () => {
+test('shadow stage displays message and outcome inline without a separate trace viewer', () => {
   const { document } = createFakeDom();
-  const calls = [];
-  const window = { bridge: { assistantTraceItems: async (id, offset) => {
-    calls.push([id, offset]);
-    return offset === 0
-      ? { ok: true, rows: [{ provider: 'wechat', chatName: '项目群', sender: '群友', text: '完整原文\n第二行',
-        steps: [{ stage: 'S2', outcome: 'read', reason: '已读到' }, { stage: 'S4', outcome: 'filtered', reason: '与事项无关' }] }], nextOffset: 20 }
-      : { ok: true, rows: [{ provider: 'wechat', chatName: '排除群', stage: 'S2', outcome: 'blocked', reason: '排除名单未读取' }], nextOffset: null };
-  } } };
   const js = read('ai-assistant-ui.js');
-  const ctx = vm.createContext({ window, document, run: { id: 'trace-1', auditCount: 2 } });
-  vm.runInContext(js.slice(js.indexOf('const traceItemPages'), js.indexOf('function triggerLabel')), ctx);
-  const panel = vm.runInContext('renderTraceItems(run)', ctx);
-  const [, list, button] = panel.children;
-  await button.onclick();
-  assert.equal(list.children[0].children[1].textContent, '完整原文\n第二行');
-  assert.match(list.children[0].children[3].textContent, /S4 · 过滤：与事项无关/);
-  await button.onclick();
-  assert.deepEqual(calls, [['trace-1', 0], ['trace-1', 20]]);
-  assert.equal(list.children.length, 2);
-  assert.match(list.children[1].children[1].textContent, /排除名单未读取/);
-  assert.equal(button.hidden, true);
+  const ctx = vm.createContext({ document, stage: { messages: [{ provider: 'wechat', chatName: '项目群', sender: '群友', text: '原文\n第二行',
+    outcome: 'filtered', reason: '与事项无关' }], omittedMessages: 8 } });
+  vm.runInContext(js.slice(js.indexOf('function renderStageMessages'), js.indexOf('function triggerLabel')), ctx);
+  const panel = vm.runInContext('renderStageMessages(stage)', ctx);
+  assert.match(panel.children[0].textContent, /过滤.*原文\n第二行.*与事项无关/);
+  assert.match(panel.children[1].textContent, /另有 8 条/);
+  assert.doesNotMatch(js, /查看逐条明细|traceState\.recentSkipped/);
 });
 
 test('workbench selects cards in place, acknowledges only displayed updates, and refreshes the off-page menu count', async () => {

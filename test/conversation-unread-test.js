@@ -56,6 +56,23 @@ test('only a focused latest-message view with coverage can acknowledge unread me
   assert.equal(coversUnreadSnapshot(exact,[{id:'latest',timestamp:100}]),true);
 });
 
+test('unread reconciliation accepts a proven WeChat server identity and handles local clear plus a same-count arrival', () => {
+  const meter = createConversationUnread(storage());
+  const scope = 'wechat:test';
+  const before = { ...row(108, 100), lastMessageKey: 'one', lastMessageIdentity: 'local', lastMessageServerIdentity: 'server' };
+  const sample = unreadSnapshot(before);
+  assert.equal(coversUnreadSnapshot(sample, [{ timestamp: 100, recallIdentity: { server: 'server' } }]), true);
+  assert.equal(coversUnreadSnapshot(sample, [{ timestamp: 100, recallIdentity: { server: 'other' } }]), false);
+  assert.equal(coversUnreadSnapshot(sample, [{ timestamp: 101 }]), true);
+  meter.readAll(scope, [before]);
+  assert.equal(meter.count(scope, before), 0);
+  assert.equal(meter.count('whatsapp:test', before), 108);
+  const next = { ...before, lastMessageKey: 'two' };
+  assert.equal(meter.count(scope, next), 1);
+  assert.equal(meter.read(scope, unreadSnapshot(next), next), true);
+  assert.equal(meter.count(scope, next), 0);
+});
+
 test('source notices ignore initial history and own messages, then rearm after switching', () => {
   const notices = createConversationSourceNotices();
   notices.observe('wechat', [row(3)]);

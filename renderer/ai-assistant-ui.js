@@ -13,6 +13,7 @@
   let initialized = false;
   let latestState = null;
   let stateRequest = 0;
+  let proposalOffset = 0;
   let selectedCard = null;
   const collapsedDayGroups = new Set();
   const seenThrough = new Map();
@@ -761,10 +762,11 @@
         const approveBtn = document.createElement('button');
         approveBtn.type = 'button';
         approveBtn.className = 'primary';
+        let needsDeliveryCheck = false;
         const syncApproveLabel = () => {
           const chosen = targetSelect?.value || preferredConnectorForProposal(prop, latestState?.connectors);
           const ok = !!latestState?.connectors?.connectors?.[chosen]?.authorized;
-          approveBtn.textContent = ok ? `✓ 批准写入 ${CONNECTOR_NAMES[chosen]}` : `去授权 ${CONNECTOR_NAMES[chosen]}`;
+          approveBtn.textContent = !ok ? `去授权 ${CONNECTOR_NAMES[chosen]}` : needsDeliveryCheck ? '核对外部记录后重试' : `✓ 批准写入 ${CONNECTOR_NAMES[chosen]}`;
         };
         syncApproveLabel();
         if (targetSelect) targetSelect.onchange = syncApproveLabel;
@@ -781,10 +783,13 @@
             const overrides = {
               connector: chosen,
               title: titleInput?.value?.trim() || prop.title,
+              ...(needsDeliveryCheck ? { resetUncertainDelivery: true } : {}),
               ...(Number.isFinite(ms) ? (chosen === 'calendar' ? { startIso: new Date(ms).toISOString(), endIso: new Date(ms + 3600_000).toISOString() } : { dueIso: new Date(ms).toISOString() }) : {}),
             };
             const res = await window.bridge?.assistantApprove?.(prop.id, overrides);
             if (!res?.ok) {
+              if (res?.cancelled) return;
+              if (res?.needsDeliveryCheck) { needsDeliveryCheck = true; syncApproveLabel(); }
               if (typeof notifyApp === 'function') notifyApp(res?.error || '写入失败。', 'error');
               return;
             }
@@ -879,70 +884,25 @@
   let latestTraceState = null;
   let shadowTickTimer = null;
   const expandedTraceIds = new Set();
-  const traceItemPages = new Map();
-
-  function renderTraceItems(run) {
-    const panel = document.createElement('section');
-    panel.className = 'shadow-audit';
-    const header = document.createElement('strong');
-    header.textContent = run.auditUnavailable ? '逐条明细未能保存' : `逐条追踪（${run.auditCount} 项）`;
-    panel.append(header);
-    if (run.auditUnavailable || !run.auditCount || !window.bridge?.assistantTraceItems) return panel;
-
-    const state = traceItemPages.get(run.id) || { rows: [], nextOffset: 0, loading: false };
-    const rows = document.createElement('div');
-    rows.className = 'shadow-audit-rows';
-    const labels = { offline: '离线', blocked: '拦截', outside: '范围外', deferred: '待处理', error: '失败', read: '读取',
-      filtered: '过滤', background: '上下文', hit: '命中', submitted: '送审', rule: '规则研判', merged: '已追加', created: '已建卡', synced: '已联动' };
-    const paint = () => {
-      rows.replaceChildren();
-      for (const item of state.rows) {
-        const row = document.createElement('article');
-        row.className = 'shadow-audit-row';
-        const meta = document.createElement('strong');
-        const platform = item.provider === 'wechat' ? '微信' : 'WhatsApp';
-        meta.textContent = [platform, item.chatName, item.sender, item.timestamp ? formatShortTime(item.timestamp) : ''].filter(Boolean).join(' · ');
-        row.append(meta);
-        if (item.text) {
-          const text = document.createElement('p');
-          text.className = 'shadow-audit-message';
-          text.textContent = item.text + (item.truncated ? '\n（原文过长，后续部分未载入）' : '');
-          row.append(text);
-        }
-        for (const step of item.steps || [item]) {
-          const line = document.createElement('p');
-          line.className = 'shadow-audit-step';
-          line.textContent = `${step.stage} · ${labels[step.outcome] || step.outcome}：${step.reason}`;
-          row.append(line);
-        }
-        rows.append(row);
-      }
-      button.hidden = state.nextOffset === null;
-      button.disabled = state.loading;
-      button.textContent = state.loading ? '加载中…' : state.failed ? '加载失败，重试' : state.rows.length ? `加载更多（${state.rows.length}/${run.auditCount}）` : '查看逐条明细';
-    };
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = 'quiet';
-    button.onclick = async () => {
-      if (state.loading || state.nextOffset === null) return;
-      state.loading = true;
-      paint();
-      const response = await window.bridge.assistantTraceItems(run.id, state.nextOffset).catch(() => null);
-      state.loading = false;
-      state.failed = !response?.ok;
-      if (response?.ok) {
-        state.rows.push(...response.rows);
-        state.nextOffset = response.nextOffset;
-        traceItemPages.delete(run.id);
-        traceItemPages.set(run.id, state);
-        if (traceItemPages.size > 6) traceItemPages.delete(traceItemPages.keys().next().value);
-      }
-      paint();
-    };
-    panel.append(rows, button);
-    paint();
-    return panel;
+  function renderStageMessages(stage) {
+    const list = document.createElement('div');
+    list.className = 'shadow-sublist';
+    const labels = { blocked: '拦截', deferred: '待处理', error: '失败', filtered: '过滤', hit: '命中', merged: '已追加', created: '已建卡', synced: '已联动', recovered: '补读', retry: '待重试', context: '待补证' };
+    for (const item of stage.messages) {
+      const row = document.createElement('div');
+      const negative = ['filtered', 'blocked', 'error'].includes(item.outcome);
+      row.className = `shadow-subitem${negative ? ' is-dropped' : ''}`;
+      const source = [item.provider === 'wechat' ? '微信' : 'WhatsApp', item.chatName, item.sender].filter(Boolean).join(' · ');
+      row.textContent = `${labels[item.outcome] || item.outcome} [${source}]${item.text ? `「${item.text}」` : ''} → ${item.reason}`;
+      list.append(row);
+    }
+    if (stage.omittedMessages) {
+      const more = document.createElement('span');
+      more.className = 'hint';
+      more.textContent = `另有 ${stage.omittedMessages} 条同阶段记录未展开`;
+      list.append(more);
+    }
+    return list;
   }
 
   function triggerLabel(trigger) {
@@ -953,6 +913,7 @@
       startup: '启动首扫',
       interval: '定时扫描',
       manual: '手动诊断',
+      conversation_backfill: '指定会话补扫',
       prompt_update: '规则更新触发',
     }[trigger] || trigger || '后台任务';
   }
@@ -1075,10 +1036,10 @@
     const runs = [
       ...(traceState.runningTrace ? [traceState.runningTrace] : []),
       ...(traceState.traces || []),
-      ...(traceState.recentSkipped || []),
     ]
+      .filter((run) => run.status !== 'skipped')
       .sort((a, b) => Number(b?.startedAt || 0) - Number(a?.startedAt || 0))
-      .slice(0, 40);
+      .slice(0, 12);
 
     if (!runs.length && !traceState.pendingTrigger) {
       const emp = document.createElement('p');
@@ -1180,7 +1141,9 @@
           det.textContent = st.detail || '';
           sBody.append(det);
 
-          if (Array.isArray(st.hits) && st.hits.length) {
+          if (Array.isArray(st.messages) && st.messages.length) sBody.append(renderStageMessages(st));
+
+          if (!st.messages && Array.isArray(st.hits) && st.hits.length) {
             const hl = document.createElement('div');
             hl.className = 'shadow-sublist';
             for (const hit of st.hits) {
@@ -1192,7 +1155,7 @@
             sBody.append(hl);
           }
 
-          if (Array.isArray(st.dropped) && st.dropped.length) {
+          if (!st.messages && Array.isArray(st.dropped) && st.dropped.length) {
             const dl = document.createElement('div');
             dl.className = 'shadow-sublist';
             for (const dr of st.dropped) {
@@ -1208,7 +1171,6 @@
           stageLines.append(sRow);
         }
         body.append(stageLines);
-        if (run.auditCount || run.auditUnavailable) body.append(renderTraceItems(run));
         rowCard.append(body);
       }
 
@@ -1218,12 +1180,22 @@
     listEl.replaceChildren(frag);
   }
 
-  async function loadAssistantState({ open = false } = {}) {
+  async function loadAssistantState({ open = false, offset = proposalOffset } = {}) {
     if (!window.bridge?.assistantState) return null;
     const request = ++stateRequest;
-    const st = await window.bridge.assistantState().catch(() => null);
+    const st = await window.bridge.assistantState(offset).catch(() => null);
     if (!st?.ok || request !== stateRequest) return null;
     latestState = st;
+    const { offset: start = 0, limit = 150, total = 0 } = st.proposalPage || {};
+    const resetScroll = start !== proposalOffset;
+    proposalOffset = start;
+    const pagination = byId('assistantProposalPagination');
+    if (pagination) {
+      pagination.hidden = total <= limit;
+      byId('assistantProposalPageInfo').textContent = `${Math.floor(start / limit) + 1} / ${Math.max(1, Math.ceil(total / limit))} 页 · 筛选当前页`;
+      byId('assistantProposalsPrevious').disabled = start === 0;
+      byId('assistantProposalsNext').disabled = start + limit >= total;
+    }
     for (const prop of st.proposals || []) {
       const receipt = seenThrough.get(prop.id);
       if (receipt && !prop.isNew && prop.seenUpdateCount >= receipt.count) seenThrough.delete(prop.id);
@@ -1232,7 +1204,7 @@
     if (st.traceState) latestTraceState = st.traceState;
     window.syncAssistantConnectorSummary?.(st.connectors);
     if (open || byId('page-assistant')?.classList.contains('active')) {
-      renderTriageList({ preserveScroll: true });
+      renderTriageList({ preserveScroll: !resetScroll });
       renderShadowDrawer();
     }
     return st;
@@ -1241,6 +1213,10 @@
   function bindHandlers() {
     if (initialized) return;
     initialized = true;
+    for (const [id, direction] of [['assistantProposalsPrevious', -1], ['assistantProposalsNext', 1]]) {
+      const button = byId(id);
+      if (button) button.onclick = () => void loadAssistantState({ open: true, offset: proposalOffset + direction * (latestState?.proposalPage?.limit || 150) });
+    }
     const page = byId('page-assistant');
     if (!page) return;
     const listEl = byId('assistantProposalsList');
@@ -1350,6 +1326,51 @@
           btn.disabled = false;
           btn.textContent = '立即触发诊断扫描';
         }
+      };
+    }
+
+    const backfillForm = byId('assistantBackfillForm');
+    const backfillToggle = byId('btnShadowBackfill');
+    if (backfillToggle && backfillForm) {
+      const select = byId('assistantBackfillChat');
+      const fromInput = byId('assistantBackfillFrom');
+      const untilInput = byId('assistantBackfillUntil');
+      const submit = byId('assistantBackfillSubmit');
+      const note = byId('assistantBackfillNote');
+      let available = [];
+      const localValue = (time) => new Date(time - new Date(time).getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+      backfillToggle.onclick = async () => {
+        backfillForm.hidden = !backfillForm.hidden;
+        backfillToggle.setAttribute('aria-expanded', String(!backfillForm.hidden));
+        if (backfillForm.hidden) return;
+        if (!fromInput.value) fromInput.value = localValue(Date.now() - 86_400_000);
+        if (!untilInput.value) untilInput.value = localValue(Date.now());
+        if (available.length) return;
+        submit.disabled = true;
+        note.textContent = '正在读取会话列表…';
+        const result = await window.bridge?.connectorsBlacklistCandidates?.().catch(() => null);
+        available = Array.isArray(result?.chats) ? result.chats : [];
+        const options = available.map((item, index) => new Option(`${item.provider === 'wechat' ? '微信' : 'WhatsApp'} · ${item.chatName}`, String(index)));
+        select.replaceChildren(new Option('请选择会话', ''), ...options);
+        submit.disabled = !options.length;
+        note.textContent = options.length ? '单次最多 7 天，仅更新工作台，不改增量水位。' : '没有可补扫的会话，请先连接数据源。';
+      };
+      backfillForm.onsubmit = async (event) => {
+        event.preventDefault();
+        const selected = select.value === '' ? null : available[Number(select.value)];
+        if (!selected || submit.disabled) return;
+        const from = Math.floor(Date.parse(fromInput.value) / 1000), until = Math.floor(Date.parse(untilInput.value) / 1000);
+        if (!Number.isFinite(from) || !Number.isFinite(until) || from >= until || until - from > 7 * 86400 || until * 1000 > Date.now()) {
+          note.textContent = '请选择有效的历史时间范围，单次不超过 7 天。';
+          return;
+        }
+        submit.disabled = true;
+        note.textContent = '正在补扫指定会话…';
+        try {
+          const result = await window.bridge?.assistantRun?.({ backfill: { provider: selected.provider, chatId: selected.chatId, from, until } }).catch(() => null);
+          note.textContent = result?.ok ? (result.trace?.summaryText || '补扫完成。') : (result?.error || '补扫未完成，请重试。');
+          await loadAssistantState();
+        } finally { submit.disabled = false; }
       };
     }
 

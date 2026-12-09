@@ -789,7 +789,6 @@ function applyStatus(st) {
 
 // ---- 会话 -------------------------------------------------------------------
 const waExpansion = new Map();
-let waViewedUnread = null;
 const waUnreadScope = () => {
   if (latestStatus?.source === 'desktop') {
     const account = latestStatus.me?.wid || latestStatus.readyAt;
@@ -938,6 +937,7 @@ async function refreshChats(force = false, quiet = false) {
       }
       if(!unchanged)renderChatList();
       openFirstWhatsAppChat();
+      updateThreadJumps();
     }
     renderChatProgress();
     if (livePending) void refreshLiveData();
@@ -1002,7 +1002,6 @@ function resetThread() {
     window.ChatsHubThreadTools?.closeDatePopover?.();
   }
   dateJumpPending = false;
-  waViewedUnread = null;
   focusedMessageId = null;
   threadStage = ''; threadComplete = threadContext = threadLoading = focusScrollPending = false;
   $('threadTools').hidden = $('threadCoverage').hidden = $('threadMatch').hidden = true;
@@ -1044,13 +1043,17 @@ function updateThreadJumps() {
     oldest.title = oldestLabel;
     oldest.setAttribute('aria-label', oldestLabel);
   }
-  if (waViewedUnread && waViewedUnread.id === currentChatId && !threadLoading && atUnreadEdge({
+  if (currentChat?.id === currentChatId && !threadLoading && atUnreadEdge({
     visible:currentPage === 'chats' && !$('waWorkspace').hidden && !document.hidden && !isSummaryPaneActive('whatsapp'),
     focused:document.hasFocus(), blocked:!!document.querySelector('dialog[open]'),
     historical:threadContext, filtered:false, height:list.clientHeight, below,
-  }) && conversationUnread.read(waUnreadScope(),waViewedUnread,currentChat)) {
-    clearConversationBadge($('chatList'),currentChatId);
-    updateConversationNavUnread('whatsapp', waUnreadScope(), allChats);
+  })) {
+    const sample = unreadSnapshot(currentChat);
+    if (conversationUnread.count(waUnreadScope(), currentChat) > 0 && coversUnreadSnapshot(sample, currentMessages)
+      && conversationUnread.read(waUnreadScope(), sample, currentChat)) {
+      clearConversationBadge($('chatList'),currentChatId);
+      updateConversationNavUnread('whatsapp', waUnreadScope(), allChats);
+    }
   }
 }
 
@@ -1464,7 +1467,6 @@ async function loadMessages(chat, live = false, refId = null) {
   threadLoading = true;
   if (!live) {
     waMessageEdge.pause();
-    waViewedUnread = null;
     currentMessages = [];
     threadComplete = false;
     waHistoryOffset = 0; waHistoryFailed = false; waHistoryLimited = false;
@@ -1540,8 +1542,6 @@ async function loadMessages(chat, live = false, refId = null) {
     threadStage = '';
     // Use cached rows older than the live boundary; the live page wins on overlaps.
     const next = r.messages || [];
-    const unread = unreadSnapshot(currentChat);
-    waViewedUnread = coversUnreadSnapshot(unread,next) ? unread : null;
     if(live) {
       const previous=currentMessages;
       const ids=new Set(previous.map(m=>m.id).filter(Boolean));
@@ -1611,8 +1611,6 @@ async function refreshLiveData(event) {
       await refreshChats(false,true);
       if(!currentChat||revision!==latestStatus?.readyAt||activeId!==currentChatId||threadContext)continue;
       if(applied){
-        const unread=unreadSnapshot(currentChat);
-        if(coversUnreadSnapshot(unread,deltas.map(({item})=>item)))waViewedUnread=unread;
         updateThreadJumps();
       }
       const desktopThreadChanged = latestStatus?.source === 'desktop' && previousChat
@@ -1963,6 +1961,13 @@ async function loadWaBrowserOptions() {
 }
 
 function bindEvents() {
+  $('waMarkAllRead').onclick = () => {
+    const scope = waUnreadScope();
+    if (!scope) return;
+    conversationUnread.readAll(scope, allChats);
+    updateConversationNavUnread('whatsapp', scope, allChats);
+    renderChatList();
+  };
   const mac = window.bridge.platform === 'darwin';
   for (const id of ['btnChatOpenPermission', 'btnOpenFullDiskAccess', 'desktopPermissionHint']) $(id).hidden = !mac;
   if (!mac) $('btnProbeDesktop').textContent = '重新检测';

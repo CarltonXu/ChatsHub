@@ -925,13 +925,11 @@ button.access-action[data-action='revoke']:hover:not(:disabled) { background: va
 .shadow-sublist { display: grid; gap: 3px; margin-top: 4px; padding-left: 8px; border-left: 2px solid var(--line); }
 .shadow-subitem { font-size: 11.5px; color: var(--ink-soft); line-height: 1.4; overflow-wrap: anywhere; }
 .shadow-subitem.is-dropped { color: var(--amber); }
-.shadow-audit { display: grid; gap: 8px; border-top: 1px solid var(--line); padding-top: 9px; font-size: 12px; }
-.shadow-audit-rows { display: grid; gap: 8px; }
-.shadow-audit-row { display: grid; gap: 3px; border-inline-start: 2px solid var(--line); padding-inline-start: 9px; min-width: 0; }
-.shadow-audit-message, .shadow-audit-step { margin: 0; overflow-wrap: anywhere; }
-.shadow-audit-message { white-space: pre-wrap; }
-.shadow-audit-step { color: var(--ink-soft); }
-.shadow-audit > button { justify-self: start; min-height: 28px; }
+.shadow-subitem { white-space: pre-wrap; }
+.shadow-backfill { display: flex; align-items: end; gap: 8px; flex-wrap: wrap; border-block-start: 1px solid var(--line); padding-block: 10px; }
+.shadow-backfill label { display: grid; gap: 4px; min-width: 0; font-size: 12px; }
+.shadow-backfill select { max-width: 240px; }
+.shadow-backfill .hint { flex-basis: 100%; margin: 0; }
 .assistant-shell { display: flex; flex-direction: column; gap: 14px; flex: 1 1 auto; min-height: 0; }
 .assistant-master-detail { display: grid; grid-template-columns: var(--assistant-rail-width, clamp(296px, 27vw, 356px)) minmax(0, 1fr); gap: 16px; align-items: stretch; flex: 1 1 auto; min-height: 0; }
 .assistant-proposals-pane,

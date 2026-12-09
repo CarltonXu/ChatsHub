@@ -41,13 +41,14 @@ function bindWechat() {
       renderWxSubtitle(chat, r.members.length);
     }
   }
-  let viewedUnread = null, historyWindow=false;
+  let historyWindow=false;
   let profile, profileRequest, loadingThread = false, liveTimer, liveRunning = false, liveQueued = false;
-  let liveDelay=350, liveCanRetry=false, liveListTimer, liveRevision=0, liveFailures=0;
+  let liveDelay=350, liveCanRetry=false, liveListTimer, liveFailures=0;
   const mediaCache=createWechatPreviewCache(), avatarLoads=new Map(), avatarNodes=new Map();
   const sameWxChatRow = (a, b) => !!a && !!b && a.id === b.id && a.name === b.name && !!a.isGroup === !!b.isGroup
     && (a.unreadCount || 0) === (b.unreadCount || 0) && (a.lastMessageTime || 0) === (b.lastMessageTime || 0)
     && (a.lastMessageId || null) === (b.lastMessageId || null) && (a.avatarUrl || null) === (b.avatarUrl || null)
+    && a.lastMessageKey === b.lastMessageKey && a.lastMessageIdentity === b.lastMessageIdentity && a.lastMessageServerIdentity === b.lastMessageServerIdentity
     && (a.lastMessage?.body || '') === (b.lastMessage?.body || '') && (a.lastMessage?.type || null) === (b.lastMessage?.type || null)
     && !!a.lastMessage?.fromMe === !!b.lastMessage?.fromMe && (a.lastMessage?.senderName || null) === (b.lastMessage?.senderName || null);
   let pendingAvatars=new Set(),avatarRequest,avatarRevision=0,mediaRevision=0;
@@ -494,12 +495,17 @@ function bindWechat() {
     button.hidden = !selected || !stream.clientHeight || !historyWindow&&!away;
     button.title = label;
     button.setAttribute('aria-label', label);
-    if (viewedUnread && viewedUnread.id === selected?.id && !loadingThread && atUnreadEdge({
+    if (selected && !loadingThread && atUnreadEdge({
       visible:visible() && (typeof isSummaryPaneActive !== 'function' || !isSummaryPaneActive('wechat')), focused:document.hasFocus(), blocked:!!document.querySelector('dialog[open]'),
       historical:historyWindow, filtered:false, height:stream.clientHeight, below,
-    }) && conversationUnread.read(unreadScope(),viewedUnread,wxRows.get(selected.id))) {
-      clearConversationBadge(list,selected.id);
-      updateConversationNavUnread('wechat', unreadScope(), [...wxRows.values()]);
+    })) {
+      const row = wxRows.get(selected.id);
+      const sample = unreadSnapshot(row);
+      if (conversationUnread.count(unreadScope(), row) > 0 && coversUnreadSnapshot(sample, [...seen.values()])
+        && conversationUnread.read(unreadScope(), sample, row)) {
+        clearConversationBadge(list,selected.id);
+        updateConversationNavUnread('wechat', unreadScope(), [...wxRows.values()]);
+      }
     }
   }
   const applyMessageFilter = () => {
@@ -1312,7 +1318,7 @@ function bindWechat() {
     updateConversationNavUnread('wechat', null, []);
     mediaRevision++;mediaCache.clear();searchThumbCache.clear();avatarRevision++;chatAvatarObserver.disconnect();pendingAvatars.clear();avatarLoads.clear();avatarNodes.clear();avatarRequest=null;
     clearTimeout(liveTimer); clearTimeout(liveListTimer); liveTimer=liveListTimer=null; liveQueued=false; liveCanRetry=false; loadingThread=false;
-    loadedConnection = null; chatLoad = null; sourceRun++; messageRun++; selected = null; nextMessage = null; retryOffset = null; viewedUnread = null; historyWindow=false;
+    loadedConnection = null; chatLoad = null; sourceRun++; messageRun++; selected = null; nextMessage = null; retryOffset = null; historyWindow=false;
     edge.pause(); list.replaceChildren(); stack.replaceChildren(); seen.clear(); threadCache.clear(); wxGroupCountCache.clear(); chatTotal = 0; wxRows.clear(); categoryCounts = null; wxExpansion.clear();
     wx.classList.remove('is-reading');
     setAvatar($('wxThreadAvatar'), '聊'); renderWxSubtitle(null, null, '只读浏览');
@@ -1364,6 +1370,7 @@ function bindWechat() {
         applyChatsFilter();
         loadedConnection = connection;
         openFirstWechatChat();
+        updateLatestJump();
       } catch { if (current() && !quiet) $('wxChatNote').textContent = '会话读取失败，请点击刷新重试。'; }
       finally { if (current()) { chatLoad = null; $('wxRefreshChats').disabled = !status?.connected; } }
     });
@@ -1791,7 +1798,7 @@ function bindWechat() {
     if(previous&&previous!==chat.id)rememberThread(connection,previous);
     const run=++messageRun;
     historyWindow=true;loadingThread=false;liveQueued=liveCanRetry=false;
-    clearTimeout(liveTimer);liveTimer=null;retryOffset=null;viewedUnread=null;
+    clearTimeout(liveTimer);liveTimer=null;retryOffset=null;
     edge.pause();clearMedia();selected=chat;seen=new Map();
     nextMessage=result.nextAnchor||null;
     stack.replaceChildren(...reconcileRecalls(result.messages).map(m=>messageBubble(chat,m)));
@@ -1818,8 +1825,6 @@ function bindWechat() {
     if (!status?.connected || !connection) return;
     if (!offset && typeof closeSummaryPane === 'function') closeSummaryPane();
     const run = ++messageRun;
-    const unread = !offset ? unreadSnapshot(wxRows.get(c.id)) : null;
-    if (!offset) viewedUnread = null;
     loadingThread = true;
     if (offset) edge.pause();
     const current = () => run === messageRun && connection === status?.connectionId;
@@ -1905,7 +1910,6 @@ function bindWechat() {
       applyMessageFilter();
       if (offset) stream.scrollTop = top + stream.scrollHeight - before;
       else edge.follow();
-      if (!offset && coversUnreadSnapshot(unread,r.messages)) viewedUnread = unread;
       rememberThread(connection, c.id);
       void hydrateThreadAvatars(c, [...seen.values()].filter((message) => !message.avatarUrl), connection, run);
       if (!r.messages.length && !seen.size) $('wxMessageNote').textContent = '本机数据库未返回此会话的消息。可刷新会话列表或重新连接微信后重试。';
@@ -2124,22 +2128,22 @@ function bindWechat() {
   async function refreshLive() {
     if (!visible() || !status?.connected || historyWindow || loadingThread || liveRunning) return;
     liveRunning=true;liveQueued=false;
-    const retry=liveCanRetry, revision=++liveRevision;liveCanRetry=false;
+    const retry=liveCanRetry;liveCanRetry=false;
     const c=selected, connection=status.connectionId, run=messageRun;
     const current=()=>visible()&&connection===status?.connectionId&&run===messageRun;
     let found=false;
     try {
       if(!c){void refreshLiveList();return;}
-      const incoming=new Map(), before=unreadSnapshot(wxRows.get(c.id));
-      let offset=0,firstPageNext=null,latestRows=[],listRefresh;
+      const incoming=new Map();
+      let offset=0,firstPageNext=null;
       for(;;){
         // Queue the current conversation read first. List metadata never gates painting.
         const request=window.bridge.wxMessages(c.id,offset,connection,20,undefined,true);
-        if(!offset)listRefresh=Promise.resolve(refreshLiveList());
+        if(!offset)void refreshLiveList();
         const r=await request;
         if(!current())return;
         if(!r.ok)throw new Error('live_read_failed');
-        if(!offset){firstPageNext=pageAnchor(r);latestRows=r.messages;}
+        if(!offset)firstPageNext=pageAnchor(r);
         for(const m of r.messages)if(!seen.has(m.id))incoming.set(m.id,m);
         if(!seen.size||r.messages.some(m=>seen.has(m.id))||r.nextOffset==null)break;
         if(!r.messages.length||!Number.isSafeInteger(r.nextOffset)||r.nextOffset<=offset||r.nextOffset>100000)throw new Error('live_invalid_offset');
@@ -2177,18 +2181,7 @@ function bindWechat() {
           $('wxExport').disabled = false;
           updateLatestJump();
         }
-      if(current()){
-        viewedUnread=coversUnreadSnapshot(before,latestRows)?before:null;
-        updateLatestJump();
-      }
-      void listRefresh?.then(()=>{
-        if(!current()||loadingThread||revision!==liveRevision)return;
-        const sample=unreadSnapshot(wxRows.get(c.id));
-        // A later list reply may describe messages not yet in the earlier DB page.
-        // Accept exact IDs, or a strictly later message time for timestamp-only snapshots.
-        const proven=sample?.exact||sample?.identity?coversUnreadSnapshot(sample,latestRows):sample?.count&&sample.time>0&&latestRows.some(m=>Number(m.timestamp)>sample.time);
-        if(proven){viewedUnread=sample;updateLatestJump();}
-      });
+      if(current())updateLatestJump();
     } catch {
       liveFailures++;
       if (current() && liveFailures >= 3 && !$('wxMessageNote').textContent) {
@@ -2450,6 +2443,14 @@ function bindWechat() {
     if (event.deltaY < 0 && stream.scrollTop <= 4) loadEarlier(true);
   }, { passive: true });
   $('wxBrowse').onclick = () => openWechat({ remember:true });
+  $('wxMarkAllRead').onclick = () => {
+    const scope = unreadScope();
+    if (!scope) return;
+    const rows = [...wxRows.values()];
+    conversationUnread.readAll(scope, rows);
+    updateConversationNavUnread('wechat', scope, rows);
+    applyChatsFilter();
+  };
   $('chatWx').onclick = $('chatWxInWx').onclick = () => {
     const first = wx.hidden;
     if (first) {

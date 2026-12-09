@@ -1191,9 +1191,9 @@ function registerIpc() {
     }
   }, { ok: false });
 
-  handleMain('bridge:assistant-state', async () => {
+  handleMain('bridge:assistant-state', async (_event, offset) => {
     const { proactiveEngine: eng } = await ensureAssistant();
-    return eng.getWorkspaceState();
+    return eng.getWorkspaceState(offset);
   }, { ok: false });
   handleMain('bridge:assistant-mark-seen', async (_event, id, throughCount) => {
     const { assistantStore: store } = await ensureAssistant();
@@ -1202,10 +1202,6 @@ function registerIpc() {
   handleMain('bridge:assistant-trace', async () => {
     const { proactiveEngine: eng } = await ensureAssistant();
     return eng.getTraceState();
-  }, { ok: false });
-  handleMain('bridge:assistant-trace-items', async (_event, id, offset) => {
-    const { assistantStore: store } = await ensureAssistant();
-    return store.listTraceItems(id, offset);
   }, { ok: false });
   handleMain('bridge:assistant-run', async (_event, opts) => {
     const { proactiveEngine: eng } = await ensureAssistant();
@@ -1226,9 +1222,19 @@ function registerIpc() {
   handleMain('bridge:assistant-approve', async (_event, id, overrides) => {
     const { proactiveEngine: eng } = await ensureAssistant();
     try {
-      return await eng.approveProposal(id, overrides || {});
+      const options = { ...overrides, resetUncertainDelivery: false };
+      if (overrides?.resetUncertainDelivery === true) {
+        const confirmation = await dialog.showMessageBox(mainWindow, {
+          type: 'warning', message: '确认目标应用中没有重复记录？',
+          detail: '上次写入可能已成功。只有确认目标应用中没有对应记录后，才应重新写入。',
+          buttons: ['取消', '已核对，重新写入'], defaultId: 0, cancelId: 0,
+        });
+        if (confirmation.response !== 1) return { ok: false, cancelled: true };
+        options.resetUncertainDelivery = true;
+      }
+      return await eng.approveProposal(id, options);
     } catch (e) {
-      return { ok: false, error: e?.message || '执行批准动作失败。' };
+      return { ok: false, needsDeliveryCheck: e?.code === 'delivery_uncertain', error: e?.message || '执行批准动作失败。' };
     }
   }, { ok: false });
   handleMain('bridge:assistant-undo', async (_event, id) => {

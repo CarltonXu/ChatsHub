@@ -875,6 +875,7 @@ function decodeGatekeeperResponse(raw, evidence, existingIds = new Set()) {
     ignoredNoiseCount: Math.max(Number(parsed?.ignoredNoiseCount || 0), droppedRefList.length, dropped.length),
     dropped,
     events,
+    explicitlyEmpty: !parsed.events.length && !droppedByRef.size,
   };
 }
 
@@ -884,6 +885,8 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
   let liveDebounceTimer = null;
   let runningTrace = null;
   let pendingTrigger = null;
+  let followupRun = null;
+  const deliveryJobs = new Map();
   const pendingProviders = new Set();
   const completionSyncs = new Map();
   const completable = ACTIVE_PROPOSAL_STATUSES;
@@ -914,6 +917,53 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
       await connectors?.appendOutcomeNote?.(saved.externalRef, `${progressPrefix} ${patch.payload.resolutionNote}`).catch(() => {});
     }
     return saved;
+  }
+
+  async function retryChangedProposal(previous, entries, retain) {
+    const current = await assistantStore.getProposal(previous.id);
+    if (!current || !completable.has(current.status)) return false;
+    const pending = entries.filter((entry) => !shareExactEvidence(current, { evidence: [entry] }));
+    if (pending.length) retain(pending);
+    return pending.length > 0;
+  }
+
+  async function deliverProposal(id, overrides, status) {
+    if (deliveryJobs.has(id)) return deliveryJobs.get(id);
+    const job = (async () => {
+      const proposal = await assistantStore.getProposal(id);
+      if (!proposal) throw new Error('找不到该事件。');
+      if (!completable.has(proposal.status)) throw new Error('已完结或忽略的事项不能写入外部应用。');
+      if (proposal.externalRef?.externalId) return proposal;
+      let delivery = await assistantStore.getDelivery(id);
+      if (delivery && !delivery.result && overrides.resetUncertainDelivery === true) {
+        await assistantStore.clearDelivery(id);
+        delivery = null;
+      }
+      let result = delivery?.result;
+      if (delivery && !result) throw Object.assign(new Error('上次外部写入结果未知。为避免重复，未再次写入；请先在目标应用核对。'), { code: 'delivery_uncertain' });
+      const payload = { ...proposal.payload };
+      for (const field of ['title', 'startIso', 'endIso', 'dueIso']) if (overrides[field]) payload[field] = overrides[field];
+      if (!result) {
+        connectors.validateDelivery?.({ ...proposal, payload }, overrides);
+        if (!await assistantStore.reserveDelivery(id)) throw new Error('该事项已在写入或等待核对。');
+        let ref;
+        try { ref = await connectors.execute({ ...proposal, payload }, overrides); }
+        catch (cause) { throw Object.assign(new Error(`无法确认外部写入结果，请先核对目标应用。${cause?.message || ''}`, { cause }), { code: 'delivery_uncertain' }); }
+        if (!ref?.externalId) throw Object.assign(new Error('外部应用没有返回记录 ID，请先核对目标应用。'), { code: 'delivery_uncertain' });
+        result = { ref, status, title: overrides.title, summary: overrides.summary, payload };
+        await assistantStore.saveDelivery(id, result);
+      }
+      const sameRevision = !delivery;
+      const updated = await assistantStore.updateProposal(id, {
+        status: result.status, externalRef: result.ref,
+        ...(sameRevision ? { title: result.title, summary: result.summary, payload: result.payload } : {}),
+      }, { expected: proposal });
+      if (!updated) throw new Error('外部已写入，但事项同时发生了变化；已保留外部记录引用，不会重复创建。');
+      await assistantStore.clearDelivery(id);
+      return updated;
+    })();
+    deliveryJobs.set(id, job);
+    try { return await job; } finally { deliveryJobs.delete(id); }
   }
   let traceBuffer = [];
   let recentIdleTraces = [];
@@ -990,11 +1040,12 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
 
   const isBlacklisted = (provider, chatId) => !!connectors?.isBlacklisted?.(provider, chatId);
 
-  async function collectRecentThreads({ days = 4, maxChats = 16, watermark = 0, coverage = [] } = {}) {
-    const sinceTs = Math.floor(Date.now() / 1000) - days * 86400;
+  async function collectRecentThreads({ days = 4, maxChats = 16, watermark = 0, coverage = [], backfill } = {}) {
+    const sinceTs = backfill?.from ?? Math.floor(Date.now() / 1000) - days * 86400;
     const threads = [];
     let skippedBlacklist = 0;
     for (const [provider, source] of [['wechat', getWechat?.()], ['whatsapp', getWhatsapp?.()]]) {
+      if (backfill && provider !== backfill.provider) continue;
       if (!source?.service || (provider === 'wechat' && !source.service.ready?.())) {
         coverage.push({ provider, stage: 'S1', outcome: 'offline', reason: '来源未连接，未读取会话。' });
         continue;
@@ -1005,13 +1056,15 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
         const listing = wechat ? await source.service.conversations('all', 0, { includeAvatars: false, refresh: true })
           : await source.service.readChats('all', undefined, { preferCache: false, liveIndex: true, recentOnly: true });
         if (!Array.isArray(listing?.chats)) throw new Error('conversation_list_failed');
+        const chats = backfill ? listing.chats.filter((chat) => chat.id === backfill.chatId) : listing.chats;
+        if (backfill && !chats.length) coverage.push({ provider, stage: 'S2', outcome: 'error', reason: '当前连接找不到指定会话。' });
         const eligible = [];
-        for (const chat of listing.chats) {
+        for (const chat of chats) {
           const item = { provider, chatName: chat.name || chat.id, stage: 'S2' };
           if (isBlacklisted(provider, chat.id)) {
             skippedBlacklist++;
             coverage.push({ ...item, outcome: 'blocked', reason: '会话在排除名单中，未读取原文。' });
-          } else if (chat.lastMessageTime && chat.lastMessageTime < sinceTs) {
+          } else if (!backfill && chat.lastMessageTime && chat.lastMessageTime < sinceTs) {
             coverage.push({ ...item, outcome: 'outside', reason: `会话最近活动不在本轮 ${days} 天扫描范围，未读取原文。` });
           } else eligible.push(chat);
         }
@@ -1020,17 +1073,28 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
         for (const [index, chat] of eligible.entries()) {
           const item = { provider, chatName: chat.name || chat.id, stage: 'S2' };
           if (index >= maxChats) { coverage.push({ ...item, outcome: 'deferred', reason: '本轮读取配额已满，等后续轮次。' }); continue; }
-          const saved = edges.get(chatWatermarkKey(provider, chat.id));
-          const edge = { time: Math.max(watermark, saved?.time || 0), ids: saved?.time >= watermark ? saved.ids : null };
-          const rows = new Map();
-          let offset = 0, complete = false, failed = false, alias = '';
+          const scope = chatWatermarkKey(provider, chat.id);
+          const saved = edges.get(scope);
+          const edge = { time: Math.max(watermark, saved?.time || 0), ids: saved?.time >= watermark ? saved.ids : null, receiptsReady: !!saved?.receiptsReady };
+          const floor = backfill ? sinceTs : edge.time > 0 ? Math.max(sinceTs, edge.time - 30 * 60) : sinceTs;
+          const upper = backfill?.until ?? Number.MAX_SAFE_INTEGER;
+          const backlogKey = backfill ? `${scope}:backfill:${sinceTs}:${upper}` : scope;
+          const savedBacklog = await assistantStore.getScanBacklog(backlogKey);
+          const resume = savedBacklog?.account === String(source.account || source.readyAt || '') && savedBacklog.edgeTime === edge.time ? savedBacklog : null;
+          const rows = new Map((resume?.rows || []).map((entry) => [String(entry.id), entry]));
+          let offset = 0, cursor = null, complete = false, failed = false, alias = resume?.alias || '', head = resume?.head || [];
           for (let page = 0; page < 6; page++) {
-            const result = await (wechat ? source.service.messages(chat.id, 80, offset, { includeAvatars: false })
-              : source.service.readMessages(chat.id, 80, { recentOnly: true, historyOffset: offset })).catch(() => null);
+            const range = backfill ? { from: sinceTs, until: upper + 1 } : undefined;
+            const result = await (wechat ? source.service.messages(chat.id, 80, offset, { includeAvatars: false, ...(cursor ? { anchor: cursor } : {}), range })
+              : source.service.readMessages(chat.id, 80, { recentOnly: true, historyOffset: offset, range })).catch(() => null);
             if (!result?.ok || !Array.isArray(result.messages)) { failed = true; break; }
             alias ||= result.chat?.selfName || '';
             for (const entry of result.messages) {
-              if (entry.id) rows.set(String(entry.id), entry);
+              if (entry.id) rows.set(String(entry.id), { id: entry.id, timestamp: entry.timestamp, type: entry.type,
+                senderName: entry.senderName, fromMe: entry.fromMe, mentionedMe: didMentionMe(entry, { selfId: wechat ? '' : source.account }),
+                body: evidenceText(entry).slice(0, 32000), ...(entry.attachment?.name ? { attachment: { name: entry.attachment.name } } : {}),
+                quote: entry.quote ? { targetId: entry.quote.targetId, targetServerId: entry.quote.targetServerId,
+                  stanzaId: entry.quote.stanzaId, text: String(entry.quote.text || '').slice(0, 600) } : undefined });
               else {
                 const text = evidenceText(entry);
                 coverage.push({ ...item, sender: entry.senderName, timestamp: entry.timestamp, text: text.slice(0, 32000),
@@ -1040,15 +1104,34 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
             const next = wechat && result.nextOffset !== undefined ? result.nextOffset
               : result.complete === true || result.messages.length < 80 ? null : offset + result.messages.length;
             const oldest = Math.min(Infinity, ...result.messages.map((entry) => Number(entry.timestamp || 0)).filter((time) => time > 0));
-            if (next == null || oldest < Math.max(sinceTs, edge.time)) { complete = true; break; }
-            if (!Number.isSafeInteger(next) || next <= offset) { failed = true; break; }
+            if (oldest < floor) { complete = true; break; }
+            if (result.historyLimited && result.messages.length < 80) { failed = true; break; }
+            if (next == null) { complete = true; break; }
+            if (!cursor && (!Number.isSafeInteger(next) || next <= offset)) { failed = true; break; }
+            if (page === 0) {
+              const newestFirst = [...result.messages].sort((left, right) => right.timestamp - left.timestamp).map((entry) => String(entry.id));
+              const overlap = resume?.head?.findIndex((id) => newestFirst.includes(id)) ?? -1;
+              if (resume?.offset && overlap >= 0) {
+                const shift = newestFirst.indexOf(resume.head[overlap]) - overlap;
+                offset = Math.max(next, resume.offset + shift);
+                cursor = resume.cursor || null;
+                head = newestFirst;
+                continue;
+              }
+              head = newestFirst;
+            }
             offset = next;
+            cursor = wechat ? result.nextAnchor || null : null;
           }
+          if (!complete) await assistantStore.saveScanBacklog(backlogKey, { account: String(source.account || source.readyAt || ''), edgeTime: edge.time,
+            offset, cursor, head, alias, rows: [...rows.values()] });
           coverage.push({ ...item, outcome: failed ? 'error' : complete ? 'read' : 'deferred',
-            reason: failed ? `读取失败，已读 ${rows.size} 条；未推进水位。` : complete ? `已读 ${rows.size} 条，读到范围或水位边界。` : `已读 ${rows.size} 条但分页仍未抵达水位，未推进水位。` });
+            reason: failed ? `读取失败，已保留 ${rows.size} 条及分页断点；未推进水位。` : complete ? `已读 ${rows.size} 条，读到范围或水位边界。` : `已保留 ${rows.size} 条；下轮从断点继续，不推进水位。` });
           const selfNames = [...new Set([alias, chat.selfName, wechat ? profile?.name : source.pushname].map((name) => String(name || '').trim()).filter(Boolean))];
           const selfId = wechat ? '' : String(source.account || '');
-          threads.push({ provider, connection: source.readyAt, chatId: chat.id, chatName: item.chatName, edge, complete, sinceTs, checkedAt: saved?.checkedAt || 0,
+          const receipts = await assistantStore.listScanReceipts(scope, floor, upper);
+          threads.push({ provider, connection: source.readyAt, chatId: chat.id, chatName: item.chatName, edge, complete, sinceTs, floor, upper,
+            scope, backlogKey, receipts, backfill: !!backfill, checkedAt: saved?.checkedAt || 0,
             isGroup: typeof chat.isGroup === 'boolean' ? chat.isGroup : /@(?:chatroom|g\.us)$/.test(chat.id), selfNames, selfId,
             messages: [...rows.values()].map((entry) => ({ ...entry, id: String(entry.id), mentionsMe: didMentionMe(entry, { selfNames, selfId }) })) });
         }
@@ -1061,6 +1144,14 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
   const isNewAtEdge = (entry, edge) => Number(entry.timestamp || 0) > edge.time
     || (Number(entry.timestamp || 0) === edge.time && edge.time > 0 && Array.isArray(edge.ids) && !edge.ids.includes(entry.id));
   const auditKey = (entry) => JSON.stringify([entry.provider, entry.chatId, String(entry.id)]);
+  const isScanCandidate = (entry, thread) => {
+    const time = Number(entry.timestamp || 0);
+    if (!time || time < thread.floor || time > thread.upper) return false;
+    const receipt = thread.receipts.get(entry.id);
+    if (thread.backfill) return !['created', 'merged'].includes(receipt);
+    if (receipt) return receipt === 'retry';
+    return thread.edge.receiptsReady || isNewAtEdge(entry, thread.edge);
+  };
 
   function buildPerChatBuckets(threads = [], radarItemsAfterWm = [], { strictSelfOnly = false, existingOpen = [], record } = {}) {
     const radarByChat = new Map();
@@ -1082,7 +1173,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
       for (const m of sorted) {
         const txt = evidenceText(m);
         if (!txt) {
-          if (isNewAtEdge(m, thread.edge)) record({ ...m, provider: thread.provider, chatId: thread.chatId }, 'S3', 'filtered', '消息没有可用于研判的正文或附件说明。');
+          if (isScanCandidate(m, thread)) record({ ...m, provider: thread.provider, chatId: thread.chatId }, 'S3', 'filtered', '消息没有可用于研判的正文或附件说明。');
           continue;
         }
         const entry = {
@@ -1100,8 +1191,8 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
           text: txt,
           ...(m.type === 'image' ? { type: 'image' } : {}),
         };
-        if (entry.timestamp >= thread.sinceTs && isNewAtEdge(entry, thread.edge)) rawNew.push(entry);
-        else rawBefore.push(entry);
+        if (isScanCandidate(entry, thread)) rawNew.push(entry);
+        else if (entry.timestamp <= thread.upper) rawBefore.push(entry);
       }
 
       // Include any radar hit for this chat that wasn't already captured in rawNew
@@ -1216,7 +1307,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
     return candidates;
   }
 
-  async function applyAutoPolicies(proposals = []) {
+  async function applyAutoPolicies(proposals = [], record = () => {}) {
     const connState = connectors?.status?.()?.connectors || {};
     const autoResults = [];
     for (const prop of proposals) {
@@ -1227,16 +1318,30 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
       if (!policy?.enabled || !policy?.authorized || policy?.mode !== 'auto_high_confidence') continue;
       if (prop.confidence < 0.85) continue;
       try {
-        const externalRef = await connectors.execute(prop, { connector: targetConnector });
-        const updated = await assistantStore.updateProposal(prop.id, { status: 'auto_executed', externalRef });
+        const updated = await deliverProposal(prop.id, { connector: targetConnector }, 'auto_executed');
         autoResults.push(updated);
-      } catch { /* keep pending on connector failure */ }
+      } catch (error) { prop.evidence.forEach((entry) => record(entry, 'S6', 'error', error.message || '外部联动失败。')); }
     }
     return autoResults;
   }
 
-  async function runCycle({ days = 3, force = false, trigger = 'manual' } = {}) {
-    if (inflight) return inflight;
+  async function runCycle({ days = 3, force = false, trigger = 'manual', backfill } = {}) {
+    if (backfill) {
+      const now = Math.floor(Date.now() / 1000);
+      if (!['wechat', 'whatsapp'].includes(backfill.provider) || typeof backfill.chatId !== 'string' || !backfill.chatId.trim()
+        || backfill.chatId.length > 512 || !Number.isSafeInteger(backfill.from) || !Number.isSafeInteger(backfill.until)
+        || backfill.from <= 0 || backfill.from >= backfill.until || backfill.until > now || backfill.until - backfill.from > 7 * 86400) {
+        throw new Error('请选择会话以及不超过 7 天的有效补扫时间范围。');
+      }
+      if (isBlacklisted(backfill.provider, backfill.chatId)) throw new Error('该会话在排除名单中，不会补扫。');
+      if (inflight) throw new Error('当前正在扫描，请等待本轮结束后再补扫。');
+      trigger = 'conversation_backfill';
+      force = true;
+    }
+    if (inflight) {
+      followupRun = { days, force: force || !!followupRun?.force, trigger };
+      return inflight;
+    }
     inflight = (async () => {
       await ensureTracesHydrated();
       const startedAt = Date.now();
@@ -1255,7 +1360,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
         status: 'running',
         summaryText: '正在采集微信与 WhatsApp 会话并检查水位线…',
         stages: [
-          { key: 'S1', name: '监听捕获', state: 'ok', detail: `触发：${trigger}${force ? '（手动增量诊断）' : ''}` },
+          { key: 'S1', name: '监听捕获', state: 'ok', detail: backfill ? '指定会话补扫，不改增量水位' : `触发：${trigger}${force ? '（手动增量诊断）' : ''}` },
           { key: 'S2', name: '范围与水位', state: 'running', detail: '正在扫描活跃会话…' },
           { key: 'S3', name: '初筛命中', state: 'pending', detail: '等待筛选' },
           { key: 'S4', name: 'AI 研判', state: 'pending', detail: '等待进入大模型' },
@@ -1271,20 +1376,29 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
         const item = messagesAudit.get(auditKey(entry));
         if (item) item.steps.push({ stage, outcome, reason });
       };
-      const saveAudit = async () => {
-        const items = [...coverage, ...messagesAudit.values()];
-        trace.auditCount = items.length;
-        try { await assistantStore.saveTrace(trace, items); }
-        catch {
-          trace.auditUnavailable = true;
-          await assistantStore.saveTrace(trace).catch(() => {});
+      const saveStageDetails = async () => {
+        const limit = 12;
+        const priority = { error: 0, created: 1, merged: 1, synced: 1, blocked: 2, hit: 2, deferred: 3, filtered: 4 };
+        for (const stage of trace.stages) {
+          const rows = [];
+          for (const item of coverage) if (item.stage === stage.key && ['blocked', 'error', 'deferred'].includes(item.outcome)) rows.push(item);
+          for (const item of messagesAudit.values()) {
+            const steps = item.steps.filter((step) => step.stage === stage.key && !['background', 'outside', 'read', 'submitted', 'rule'].includes(step.outcome));
+            if (steps.length) rows.push({ ...steps.at(-1), provider: item.provider, chatName: item.chatName, sender: item.sender, timestamp: item.timestamp, text: item.text.slice(0, 500) });
+          }
+          if (rows.length) {
+            rows.sort((left, right) => (priority[left.outcome] ?? 5) - (priority[right.outcome] ?? 5));
+            stage.messages = rows.slice(0, limit);
+            stage.omittedMessages = Math.max(0, rows.length - limit);
+          }
         }
+        await assistantStore.saveTrace(trace).catch(() => {});
       };
       runningTrace = trace;
       emitTraceUpdate();
 
       try {
-        if (connectors?.appendOutcomeNote) {
+        if (!backfill && connectors?.appendOutcomeNote) {
           const pendingSyncs = await assistantStore.listProposals({ completionSyncPending: true, limit: 5 });
           for (const proposal of pendingSyncs) await syncCompletion(proposal);
         }
@@ -1299,26 +1413,32 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
         });
 
         const [{ threads, skippedBlacklist }, ignoredPatterns] = await Promise.all([
-          collectRecentThreads({ days, maxChats: 16, watermark, coverage }),
+          collectRecentThreads({ days, maxChats: 16, watermark, coverage, backfill }),
           assistantStore.listIgnoredPatterns(10).catch(() => []),
         ]);
+        const completeThreads = threads.filter((thread) => thread.complete);
+        const catalog = await assistantStore.listProposalCatalog(completeThreads);
+        if (backfill) for (const thread of completeThreads) {
+          for (const proposal of catalog) for (const entry of proposal.evidence) {
+            if (entry.provider === thread.provider && entry.chatId === thread.chatId) thread.receipts.set(entry.id, 'merged');
+          }
+        }
 
         for (const thread of threads) for (const message of thread.messages) {
           const entry = { ...message, provider: thread.provider, chatId: thread.chatId };
           const text = evidenceText(message);
           messagesAudit.set(auditKey(entry), { provider: thread.provider, chatName: thread.chatName, id: message.id,
             sender: message.fromMe ? '我' : message.senderName || '未知发言人', timestamp: message.timestamp,
-            text: text.slice(0, 32000), ...(text.length > 32000 ? { truncated: true } : {}), steps: [] });
+            text: text.slice(0, 500), steps: [] });
           if (!thread.complete) record(entry, 'S2', 'deferred', '读取未覆盖本轮水位，保留待重扫，不推进水位。');
           else if (!message.timestamp) record(entry, 'S2', 'filtered', '原始记录没有可用时间戳，无法判断是否是新增。');
-          else if (message.timestamp < thread.sinceTs) record(entry, 'S2', 'outside', '原消息早于本轮日期范围。');
-          else if (!isNewAtEdge(message, thread.edge)) record(entry, 'S2', 'background', '已过检查点；仅作为上下文，不重复触发。');
+          else if (message.timestamp < thread.floor || message.timestamp > thread.upper) record(entry, 'S2', 'outside', '原消息不在本次扫描范围。');
+          else if (!isScanCandidate(message, thread)) record(entry, 'S2', 'background', '已有处理记录；仅作为上下文。');
+          else if (message.timestamp < thread.edge.time || backfill) record(entry, 'S2', 'recovered', backfill ? '指定范围内待复核的消息。' : '短时回看发现此前未处理的消息。');
           else record(entry, 'S2', 'read', '水位之后或水位同秒的新消息。');
         }
-        const completeThreads = threads.filter((thread) => thread.complete);
-
         const radarItemsAfterWm = completeThreads.flatMap((thread) => thread.messages.flatMap((message) => {
-          if (Number(message.timestamp || 0) < thread.sinceTs || !isNewAtEdge(message, thread.edge) || !evidenceText(message)) return [];
+          if (!isScanCandidate(message, thread) || !evidenceText(message)) return [];
           const hit = classifyRadarMessage(message, { selfName: thread.selfName, selfNames: thread.selfNames, selfId: thread.selfId });
           if (!hit) return [];
           record({ ...message, provider: thread.provider, chatId: thread.chatId }, 'S3', 'hit', `${hit.tag}：${hit.reason}`);
@@ -1333,29 +1453,57 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
 
         const customPrompt = connectors?.status?.()?.customPrompt || '';
         const strictSelfOnly = wantsStrictSelfRelevance(customPrompt);
-        const catalog = await assistantStore.listProposalCatalog(completeThreads);
+        const globalMatters = !backfill && chosen?.tested && (chosen.type === 'ollama' || connectors.status()?.crossChatCloudAllowed)
+          ? await assistantStore.listProposals({ status: 'active', limit: 300 }) : [];
         const existingOpen = catalog.filter((proposal) => completable.has(proposal.status));
 
         const latestItemTs = Math.max(
           0,
           ...radarItemsAfterWm.map((i) => Number(i.timestamp || 0)),
-          ...completeThreads.flatMap((t) => t.messages.filter((entry) => entry.timestamp >= t.sinceTs && isNewAtEdge(entry, t.edge)).map((entry) => Number(entry.timestamp))),
+          ...completeThreads.flatMap((t) => t.messages.filter((entry) => isScanCandidate(entry, t)).map((entry) => Number(entry.timestamp))),
         );
-        const hasNewSignals = latestItemTs > lastWatermarkTs;
+        const hasNewSignals = latestItemTs > 0;
         const bucketResult = hasNewSignals
           ? buildPerChatBuckets(completeThreads, radarItemsAfterWm, { strictSelfOnly, existingOpen, record })
           : { buckets: [], skippedIrrelevantGroups: 0 };
         const chatBuckets = bucketResult.buckets;
         const queuedChats = new Set(chatBuckets.map((bucket) => bucket.chatKey));
         const skippedCheckpoints = completeThreads.filter((thread) => !queuedChats.has(`${thread.provider}:${thread.chatId}`));
-        const checkpoint = (processed) => Promise.all(processed.map((item) => {
-          const thread = completeThreads.find((entry) => entry.provider === item.provider && entry.chatId === item.chatId);
-          const time = Math.max(thread.edge.time, ...thread.messages.map((entry) => Number(entry.timestamp || 0)));
-          const ids = [...new Set([...(time === thread.edge.time ? thread.edge.ids || [] : []), ...thread.messages.filter((entry) => Number(entry.timestamp) === time).map((entry) => entry.id)])];
-          return assistantStore.setScanEdge(chatWatermarkKey(thread.provider, thread.chatId), time, ids).then(() => time);
-        }));
+        const receiptTotals = { created: 0, merged: 0, filtered: 0, retry: 0, context: 0 };
+        const checkpoint = async (processed) => {
+          const done = new Set(processed.map((item) => `${item.provider}:${item.chatId}`));
+          const times = await Promise.all(threads.map(async (thread) => {
+            const receipts = [];
+            let hasPending = false;
+            for (const entry of thread.messages) {
+              const time = Number(entry.timestamp || 0);
+              if (!time || time < thread.floor || time > thread.upper) continue;
+              const steps = messagesAudit.get(auditKey({ ...entry, provider: thread.provider, chatId: thread.chatId }))?.steps || [];
+              const written = steps.find((step) => step.stage === 'S5' && ['created', 'merged'].includes(step.outcome));
+              if (!written && !isScanCandidate(entry, thread)) {
+                if (!backfill && thread.complete && !thread.edge.receiptsReady && !thread.receipts.has(entry.id)) receipts.push({ id: entry.id, time, outcome: 'legacy' });
+                continue;
+              }
+              const pending = !thread.complete || steps.some((step) => ['S4', 'S5'].includes(step.stage) && ['error', 'deferred', 'retry'].includes(step.outcome));
+              const ruledOut = steps.some((step) => ['S3', 'S4', 'S5'].includes(step.stage) && ['filtered', 'blocked'].includes(step.outcome));
+              const waitingContext = steps.some((step) => step.outcome === 'context');
+              const outcome = written?.outcome || (pending ? 'retry' : waitingContext ? 'context' : ruledOut ? 'filtered' : 'retry');
+              hasPending ||= outcome === 'retry';
+              receiptTotals[outcome]++;
+              if (!(backfill && outcome === 'retry' && thread.receipts.has(entry.id))) receipts.push({ id: entry.id, time, outcome });
+            }
+            const settled = thread.complete && done.has(`${thread.provider}:${thread.chatId}`) && !hasPending;
+            const time = Math.max(thread.edge.time, ...thread.messages.map((entry) => Number(entry.timestamp || 0)));
+            const ids = [...new Set([...(time === thread.edge.time ? thread.edge.ids || [] : []), ...thread.messages.filter((entry) => Number(entry.timestamp) === time).map((entry) => entry.id)])];
+            await assistantStore.settleScan(thread.scope, receipts, settled && !backfill ? { time, ids } : null, settled ? thread.backlogKey : null);
+            return settled && !backfill ? time : thread.edge.time;
+          }));
+          await assistantStore.purgeScanReceipts(nowSec - 30 * 86400);
+          return times;
+        };
         const skippedIrrelevantGroups = Number(bucketResult.skippedIrrelevantGroups || 0);
         const newMsgCount = chatBuckets.reduce((acc, b) => acc + b.newMessages.length, 0);
+        const recoveredCount = [...messagesAudit.values()].filter((item) => item.steps.some((step) => step.outcome === 'recovered')).length;
         const incompleteCoverage = coverage.some((entry) => ['error', 'deferred'].includes(entry.outcome));
 
         const wxThreadCount = threads.filter((t) => t.provider === 'wechat').length;
@@ -1368,7 +1516,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
           : '';
         setStage(1, {
           state: incompleteCoverage ? 'warn' : chatBuckets.length ? 'ok' : 'skip',
-          detail: `${scopeCounts}，黑名单跳过 ${skippedBlacklist} 个${skipGroupNote}｜最新时间 ${latestItemTs ? new Date(latestItemTs * 1000).toLocaleTimeString('zh-CN', { hour12: false }) : '无'}（按会话续扫）`,
+          detail: `${scopeCounts}，黑名单跳过 ${skippedBlacklist} 个${skipGroupNote}${recoveredCount ? ` · ${backfill ? '指定补扫' : '短时回看发现'} ${recoveredCount} 条` : ''}｜最新时间 ${latestItemTs ? new Date(latestItemTs * 1000).toLocaleTimeString('zh-CN', { hour12: false }) : '无'}`,
         });
 
         // If no new substantive messages after watermark, skip gracefully WITHOUT polluting task history or reviving old items
@@ -1377,7 +1525,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
           lastWatermarkTs = Math.max(watermark, ...checked);
           lastCycleAt = Date.now();
           const tStr = new Date(lastCycleAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
-          lastSkipNote = `${tStr} 检查完成：${incompleteCoverage ? '部分会话未完成读取，原因见逐条追踪' : skippedIrrelevantGroups ? `前置屏蔽 ${skippedIrrelevantGroups} 个无关群聊，无与我相关新消息` : '水位线之后无有效新增消息'}`;
+          lastSkipNote = `${tStr} 检查完成：${incompleteCoverage ? '部分会话尚未读完，后续继续扫描' : skippedIrrelevantGroups ? `前置屏蔽 ${skippedIrrelevantGroups} 个无关群聊，无与我相关新消息` : '水位线之后无有效新增消息'}`;
           setStage(2, {
             state: 'skip',
             detail: skippedIrrelevantGroups
@@ -1385,22 +1533,27 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
               : '水位线之后未发现新的有效待办/触发信号',
           });
           setStage(3, { state: 'skip', detail: '本次无需调用大模型' });
-          setStage(4, { state: 'skip', detail: '无新增或变更条目' });
+          setStage(4, { state: receiptTotals.retry ? 'warn' : 'skip', detail: `无新增或变更条目 · 过滤 ${receiptTotals.filtered} 条 · 待重试 ${receiptTotals.retry} 条` });
           setStage(5, { state: 'skip', detail: '无待同步外部事项' });
           trace.finishedAt = lastCycleAt;
           trace.progressPct = 100;
           trace.currentStepIndex = 6;
-          trace.status = 'skipped';
+          const readError = coverage.some((entry) => entry.outcome === 'error');
+          trace.status = readError || threads.some((thread) => !thread.complete) || (backfill && incompleteCoverage) ? 'degraded' : hasNewSignals || backfill ? 'ok' : 'skipped';
           trace.summaryText = incompleteCoverage ? '部分会话未完成读取，等待后续重试' : skippedIrrelevantGroups
-            ? `空窗跳过：屏蔽 ${skippedIrrelevantGroups} 个无关群聊`
-            : '空窗跳过：水位线后无有效新增';
-          recentIdleTraces.unshift(trace);
-          if (recentIdleTraces.length > 40) recentIdleTraces = recentIdleTraces.slice(0, 40);
-          await saveAudit();
+            ? `初筛结束：拦截 ${skippedIrrelevantGroups} 个无关群聊`
+            : hasNewSignals ? '初筛结束：新增消息未形成待办' : '水位线后无有效新增';
+          if (trace.status !== 'skipped') {
+            traceBuffer = [trace, ...traceBuffer].slice(0, 40);
+            await saveStageDetails();
+          } else {
+            recentIdleTraces.unshift(trace);
+            if (recentIdleTraces.length > 5) recentIdleTraces = recentIdleTraces.slice(0, 5);
+          }
           runningTrace = null;
           emitTraceUpdate();
           const snapshot = await getWorkspaceState();
-          return { ok: true, skipped: true, skippedIrrelevantGroups, usedModel: false, insertedCount: 0, evolvedCount: 0, autoExecutedCount: 0, snapshot };
+          return { ok: true, skipped: true, skippedIrrelevantGroups, usedModel: false, insertedCount: 0, evolvedCount: 0, autoExecutedCount: 0, snapshot, ...(backfill ? { trace } : {}) };
         }
 
         const mentionHits = radarItemsAfterWm.filter((r) => r.category === 'mentions');
@@ -1445,7 +1598,11 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
         const autoPolicyEnabled = Object.values(autoPolicies).some((policy) => policy?.enabled && policy?.authorized && policy?.mode === 'auto_high_confidence');
 
         const failoverNotes = new Set();
+        const crossAllowed = chosen?.type === 'ollama' || connectors.status()?.crossChatCloudAllowed === true;
+        const crossDrafts = new Map();
+        const crossBackup = chosen?.type === 'ollama' && !connectors.status()?.crossChatCloudAllowed && backupModel?.type !== 'ollama' ? null : backupModel;
         async function reviewCrossChat(bucket, localEvents) {
+          if (!crossAllowed || backfill) return localEvents;
           const inChat = (entry) => entry.provider === bucket.provider && entry.chatId === bucket.chatId;
           const unavailable = new Set([
             ...catalog.flatMap((proposal) => proposal.evidence.filter(inChat).map((entry) => entry.id)),
@@ -1453,7 +1610,9 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
           ]);
           const fresh = bucket.newMessages.filter((entry) => !unavailable.has(entry.id) && !isBanterNoise(entry.text)).slice(-16);
           if (!fresh.length) return localEvents;
-          const targetCards = existingOpen.filter((proposal) => !proposal.evidence.some((entry) => inChat(entry) && !entry.localOnly))
+          const crossTargets = new Map([...globalMatters, ...existingOpen].map((proposal) => [proposal.id, proposal]));
+          for (const [id, draft] of crossDrafts) crossTargets.set(id, { ...draft, id });
+          const targetCards = [...crossTargets.values()].filter((proposal) => !proposal.evidence.some((entry) => inChat(entry) && !entry.localOnly))
             .map((proposal) => ({ proposal, score: fresh.filter((entry) => supportsMatter(proposal, entry)).length }))
             .sort((left, right) => right.score - left.score).slice(0, 12);
           const targets = new Map();
@@ -1470,7 +1629,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
           const earlier = bucket.contextMessages.filter((entry) => !unavailable.has(entry.id)).slice(-12);
           const sources = [...earlier.map((entry) => ({ ...entry, fresh: false })), ...fresh.map((entry) => ({ ...entry, fresh: true }))];
           const result = await askModelWithFallback({
-            primary: chosen, backup: backupModel, getKey: (record) => modelStore.credentials(record),
+            primary: chosen, backup: crossBackup, getKey: (record) => modelStore.credentials(record),
             instruction: CROSS_CHAT_REVIEW_INSTRUCTION,
             data: { crossChatReview: true, userDirectives: customPrompt,
               chatInfo: { chatName: bucket.chatName, platform: bucket.provider, isGroup: bucket.isGroup }, existingMatters,
@@ -1481,7 +1640,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
           });
           const reviewed = readCrossChatReview(result.text, sources, targets);
           if (!reviewed) throw Object.assign(new Error('跨会话复核返回无效格式'), { isFormatError: true });
-          for (const ref of reviewed.deferred) record(sources[ref - 1], 'S4', 'deferred', '跨会话复核：有可能相关的事项，但缺少唯一、充分的归属证据。');
+          for (const ref of reviewed.deferred) record(sources[ref - 1], 'S4', 'context', '跨会话证据不足，先作为上下文保留，等后续新证据。');
           const reserved = new Set([...reviewed.deferred].map((ref) => sources[ref - 1].id));
           const grouped = new Map();
           for (const claim of reviewed.accepted) {
@@ -1492,8 +1651,15 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
               grouped.get(claim.targetId).set(entry.id, { ...entry, localOnly: true });
             }
           }
-          return [...localEvents.filter((event) => event.mergeIntoId || !event.evidence.some((entry) => reserved.has(entry.id))),
-            ...[...grouped].map(([mergeIntoId, entries]) => ({ mergeIntoId, crossChat: true, title: existingOpen.find((entry) => entry.id === mergeIntoId)?.title, evidence: [...entries.values()] }))];
+          const updates = [];
+          for (const [mergeIntoId, entries] of grouped) {
+            if (crossDrafts.has(mergeIntoId)) {
+              const draft = crossDrafts.get(mergeIntoId);
+              const additions = timelineAdditions(draft.evidence, [...entries.values()], { allowDelayed: true });
+              draft.evidence = appendTimelineAdditions(draft.evidence, additions);
+            } else updates.push({ mergeIntoId, crossChat: true, title: crossTargets.get(mergeIntoId)?.title, evidence: [...entries.values()] });
+          }
+          return [...localEvents.filter((event) => event.mergeIntoId || !event.evidence.some((entry) => reserved.has(entry.id))), ...updates];
         }
 
         async function analyzeBucketWithModel(bucket) {
@@ -1613,7 +1779,8 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
             for (const entry of numberedChunk) {
               const discarded = aiOut.dropped.find((item) => item.ref === entry.ref);
               if (discarded) record(entry, 'S4', 'filtered', discarded.reason);
-              else if (!candidates.has(entry.id)) record(entry, 'S4', 'filtered', '模型未返回该消息的决定或有效候选引用。');
+              else if (!candidates.has(entry.id)) record(entry, 'S4', aiOut.explicitlyEmpty ? 'filtered' : 'retry',
+                aiOut.explicitlyEmpty ? '模型明确返回本批无事项。' : '模型未返回该消息的决定或有效候选引用，留待重试。');
             }
             if (events.length && (events.length > 1 || dynamicCatalog.length || autoPolicyEnabled
               || events.some((event) => event.evidence.length > 1 || event.status === 'auto_resolved'))) {
@@ -1658,7 +1825,8 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
                 continue;
               }
               if (ev.mergeIntoId && pendingNewMap.has(ev.mergeIntoId)) {
-                Object.assign(target, mergeTwoMatters(target, ev), { status: ev.status === 'pending' ? target.status : ev.status });
+                const additions = timelineAdditions(target.evidence, ev.evidence, { allowDelayed: true });
+                Object.assign(target, mergeTwoMatters(target, ev), { evidence: appendTimelineAdditions(target.evidence, additions), status: ev.status === 'pending' ? target.status : ev.status });
                 continue;
               }
               if (!ev.mergeIntoId) {
@@ -1673,8 +1841,14 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
                 staged.set(tempId, ev);
                 bucketEvents.push(ev);
               } else {
-                if (timelineAdditions(target.evidence, ev.evidence).length !== ev.evidence.length) continue;
-                staged.set(ev.mergeIntoId, { ...mergeTwoMatters(target, ev), status: ev.status === 'auto_resolved' ? ev.status : target.status });
+                const additions = timelineAdditions(target.evidence, ev.evidence, { allowDelayed: true });
+                if (additions.length !== ev.evidence.length) {
+                  ev.evidence.forEach((entry) => record(entry, 'S4', 'blocked', '候选引用包含已收录原文，未重复追加。'));
+                  continue;
+                }
+                const historical = backfill || additions.at(-1).timestamp < Math.max(0, ...target.evidence.map((entry) => entry.timestamp || 0));
+                staged.set(ev.mergeIntoId, { ...mergeTwoMatters(target, ev), evidence: appendTimelineAdditions(target.evidence, additions),
+                  status: !historical && ev.status === 'auto_resolved' ? ev.status : target.status });
                 bucketEvents.push(ev);
               }
             }
@@ -1685,10 +1859,11 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
           for (const chunk of chunks) {
             await runSingleChunk(chunk, true);
           }
-          return { bucketEvents: await reviewCrossChat(bucket, bucketEvents), bucketDropped, bucketIgnored };
+          return { bucketEvents, bucketDropped, bucketIgnored };
         }
 
         if (chosen?.tested) {
+          const localResults = [];
           let completedBuckets = 0;
           const workerCount = Math.min(2, activeBuckets.length);
           let cursor = 0;
@@ -1706,8 +1881,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
               try {
                 const { bucketEvents, bucketDropped, bucketIgnored } = await analyzeBucketWithModel(bucket);
                 usedModelAny = true;
-                succeededBuckets.push(bucket);
-                proposalsToSave.push(...bucketEvents);
+                localResults.push({ bucket, bucketEvents });
                 droppedByAi.push(...bucketDropped);
                 ignoredNoiseCount += bucketIgnored;
               } catch (err) {
@@ -1720,6 +1894,19 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
             }
           };
           await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+          localResults.sort((left, right) => left.bucket.newMessages[0].timestamp - right.bucket.newMessages[0].timestamp || left.bucket.chatKey.localeCompare(right.bucket.chatKey));
+          for (const { bucket, bucketEvents } of localResults) {
+            try {
+              const events = await reviewCrossChat(bucket, bucketEvents);
+              for (const event of events) if (!event.mergeIntoId && completable.has(event.status)) crossDrafts.set(`draft:${event.dedupKey}`, event);
+              proposalsToSave.push(...events);
+              succeededBuckets.push(bucket);
+            } catch (error) {
+              proposalsToSave.push(...bucketEvents.filter((event) => event.mergeIntoId));
+              modelErrors.push(`「${bucket.chatName}」跨会话复核失败：${error.message || '未知错误'}`);
+              bucket.newMessages.forEach((entry) => record(entry, 'S4', 'error', '跨会话复核失败；本会话保留水位以便重试。'));
+            }
+          }
         } else {
           for (const bucket of activeBuckets) {
             bucket.newMessages.forEach((entry) => record(entry, 'S4', 'rule', '未配置可用模型，由本地规则研判。'));
@@ -1766,10 +1953,16 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
           : `已按单会话增量扫描 ${activeBuckets.length} 个活跃会话，建议在「设置 → AI 能力」配置模型以开启语义守门。`;
 
         const trulyNew = [];
+        const writeTargets = new Map([...globalMatters, ...catalog].map((proposal) => [proposal.id, proposal]));
+        const retryChats = new Set();
+        const retainForRetry = (entries) => entries.forEach((entry) => {
+          retryChats.add(`${entry.provider}:${entry.chatId}`);
+          record(entry, 'S5', 'deferred', '事项在扫描期间更改，保留该会话的消息供下轮重新研判。');
+        });
         let mergedIntoExisting = 0;
         for (const cand of proposalsToSave) {
           if (cand.mergeIntoId) {
-            const match = catalog.find((proposal) => proposal.id === cand.mergeIntoId);
+            const match = writeTargets.get(cand.mergeIntoId);
             if (!match || !completable.has(match.status)) {
               cand.evidence.forEach((entry) => record(entry, 'S5', 'blocked', '归并目标不存在或已完结/忽略。'));
               continue;
@@ -1778,12 +1971,13 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
             const privateEvidence = !cand.crossChat && scoped.some((entry) => !shareChatIdentity({ evidence: match.evidence.filter((proof) => !proof.localOnly) }, { evidence: [entry] }));
             const localOnly = cand.crossChat || privateEvidence;
             const allowed = localOnly ? scoped.map((entry) => ({ ...entry, localOnly: true })) : scoped;
-            const additions = timelineAdditions(match.evidence, allowed, { allowDelayed: cand.crossChat === true });
+            const additions = timelineAdditions(match.evidence, allowed, { allowDelayed: true });
             if (!additions.length || additions.length !== cand.evidence.length) {
               cand.evidence.forEach((entry) => record(entry, 'S5', 'blocked', '候选包含已收录、非目标会话或早于时间线的新旧混合引用。'));
               continue;
             }
-            if (localOnly) {
+            const historical = backfill || additions.some((entry) => entry.timestamp < Math.max(0, ...match.evidence.map((proof) => proof.timestamp || 0)));
+            if (localOnly || historical) {
               const updated = await assistantStore.updateProposal(match.id, {
                 evidence: appendTimelineAdditions(match.evidence, additions), messageUpdateIncrement: additions.length,
               }, { expected: match });
@@ -1791,7 +1985,8 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
                 mergedIntoExisting++;
                 Object.assign(match, updated);
               }
-              additions.forEach((entry) => record(entry, 'S5', updated ? 'merged' : 'blocked', updated ? `仅追加到本地事项：${match.title}` : '事项在扫描期间更改，未写入。'));
+              const retrying = !updated && await retryChangedProposal(match, additions, retainForRetry);
+              if (!retrying) additions.forEach((entry) => record(entry, 'S5', updated ? 'merged' : 'blocked', updated ? `仅追加到本地事项：${match.title}` : '事项已结束、删除或消息已收录，未重复写入。'));
               continue;
             }
             const nextStatus = cand.status === 'auto_resolved' ? 'auto_resolved'
@@ -1807,7 +2002,8 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
               mergedIntoExisting++;
               Object.assign(match, updated);
             }
-            additions.forEach((entry) => record(entry, 'S5', updated ? 'merged' : 'blocked', updated ? `已追加到事项：${match.title}` : '事项在扫描期间更改，未写入。'));
+            const retrying = !updated && await retryChangedProposal(match, additions, retainForRetry);
+            if (!retrying) additions.forEach((entry) => record(entry, 'S5', updated ? 'merged' : 'blocked', updated ? `已追加到事项：${match.title}` : '事项已结束、删除或消息已收录，未重复写入。'));
             continue;
           }
           const duplicate = [...catalog, ...trulyNew].some((proposal) => shareChatIdentity(proposal, cand) &&
@@ -1816,7 +2012,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
             cand.evidence.forEach((entry) => record(entry, 'S5', 'blocked', '命中已有事项或重复原文，未另建新卡。'));
             continue;
           }
-          trulyNew.push(cand);
+          trulyNew.push(backfill ? { ...cand, status: 'pending' } : cand);
         }
 
         const { inserted } = await assistantStore.upsertProposals(trulyNew);
@@ -1825,23 +2021,29 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
           const created = insertedIds.has(proposal.dedupKey);
           proposal.evidence.forEach((entry) => record(entry, 'S5', created ? 'created' : 'blocked', created ? `已建卡：${proposal.title}` : '同一去重键已存在，未另建卡。'));
         }
-        const autoExecuted = await applyAutoPolicies(inserted);
+        let deliveryFailed = false;
+        const autoExecuted = backfill ? [] : await applyAutoPolicies(inserted, (entry, stage, outcome, reason) => {
+          deliveryFailed ||= outcome === 'error';
+          record(entry, stage, outcome, reason);
+        });
         for (const proposal of autoExecuted) proposal.evidence.forEach((entry) => record(entry, 'S6', 'synced', '按当前自动联动策略已写入外部应用。'));
         for (const item of messagesAudit.values()) {
           if (item.steps.some((step) => step.outcome === 'submitted' || step.outcome === 'rule')
-            && !item.steps.some((step) => ['filtered', 'blocked', 'error', 'deferred', 'created', 'merged'].includes(step.outcome))) {
-            item.steps.push({ stage: 'S5', outcome: 'filtered', reason: '没有形成可写入的事项或进展。' });
+            && !item.steps.some((step) => ['filtered', 'blocked', 'error', 'deferred', 'retry', 'context', 'created', 'merged'].includes(step.outcome))) {
+            const rule = item.steps.some((step) => step.outcome === 'rule');
+            item.steps.push({ stage: 'S5', outcome: rule ? 'filtered' : 'retry', reason: rule ? '本地规则未命中待办或进展。' : '没有可确认的落库结果，留待重试。' });
           }
         }
 
         setStage(4, {
-          state: (inserted.length || mergedIntoExisting) ? 'ok' : 'skip',
+          state: retryChats.size ? 'warn' : (inserted.length || mergedIntoExisting) ? 'ok' : 'skip',
           detail: `新建待确认 ${inserted.length} 条 · 原事件末尾追加更新 ${mergedIntoExisting} 条（原标题与原描述已锁定不变）`,
         });
         setStage(5, {
-          state: autoExecuted.length ? 'ok' : 'skip',
-          detail: autoExecuted.length
-            ? `已自动直写外部应用 ${autoExecuted.length} 条：${autoExecuted.map((x) => x.title).join('、').slice(0, 100)}`
+          state: deliveryFailed ? 'warn' : autoExecuted.length ? 'ok' : 'skip',
+          detail: backfill ? '指定补扫仅保存到工作台，不自动联动。' : autoExecuted.length
+            ? `已自动直写外部应用 ${autoExecuted.length} 条：${autoExecuted.map((x) => x.title).join('、').slice(0, 100)}${deliveryFailed ? '；部分写入待核对' : ''}`
+            : deliveryFailed ? '外部写入未完成，请查看原因；系统不会盲目重试结果不明的写入。'
             : (inserted.length ? '新条目保留在「待确认」，等待你审核后写入外部应用。' : '无需要外部同步的新增事项。'),
         });
 
@@ -1859,8 +2061,10 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
           },
         });
         // Save per-chat watermark checkpoints for every AI-verified chat even if another chat failed
-        const completedBuckets = [...succeededBuckets, ...skippedCheckpoints];
+        const completedBuckets = [...succeededBuckets, ...skippedCheckpoints].filter((bucket) => !retryChats.has(`${bucket.provider}:${bucket.chatId}`));
         const checked = await checkpoint(completedBuckets);
+        setStage(4, { state: receiptTotals.retry ? 'warn' : trace.stages[4].state,
+          detail: `${trace.stages[4].detail} · 过滤 ${receiptTotals.filtered} 条 · 待重试 ${receiptTotals.retry} 条${receiptTotals.context ? ` · 等待补证 ${receiptTotals.context} 条` : ''}` });
         lastWatermarkTs = Math.max(watermark, ...checked);
 
         lastCycleAt = Date.now();
@@ -1868,15 +2072,15 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
         trace.finishedAt = lastCycleAt;
         trace.progressPct = 100;
         trace.currentStepIndex = 6;
-        trace.status = modelError ? 'degraded' : 'ok';
+        trace.status = modelError || receiptTotals.retry ? 'degraded' : 'ok';
         trace.summaryText = modelError
           ? `部分会话待重试：${modelError}`
-          : `隔离研判 ${activeBuckets.length} 会话｜${newMsgCount} 条新消息 → 新建 ${inserted.length} · 末尾追加 ${mergedIntoExisting} · 过滤 ${ignoredNoiseCount}`;
+          : `${backfill ? '指定补扫' : '隔离研判'} ${activeBuckets.length} 会话｜新建 ${inserted.length} · 追加 ${mergedIntoExisting} · 过滤 ${receiptTotals.filtered} · 待重试 ${receiptTotals.retry}${receiptTotals.context ? ` · 等待补证 ${receiptTotals.context}` : ''}`;
 
         traceBuffer.unshift(trace);
         if (traceBuffer.length > 40) traceBuffer = traceBuffer.slice(0, 40);
         runningTrace = null;
-        await saveAudit();
+        await saveStageDetails();
 
         const snapshot = await getWorkspaceState();
         notify?.({ type: 'updated', insertedCount: inserted.length, evolvedCount: mergedIntoExisting, autoExecutedCount: autoExecuted.length, snapshot, traceState: getTraceState() });
@@ -1893,7 +2097,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
         traceBuffer.unshift(trace);
         if (traceBuffer.length > 40) traceBuffer = traceBuffer.slice(0, 40);
         runningTrace = null;
-        await saveAudit();
+        await saveStageDetails();
         emitTraceUpdate();
         throw err;
       }
@@ -1902,6 +2106,9 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
       return await inflight;
     } finally {
       inflight = null;
+      const nextRun = followupRun;
+      followupRun = null;
+      if (nextRun && (nextRun.force || connectors.status()?.autopilot)) queueMicrotask(() => { void runCycle(nextRun).catch(() => {}); });
     }
   }
 
@@ -1987,21 +2194,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
   }
 
   async function approveProposal(id, overrides = {}) {
-    const prop = await assistantStore.getProposal(id);
-    if (!prop) throw new Error('找不到该事件。');
-    const nextPayload = { ...(prop.payload || {}) };
-    if (overrides.title) nextPayload.title = overrides.title;
-    if (overrides.startIso) nextPayload.startIso = overrides.startIso;
-    if (overrides.endIso) nextPayload.endIso = overrides.endIso;
-    if (overrides.dueIso) nextPayload.dueIso = overrides.dueIso;
-    const externalRef = await connectors.execute({ ...prop, payload: nextPayload }, overrides);
-    const updated = await assistantStore.updateProposal(id, {
-      status: 'approved',
-      title: overrides.title || prop.title,
-      summary: overrides.summary || prop.summary,
-      payload: nextPayload,
-      externalRef,
-    });
+    const updated = await deliverProposal(id, overrides, 'approved');
     notify?.({ type: 'proposal-updated', proposal: updated });
     return { ok: true, proposal: updated };
   }
@@ -2022,10 +2215,18 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
   }
 
   async function undoProposal(id) {
+    if (deliveryJobs.has(id)) throw new Error('请等待当前外部写入结束。');
     const prop = await assistantStore.getProposal(id);
     if (!prop) throw new Error('找不到该事件。');
-    if (prop.externalRef) await connectors.undo(prop.externalRef);
+    const delivery = await assistantStore.getDelivery(id);
+    if (delivery && !delivery.result) throw new Error('外部写入结果未知，请先在目标应用核对。');
+    const externalRef = prop.externalRef || delivery?.result?.ref;
+    if (externalRef) {
+      const result = await connectors.undo(externalRef);
+      if (!result?.removed) throw new Error('未能确认外部记录已撤回。');
+    }
     const updated = await assistantStore.updateProposal(id, { status: 'pending', externalRef: null, payload: { ...prop.payload, completionSyncPending: false } });
+    if (delivery) await assistantStore.clearDelivery(id);
     notify?.({ type: 'proposal-updated', proposal: updated });
     return { ok: true, proposal: updated };
   }
@@ -2104,36 +2305,36 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
   }
 
   async function deleteProposal(id) {
+    if (deliveryJobs.has(id)) throw new Error('请等待当前外部写入结束。');
     const prop = await assistantStore.getProposal(id);
     if (!prop) throw new Error('找不到该事件。');
-    if (prop.externalRef) {
-      await connectors?.undo?.(prop.externalRef).catch(() => {});
+    const delivery = await assistantStore.getDelivery(id);
+    if (delivery && !delivery.result) throw new Error('外部写入结果未知，请先在目标应用核对。');
+    const externalRef = prop.externalRef || delivery?.result?.ref;
+    if (externalRef && !(await connectors.undo(externalRef))?.removed) {
+      throw new Error('未能确认外部记录已撤回，本地事项仍保留。');
     }
     await assistantStore.deleteProposal(id);
+    if (delivery) await assistantStore.clearDelivery(id);
     notify?.({ type: 'proposal-deleted', id });
     return { ok: true, id };
   }
 
-  async function getWorkspaceState() {
+  async function getWorkspaceState(offset = 0) {
     await ensureTracesHydrated();
-    const [proposals, briefings, progressing] = await Promise.all([
-      assistantStore.listProposals({ status: 'all', limit: 150 }),
-      assistantStore.listBriefings(7),
-      assistantStore.countProgressingProposals(),
-    ]);
+    const [briefings, counts] = await Promise.all([assistantStore.listBriefings(7), assistantStore.proposalCounts()]);
+    const limit = 150;
+    const lastOffset = Math.floor(Math.max(0, counts.total - 1) / limit) * limit;
+    const start = Number.isSafeInteger(offset) && offset >= 0 ? Math.min(Math.floor(offset / limit) * limit, lastOffset) : 0;
+    const proposals = await assistantStore.listProposals({ limit, offset: start });
     return {
       ok: true,
       connectors: connectors.status(),
       proposals,
       briefings,
       traceState: getTraceState(),
-      counts: {
-        pending: proposals.filter((p) => p.status === 'pending').length,
-        progressing,
-        done: proposals.filter((p) => ['auto_resolved', 'dismissed'].includes(p.status)).length,
-        openLoops: proposals.filter((p) => ['pending', 'progressing'].includes(p.status) && p.kind === 'open_loop').length,
-        conflicts: proposals.filter((p) => ['pending', 'progressing'].includes(p.status) && p.kind === 'conflict_alert').length,
-      },
+      counts,
+      proposalPage: { offset: start, limit, total: counts.total },
     };
   }
 
@@ -2188,6 +2389,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
     if (liveDebounceTimer) { clearTimeout(liveDebounceTimer); liveDebounceTimer = null; }
     pendingTrigger = null;
     pendingProviders.clear();
+    if (!followupRun?.force) followupRun = null;
   }
 
   return {

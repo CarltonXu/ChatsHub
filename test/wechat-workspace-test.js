@@ -370,6 +370,10 @@ async function main() {
   assert.equal($('conversationNavCount').hidden, false);
   assert.equal($('conversationNavCount').textContent, '3', 'the background badge excludes five previously viewed messages');
   assert.equal(reads, readsBeforeBackgroundChange, 'an inactive platform refresh reads only the conversation list');
+  assert.equal($('wxMarkAllRead').hidden, false);
+  $('wxMarkAllRead').onclick();
+  assert.equal($('conversationNavCount').hidden, true, 'clearing local history updates the navigation immediately');
+  assert.equal($('wxMarkAllRead').hidden, true);
   bridge.wxChats = previousWxChats;
   onStatus({connected:false,hasRuntime:true,saved:true,restoreState:'failed',restoreError:'无法读取目录',connectionId:null});
   assert.equal($('chatWxNotice').hidden, true);

@@ -12,13 +12,18 @@ function unreadSnapshot(row) {
     id:row.id, count, time:Number(row.lastMessageTime) || 0, key:String(row.lastMessageId || row.lastMessageKey || ''),
     exact:!!row.lastMessageId,
     ...(row.lastMessageIdentity?{identity:row.lastMessageIdentity}:{}),
+    ...(row.lastMessageServerIdentity?{serverIdentity:row.lastMessageServerIdentity}:{}),
   };
 }
 
 function coversUnreadSnapshot(sample, messages) {
   if (!sample?.count || !messages.length) return false;
   if (sample.exact) return messages.some((m) => m.id === sample.key);
-  if(sample.identity)return messages.some(m=>m.recallIdentity?.server===sample.identity||m.recallIdentity?.local===sample.identity);
+  if (sample.identity || sample.serverIdentity) return messages.some((message) => {
+    const ids = [sample.identity, sample.serverIdentity].filter(Boolean);
+    return ids.includes(message.recallIdentity?.server) || ids.includes(message.recallIdentity?.local)
+      || (sample.time > 0 && Number(message.timestamp) > sample.time);
+  });
   return !sample.time || messages.some((m) => Number(m.timestamp) >= sample.time);
 }
 
@@ -42,6 +47,7 @@ function createConversationUnread(storage = () => localStorage) {
     while (map.size > limit) map.delete(map.keys().next().value);
     try { storage().setItem(storageKey(scope),JSON.stringify([...map])); } catch { /* Keep this session's view state. */ }
   }
+  const newer = (sample, previous) => sample.time > previous.time || (sample.time === previous.time && sample.key && previous.key && sample.key !== previous.key);
   return {
     observe(scope, rows) {
       if (!scope) return;
@@ -58,19 +64,35 @@ function createConversationUnread(storage = () => localStorage) {
     },
     count(scope, row) {
       const count = nativeUnread(row) || 0;
-      return scope && count ? Math.max(0,count - (records(scope).get(row.id)?.count || 0)) : count;
+      const previous = scope && count ? records(scope).get(row.id) : null;
+      if (!previous) return count;
+      if (count === previous.count && row.lastMessage?.fromMe !== true && newer(unreadSnapshot(row), previous)) return 1;
+      return Math.max(0, count - previous.count);
     },
     read(scope, sample, row) {
       if (!scope || !sample?.count || row?.id !== sample.id) return false;
       const current = unreadSnapshot(row);
       // Never acknowledge a different list revision that arrived while a thread was loading.
-      if (!current || current.count !== sample.count || current.time !== sample.time || current.key !== sample.key) return false;
+      if (!current || current.count !== sample.count || current.time !== sample.time || current.key !== sample.key
+        || current.identity !== sample.identity || current.serverIdentity !== sample.serverIdentity) return false;
       const map = records(scope);
-      if ((map.get(sample.id)?.count || 0) >= sample.count) return false;
+      const previous = map.get(sample.id);
+      if (previous && (sample.time < previous.time || (previous.count >= sample.count && !newer(sample, previous)))) return false;
       map.delete(sample.id);
       map.set(sample.id,{ count:sample.count, time:sample.time, key:sample.key });
       save(scope,map);
       return true;
+    },
+    readAll(scope, rows) {
+      if (!scope) return;
+      const map = records(scope);
+      for (const row of rows) {
+        const sample = unreadSnapshot(row);
+        if (!sample?.count) continue;
+        map.delete(row.id);
+        map.set(row.id, { count: sample.count, time: sample.time, key: sample.key });
+      }
+      save(scope, map);
     },
   };
 }
@@ -87,9 +109,11 @@ function updateConversationNavUnread(provider, scope, rows) {
   const label = total ? `会话，${total} 条未读消息` : '会话';
   const button = badge.parentElement;
   if (button) {
-    button.title = label;
+    button.title = total ? `${label}（微信 ${conversationUnreadTotals.get('wechat') || 0} · WhatsApp ${conversationUnreadTotals.get('whatsapp') || 0}）` : label;
     button.setAttribute('aria-label', label);
   }
+  const action = $(provider === 'wechat' ? 'wxMarkAllRead' : 'waMarkAllRead');
+  if (action) action.hidden = !scope || !conversationUnreadTotals.get(provider);
 }
 
 function createConversationSourceNotices(active = 'whatsapp') {

@@ -15,6 +15,7 @@ const DEFAULT_CONFIG = () => ({
   autopilot: true,
   autoIntervalMinutes: 30,
   desktopNotify: false,
+  crossChatCloudAllowed: false,
   customPrompt: DEFAULT_CUSTOM_PROMPT,
   blacklist: [],
   connectors: {
@@ -292,6 +293,7 @@ function createConnectorManager(configFile, { platform = process.platform, runSc
     base.autopilot = raw.autopilot !== false;
     base.autoIntervalMinutes = Number.isInteger(raw.autoIntervalMinutes) ? Math.max(10, Math.min(240, raw.autoIntervalMinutes)) : 30;
     base.desktopNotify = raw.desktopNotify === true;
+    base.crossChatCloudAllowed = raw.crossChatCloudAllowed === true;
     base.customPrompt = typeof raw.customPrompt === 'string' && raw.customPrompt.trim()
       ? raw.customPrompt.trim().slice(0, 1200)
       : DEFAULT_CUSTOM_PROMPT;
@@ -356,6 +358,7 @@ function createConnectorManager(configFile, { platform = process.platform, runSc
       autopilot: state.autopilot,
       autoIntervalMinutes: state.autoIntervalMinutes,
       desktopNotify: state.desktopNotify,
+      crossChatCloudAllowed: state.crossChatCloudAllowed,
       customPrompt: state.customPrompt,
       blacklist: state.blacklist,
       connectors: Object.fromEntries(CONNECTOR_IDS.map((id) => {
@@ -378,6 +381,7 @@ function createConnectorManager(configFile, { platform = process.platform, runSc
       state.autoIntervalMinutes = Math.max(10, Math.min(240, patch.autoIntervalMinutes));
     }
     if (typeof patch.desktopNotify === 'boolean') state.desktopNotify = patch.desktopNotify;
+    if (typeof patch.crossChatCloudAllowed === 'boolean') state.crossChatCloudAllowed = patch.crossChatCloudAllowed;
     if (typeof patch.customPrompt === 'string') {
       state.customPrompt = patch.customPrompt.trim().slice(0, 1200) || DEFAULT_CUSTOM_PROMPT;
     }
@@ -443,7 +447,7 @@ function createConnectorManager(configFile, { platform = process.platform, runSc
     }
   }
 
-  async function execute(proposal, overrides = {}) {
+  function validateDelivery(proposal, overrides = {}) {
     const payload = proposal?.payload || {};
     const targetConnector = CONNECTOR_IDS.includes(overrides.connector)
       ? overrides.connector
@@ -454,6 +458,15 @@ function createConnectorManager(configFile, { platform = process.platform, runSc
     if (!c?.authorized || !c?.enabled) {
       throw new Error(`请先在「设置 → 外部联动」中授权并启用「${connectorLabel(targetConnector)}」。`);
     }
+    const targetName = overrides.targetName || c.targetName || '';
+    if (targetConnector === 'markdown' && !targetName) throw new Error('尚未选择本地 Markdown 归档目录。');
+    if (targetConnector !== 'markdown' && !isMac) throw new Error('当前平台不支持执行 macOS 应用联动。');
+    return { targetConnector, targetName };
+  }
+
+  async function execute(proposal, overrides = {}) {
+    const { targetConnector, targetName } = validateDelivery(proposal, overrides);
+    const payload = proposal?.payload || {};
 
     const title = String(overrides.title || payload.title || proposal.title || 'ChatsHub 待办').trim().slice(0, 200);
     const notesParts = [
@@ -469,10 +482,8 @@ function createConnectorManager(configFile, { platform = process.platform, runSc
       notesParts.push(`\n来源依据：\n${refs}`);
     }
     const fullNotes = notesParts.filter(Boolean).join('\n').trim();
-    const targetName = overrides.targetName || c.targetName || '';
 
     if (targetConnector === 'markdown') {
-      if (!targetName) throw new Error('尚未选择本地 Markdown 归档目录。');
       const day = new Date().toISOString().slice(0, 10);
       const file = path.join(targetName, `${day}-${sanitizeFileSlug(title)}-${String(proposal.id || randomUUID()).slice(0, 6)}.md`);
       const md = [
@@ -491,7 +502,6 @@ function createConnectorManager(configFile, { platform = process.platform, runSc
       return { connector: 'markdown', targetName, externalId: file, filePath: file };
     }
 
-    if (!isMac) throw new Error('当前平台不支持执行 macOS 应用联动。');
 
     if (targetConnector === 'calendar') {
       const startMs = Date.parse(overrides.startIso || payload.startIso || '') || (Date.now() + 3600_000);
@@ -591,6 +601,7 @@ function createConnectorManager(configFile, { platform = process.platform, runSc
     updatePreferences,
     authorize,
     execute,
+    validateDelivery,
     undo,
     appendOutcomeNote,
     readUpcomingCalendarEvents,

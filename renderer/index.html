@@ -97,7 +97,7 @@
             <ol id="chatSyncSteps" class="chat-sync-steps"><li>从 Web 读取</li><li>排序与整理</li><li>返回列表</li></ol>
             <p class="hint" id="chatSyncDetail" role="status">连接成功后自动读取一次</p>
           </details>
-          <footer class="chat-foot inbox-foot"><div class="inbox-foot-meta"><strong id="chatsCount">最近会话</strong><span id="chatSourceLabel">WhatsApp Web</span></div><button id="btnWorkspaceSearch" class="quiet workspace-search-link">跨会话搜索</button></footer>
+          <footer class="chat-foot inbox-foot"><div class="inbox-foot-meta"><strong id="chatsCount">最近会话</strong><span id="chatSourceLabel">WhatsApp Web</span></div><div class="inbox-foot-actions"><button type="button" id="waMarkAllRead" class="quiet workspace-search-link" title="仅清除 ChatsHub 中当前 WhatsApp 来源的未读" hidden>全部已读</button><button id="btnWorkspaceSearch" class="quiet workspace-search-link">跨会话搜索</button></div></footer>
         </section>
         <section class="thread-pane" aria-labelledby="chatDetailTitle">
           <header class="thread-header" data-window-drag>
@@ -163,7 +163,7 @@
             <div class="search-row"><input type="search" id="wxChatSearch" aria-label="搜索已加载的会话" placeholder="搜索已加载的会话"><button id="wxRefreshChats" aria-label="刷新会话" title="刷新会话" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M20 12a8 8 0 1 0-2 5"/></svg></button></div>
           </header>
           <div class="request-region request-region-fill"><div class="inbox-scroll" id="wxSessionScroll"><div class="conversation-list" id="wxChats"></div></div></div>
-          <footer class="chat-foot inbox-foot"><div class="inbox-foot-meta"><strong id="wxChatNote" role="status"></strong><span id="wxInboxStatus">未连接</span></div><button id="wxSearchAccount" class="quiet workspace-search-link" disabled>跨会话搜索</button></footer>
+          <footer class="chat-foot inbox-foot"><div class="inbox-foot-meta"><strong id="wxChatNote" role="status"></strong><span id="wxInboxStatus">未连接</span></div><div class="inbox-foot-actions"><button type="button" id="wxMarkAllRead" class="quiet workspace-search-link" title="仅清除 ChatsHub 中当前微信来源的未读" hidden>全部已读</button><button id="wxSearchAccount" class="quiet workspace-search-link" disabled>跨会话搜索</button></div></footer>
         </section>
         <section class="thread-pane wx-thread" aria-labelledby="wxThreadTitle">
           <header class="thread-header" data-window-drag>
@@ -1174,6 +1174,10 @@
                 <input type="checkbox" id="chkAssistantAutopilot" class="toggle-switch" role="switch" checked>
               </label>
               <p id="integrationsSummary" class="hint" role="status">正在读取智能配置与联动状态…</p>
+              <label class="switch-row launch-option">
+                <span><strong>允许云端模型进行跨会话关联</strong><small>开启后，跨会话复核会把候选原文发送给工作台所选模型（包括备用模型）。默认关闭；本机 Ollama 不受影响。</small></span>
+                <input type="checkbox" id="chkAssistantCloudCrossChat" class="toggle-switch" role="switch">
+              </label>
             </section>
 
             <section class="settings-card integration-card">
@@ -1339,9 +1343,17 @@
             </div>
             <div class="shadow-drawer-actions">
               <button type="button" id="btnShadowRunNow" class="primary">立即触发诊断扫描</button>
+              <button type="button" id="btnShadowBackfill" class="quiet" aria-controls="assistantBackfillForm" aria-expanded="false">补扫指定会话</button>
               <button type="button" id="btnShadowClose" class="quiet">收起</button>
             </div>
           </div>
+          <form id="assistantBackfillForm" class="shadow-backfill" hidden>
+            <label>会话<select id="assistantBackfillChat" required><option value="">请选择已连接的会话</option></select></label>
+            <label>开始时间<input id="assistantBackfillFrom" type="datetime-local" required></label>
+            <label>结束时间<input id="assistantBackfillUntil" type="datetime-local" required></label>
+            <button type="submit" id="assistantBackfillSubmit">开始补扫</button>
+            <p id="assistantBackfillNote" class="hint" role="status">单次最多 7 天，仅更新工作台，不改增量水位。</p>
+          </form>
           <div id="assistantTraceList" class="shadow-trace-list"></div>
         </section>
 
@@ -1388,6 +1400,11 @@
               </div>
             </div>
             <div id="assistantProposalsList" class="triage-list"></div>
+            <div id="assistantProposalPagination" class="actions" hidden>
+              <button type="button" id="assistantProposalsPrevious" class="quiet">上一页</button>
+              <span id="assistantProposalPageInfo" class="hint" role="status"></span>
+              <button type="button" id="assistantProposalsNext" class="quiet">下一页</button>
+            </div>
           </section>
 
           <section class="card assistant-inspector-pane" aria-labelledby="inspectorTitlePlaceholder">

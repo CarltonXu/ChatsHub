@@ -873,12 +873,12 @@ async function startService(opts) {
     }
   }
 
-  async function readMessages(chatId, requestedLimit, { apiPage = false, historyOffset = null, exportRead = false, recentOnly = false } = {}) {
+  async function readMessages(chatId, requestedLimit, { apiPage = false, historyOffset = null, exportRead = false, recentOnly = false, range } = {}) {
     if (stopping || clientState !== 'ready') return { ok: false, error: 'whatsapp_not_ready' };
     const rawLimit = String(requestedLimit || '200').toLowerCase();
     const limit = rawLimit === 'all' ? Infinity : Math.min(Math.max(parseInt(rawLimit, 10) || 200, 1), exportRead && !desktop ? 20000 : 500);
     if (desktop) {
-      const data=await desktop.getMessages(chatId,rawLimit==='all'?'all':limit,{offset:historyOffset??0,recentOnly}).catch(e=>{markDesktopPermission(e);throw e;});
+      const data=await desktop.getMessages(chatId,rawLimit==='all'?'all':limit,{offset:historyOffset??0,recentOnly,range}).catch(e=>{markDesktopPermission(e);throw e;});
       if (data.ok) publish();
       return data;
     }

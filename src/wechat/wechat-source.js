@@ -40,10 +40,12 @@ const session = (row) => {
   const id = value(row, ['username','user_name','userName','talker','sessionId','m_nsUsrName']);
   const unreadCount = nativeUnread({ unreadCount:pick(row,SESSION_UNREAD_COLUMNS) });
   const local=value(row,['last_msg_local_id','lastMsgLocalId']),server=value(row,['last_msg_server_id','lastMsgServerId']);
-  const lastMessageKey=local||server, lastMessageIdentity=scopedMessageKey(id,'local',local)||scopedMessageKey(id,'server',server);
+  const lastMessageKey=local||server, lastMessageServerIdentity=scopedMessageKey(id,'server',server);
+  const lastMessageIdentity=scopedMessageKey(id,'local',local)||lastMessageServerIdentity;
   const remark=value(row,['remark']),nickname=value(row,['nickname','nickName','displayName','display_name','name']);
   return { id, name:remark||nickname||id,...(remark?{remark}:{}),...(nickname?{nickname}:{}),
     ...(unreadCount != null && { unreadCount }), ...(lastMessageKey && { lastMessageKey }), ...(lastMessageIdentity && {lastMessageIdentity}),
+    ...(lastMessageServerIdentity && lastMessageServerIdentity !== lastMessageIdentity ? { lastMessageServerIdentity } : {}),
     preview: value(row, ['summary','last_msg_summary','lastMsgSummary','last_message','lastMessage']).slice(0, 250), isGroup: id.endsWith('@chatroom'), lastMessageTime: epoch(pick(row, ['last_timestamp','lastTimestamp','sort_timestamp','sortTimestamp','last_time','lastTime','lastMsgTime','last_msg_time','nTime'])) };
 };
 
