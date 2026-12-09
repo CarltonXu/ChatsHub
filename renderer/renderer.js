@@ -375,6 +375,8 @@ function selectConversationSource(provider, { first = false, remember = false } 
   for (const id of ['chatWx','chatWxInWx']) $(id).setAttribute('aria-pressed', String(wx));
   $('waWorkspace').hidden = wx;
   $('wxWorkspace').hidden = !wx;
+  conversationSourceNotices.select(provider);
+  renderConversationSourceNotices();
   if (wx && typeof ensureWechatConversations === 'function') ensureWechatConversations({ first });
   if (!wx && typeof openFirstWhatsAppChat === 'function') {
     if (first) openFirstWhatsAppChat(true);
@@ -762,6 +764,8 @@ function applyStatus(st) {
   browserNoteBox.classList.add('hidden');
 
   if (prevState !== currentState || previousReady !== st.readyAt || previousSource !== st.source) {
+    conversationSourceNotices.reset('whatsapp');
+    renderConversationSourceNotices();
     resetWorkspaceDialogs();
     livePending = null;
     chatRequest = null;
@@ -917,6 +921,8 @@ async function refreshChats(force = false, quiet = false) {
       });
       allChats=next;
       conversationUnread.observe(waUnreadScope(),allChats);
+      conversationSourceNotices.observe('whatsapp', allChats);
+      renderConversationSourceNotices();
       if (currentChatId) {
         currentChat = allChats.find((chat) => chat.id === currentChatId) || currentChat;
       }

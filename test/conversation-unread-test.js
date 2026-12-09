@@ -1,7 +1,7 @@
 'use strict';
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { createConversationUnread, unreadSnapshot, coversUnreadSnapshot, atUnreadEdge } = require('../renderer/conversation-unread');
+const { createConversationUnread, unreadSnapshot, coversUnreadSnapshot, atUnreadEdge, createConversationSourceNotices } = require('../renderer/conversation-unread');
 const row = (count, time = 100, id = 'chat', lastMessageId = '') => ({ id, unreadCount:count, lastMessageTime:time, lastMessageId });
 const storage = () => {
   const data = new Map();
@@ -54,4 +54,32 @@ test('only a focused latest-message view with coverage can acknowledge unread me
   const exact = unreadSnapshot(row(3,100,'chat','latest'));
   assert.equal(coversUnreadSnapshot(exact,[{id:'other',timestamp:100}]),false);
   assert.equal(coversUnreadSnapshot(exact,[{id:'latest',timestamp:100}]),true);
+});
+
+test('source notices ignore initial history and own messages, then rearm after switching', () => {
+  const notices = createConversationSourceNotices();
+  notices.observe('wechat', [row(3)]);
+  assert.equal(notices.has('wechat'), false);
+  notices.observe('wechat', [row(0, 101)]);
+  assert.equal(notices.has('wechat'), false);
+  notices.observe('wechat', [row(1, 102)]);
+  assert.equal(notices.has('wechat'), true);
+  notices.select('wechat');
+  assert.equal(notices.has('wechat'), false);
+  notices.observe('wechat', [row(2, 103)]);
+  assert.equal(notices.has('wechat'), false);
+  notices.observe('whatsapp', [row(0, 100, 'chat', 'first')]);
+  notices.observe('whatsapp', [{ ...row(0, 101, 'chat', 'sent'), lastMessage: { fromMe: true } }]);
+  assert.equal(notices.has('whatsapp'), false);
+  notices.observe('whatsapp', [{ ...row(0, 101, 'chat', 'received'), lastMessage: { fromMe: false } }]);
+  assert.equal(notices.has('whatsapp'), true);
+  notices.select('whatsapp');
+  assert.equal(notices.has('whatsapp'), false);
+  notices.observe('wechat', [row(2, 103)]);
+  assert.equal(notices.has('wechat'), false);
+  notices.observe('wechat', [row(3, 104)]);
+  assert.equal(notices.has('wechat'), true);
+  notices.reset('wechat');
+  notices.observe('wechat', [row(12, 200)]);
+  assert.equal(notices.has('wechat'), false);
 });

@@ -37,6 +37,7 @@ const railNames = [...rail.matchAll(/<button class="nav-item(?: active)?"[^>]*ti
 assert.deepEqual(railNames,['会话','智能','空间','任务','API','日志','设置']);
 assert.doesNotMatch(rail,/<span>(?:会话|智能|空间|任务|API|日志|设置)<\/span>/);
 assert.match(rail,/class="nav-badge" id="exportTaskBadge"/);
+assert.match(rail,/class="nav-badge" id="assistantNavCount"/);
 assert.match(css,/\.nav-badge \{ position:absolute;/);
 assert.equal([...rail.matchAll(/class="nav-outline"/g)].length,7);
 assert.equal([...rail.matchAll(/class="nav-solid"/g)].length,7);
@@ -60,6 +61,13 @@ for (const file of ['renderer.js','wechat-ui.js','workspace.js']) {
 for (const id of ['setupWa','setupWx','chatWa','chatWx','chatWaInWx','chatWxInWx']) {
   const tag = html.match(new RegExp(`<button [^>]*id="${id}"[^>]*>`))[0];
   assert.ok(ids.includes(tag.match(/aria-controls="([^"]+)"/)[1]));
+}
+for (const [prefix, product] of [['chatWa', 'whatsapp'], ['chatWx', 'wechat']]) {
+  for (const suffix of ['', 'InWx']) {
+    const button = html.match(new RegExp(`<button [^>]*id="${prefix}${suffix}"[^>]*>(.*?)</button>`))[1];
+    assert.ok(button.includes(`src="platforms/${product}.png"`));
+    assert.ok(button.includes(`id="${prefix}Notice${suffix}"`));
+  }
 }
 const chatPage = html.slice(html.indexOf('id="page-chats"'),html.indexOf('<!-- 导出任务 -->'));
 assert.doesNotMatch(chatPage, /class="conversation-bar"/);
@@ -89,7 +97,7 @@ const elements = Object.fromEntries(ids.map((id) => [id, { hidden: false, attrs:
 const isolated = js.slice(js.indexOf('function updateAddedSources'),js.indexOf('// ---- 状态'));
 const {sourceStartupState,sourcePermissionDenied}=require('../renderer/source-startup');
 const ctx = vm.createContext({ $: (id) => elements[id], sourceStartupState, sourcePermissionDenied, wxNavigationStatus:null, latestStatus:null, fallbackFrom:null });
-vm.runInContext(isolated, ctx);
+vm.runInContext(fs.readFileSync(path.join(root,'conversation-unread.js'),'utf8') + '\n' + isolated, ctx);
 elements.addedWa.hidden = elements.addedWx.hidden = true;
 const updateOverview = () => vm.runInContext('updateAddedSources()', ctx);
 updateOverview();
@@ -158,6 +166,12 @@ assert.equal(elements.waWorkspace.hidden, true);
 assert.equal(elements.wxWorkspace.hidden, false);
 assert.equal(elements.chatWx.attrs['aria-pressed'], 'true');
 assert.equal(elements.wxWorkspace.children, existing);
+vm.runInContext("conversationSourceNotices.observe('whatsapp', []); conversationSourceNotices.observe('whatsapp', [{ id: 'new', lastMessageTime: 10 }]); renderConversationSourceNotices();", ctx);
+assert.equal(elements.chatWaNoticeInWx.hidden, false);
+assert.equal(elements.chatWaInWx.attrs['aria-label'], 'WhatsApp，有新消息');
+assert.equal(elements.chatWxNoticeInWx.hidden, true);
+vm.runInContext("selectConversationSource('whatsapp');", ctx);
+assert.equal(elements.chatWaNotice.hidden, true);
 const navTabs = ['general','sources','api','models'].map(setting=>({dataset:{setting},getAttribute(){},setAttribute(){}}));
 const settingsPanels = navTabs.map(({dataset})=>({dataset:{settingsPanel:dataset.setting}}));
 const detailScroll = {scrollTop:120};

@@ -181,7 +181,14 @@ function bindWechat() {
     $('wxDisconnect').hidden = $('wxBrowse').hidden = !s.connected;
     renderApiAccess();
     renderSetup();
-    if (!previousStatus || previousStatus.connectionId !== s.connectionId) { clear(); creds?.resetImageTest(true); creds?.resetDbEditor(); }
+    if (!previousStatus || previousStatus.connectionId !== s.connectionId || previousStatus.connected !== s.connected) {
+      clear();
+      conversationSourceNotices.reset('wechat');
+      renderConversationSourceNotices();
+      creds?.resetImageTest(true);
+      creds?.resetDbEditor();
+      if (s.connected && !visible()) void chats({ quiet: true, light: true });
+    }
     if (!s.connected) showChatConnectionNote();
     else ensureWechatConversations?.();
     if (typeof onWechatNavigationStatus === 'function') onWechatNavigationStatus(s);
@@ -1335,6 +1342,8 @@ function bindWechat() {
         if (!current()) return;
         if (!r.ok) { if (!quiet) $('wxChatNote').textContent = r.error || '会话读取失败，请点击刷新重试。'; return; }
         conversationUnread.observe(unreadScope(),r.chats);
+        conversationSourceNotices.observe('wechat', r.chats);
+        renderConversationSourceNotices();
         const previousRows=quiet?[...wxRows.values()]:[];
         const rows=r.chats.map(row=>{
           const previous=wxRows.get(row.id);
@@ -2077,7 +2086,7 @@ function bindWechat() {
     } catch (error) { console.warn('[wechat] group avatar hydration failed:', error); }
   }
   function refreshLiveList() {
-    if(!visible()||!status?.connected)return;
+    if(!status?.connected)return;
     return chats({refresh:true,quiet:true,light:true});
   }
   function armLive() {
@@ -2085,7 +2094,19 @@ function bindWechat() {
     liveTimer=setTimeout(()=>{liveTimer=null;void refreshLive();},liveDelay);
   }
   function scheduleLive(event) {
-    if (!visible() || !status?.connected) return;
+    if (!status?.connected) return;
+    if (!visible()) {
+      if (!liveListTimer && (event?.transport || (currentPage === 'chats' && !document.hidden))) {
+        const connection = status.connectionId;
+        liveListTimer = setTimeout(async () => {
+          await chatLoad;
+          if (status?.connectionId !== connection) return;
+          liveListTimer = null;
+          void refreshLiveList();
+        }, 350);
+      }
+      return;
+    }
     if(historyWindow||(event?.transport==='native'&&event.chatId&&selected?.id!==event.chatId)){
       if(!liveListTimer)liveListTimer=setTimeout(()=>{liveListTimer=null;void refreshLiveList();},350);
       return;

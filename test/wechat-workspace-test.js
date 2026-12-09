@@ -115,7 +115,7 @@ async function main() {
       if(rows.length) openChat=()=>options.open(rows.find(({id})=>id==='testchat'));
       if(rows.length > 1) openOther=()=>options.open(rows.find(({id})=>id==='other'));
     },
-    selectConversationSource:(_provider,options)=>{ $('wxWorkspace').hidden=false; vm.runInContext(`ensureWechatConversations(${JSON.stringify(options) ?? ''})`,ctx); },
+    selectConversationSource:(_provider,options)=>{ $('wxWorkspace').hidden=false; vm.runInContext(`conversationSourceNotices.select('wechat'); renderConversationSourceNotices(); ensureWechatConversations(${JSON.stringify(options) ?? ''})`,ctx); },
     switchPage:()=>vm.runInContext('ensureWechatConversations()',ctx),
   });
   vm.runInContext(renderer.slice(renderer.indexOf('function renderAccessTag'),renderer.indexOf('function renderWaApiAccess')) + ui+'\nbindWechat()',ctx);
@@ -355,7 +355,19 @@ async function main() {
   $('wxWorkspace').hidden=true;
   $('chatWxInWx').onclick();await tick();
   assert.equal($('wxThreadTitle').textContent,'约定','switching back from WhatsApp selects the first WeChat conversation');
+  $('wxWorkspace').hidden = true;
+  vm.runInContext("conversationSourceNotices.select('whatsapp')", ctx);
+  const previousWxChats = bridge.wxChats;
+  bridge.wxChats = async () => ({ ok: true, total: 1, chats: [{ id: 'testchat', name: '约定', unreadCount: 8, lastMessageTime: 10 }] });
+  const readsBeforeBackgroundChange = reads;
+  onDataChanged({ connectionId: 'fixture-a', transport: 'file' });
+  await liveCallback();
+  await tick();
+  assert.equal($('chatWxNotice').hidden, false);
+  assert.equal(reads, readsBeforeBackgroundChange, 'an inactive platform refresh reads only the conversation list');
+  bridge.wxChats = previousWxChats;
   onStatus({connected:false,hasRuntime:true,saved:true,restoreState:'failed',restoreError:'无法读取目录',connectionId:null});
+  assert.equal($('chatWxNotice').hidden, true);
   assert.ok(permissionButtons.every((button)=>button.disabled));
   assert.equal(messageRows().length,0,'the prior thread is cleared after the connection is lost');
   assert.match($('wxNote').textContent,/无法读取目录/);

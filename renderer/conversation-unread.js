@@ -76,4 +76,56 @@ function createConversationUnread(storage = () => localStorage) {
 }
 
 const conversationUnread = createConversationUnread();
-if (typeof module !== 'undefined') module.exports = { nativeUnread, unreadSnapshot, coversUnreadSnapshot, atUnreadEdge, createConversationUnread };
+
+function createConversationSourceNotices(active = 'whatsapp') {
+  const indexes = new Map(), pending = new Set();
+  return {
+    select(provider) {
+      active = provider;
+      pending.delete(provider);
+    },
+    reset(provider) {
+      indexes.delete(provider);
+      pending.delete(provider);
+    },
+    observe(provider, rows) {
+      const previous = indexes.get(provider);
+      const next = new Map();
+      let newest = 0;
+      for (const row of rows) {
+        const time = Number(row.lastMessageTime) || 0;
+        const key = String(row.lastMessageId || row.lastMessageKey || '');
+        const unread = nativeUnread(row);
+        const old = previous?.rows.get(row.id);
+        if (old && time < old.time) {
+          next.set(row.id, old);
+          continue;
+        }
+        next.set(row.id, { time, key, unread });
+        newest = Math.max(newest, time);
+        if (!previous || provider === active || !time || row.lastMessage?.fromMe || row.lastMessage?.type === 'revoked') continue;
+        const possibleIncoming = row.lastMessage?.fromMe === false || unread !== 0;
+        const advanced = old ? time > old.time || (key && old.key && key !== old.key)
+          || (unread != null && old.unread != null && unread > old.unread) : time >= previous.newest;
+        if (possibleIncoming && advanced) pending.add(provider);
+      }
+      indexes.set(provider, { rows: next, newest: Math.max(newest, previous?.newest || 0) });
+    },
+    has(provider) { return pending.has(provider); },
+  };
+}
+
+const conversationSourceNotices = createConversationSourceNotices();
+
+function renderConversationSourceNotices() {
+  for (const [provider, prefix, name] of [['whatsapp', 'chatWa', 'WhatsApp'], ['wechat', 'chatWx', '微信']]) {
+    const hasNew = conversationSourceNotices.has(provider);
+    const label = `${name}${hasNew ? '，有新消息' : ''}`;
+    for (const suffix of ['', 'InWx']) {
+      $(`${prefix}Notice${suffix}`).hidden = !hasNew;
+      $(`${prefix}${suffix}`).setAttribute('aria-label', label);
+    }
+  }
+}
+
+if (typeof module !== 'undefined') module.exports = { nativeUnread, unreadSnapshot, coversUnreadSnapshot, atUnreadEdge, createConversationUnread, createConversationSourceNotices };
