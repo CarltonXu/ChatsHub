@@ -293,7 +293,7 @@ function switchPage(page, { automatic = false } = {}) {
   if (page === 'storage') void ensureWechatStorage?.();
   if (page === 'api') { $('apiUptime').textContent = fmtUptime(); void refreshApiSources(); if (!readerSkill) void initReaderSkill(); }
   if (page === 'chats' && typeof ensureWechatConversations === 'function') ensureWechatConversations();
-  if (page === 'chats') { queueMicrotask(() => openFirstWhatsAppChat()); updateThreadJumps(); }
+  if (page === 'chats') { queueMicrotask(() => openFirstWhatsAppChat()); updateThreadJumps(); pollWhatsAppWorkspace(); }
   if (page === 'tasks' && typeof window.refreshExportTasks === 'function') void window.refreshExportTasks();
   if (page === 'tasks') { void window.refreshSummaryTasks?.(); void window.refreshBackupTasks?.(); }
   if (page === 'settings' && document.querySelector('[data-setting="backup"][aria-current="true"]')) void window.refreshBackupPlans?.();
@@ -365,7 +365,8 @@ function selectSettingsTab(button) {
 
 function selectConversationSource(provider, { first = false, remember = false } = {}) {
   const wx = provider === 'wechat';
-  if ($('wxWorkspace').hidden === wx && typeof closeSummaryPane === 'function') closeSummaryPane();
+  const changed = $('wxWorkspace').hidden === wx;
+  if (changed && typeof closeSummaryPane === 'function') closeSummaryPane();
   if (remember) {
     startupMode = 'done'; fallbackFrom = null;
     saveSourcePreferences({preferred:provider});
@@ -381,6 +382,7 @@ function selectConversationSource(provider, { first = false, remember = false } 
   if (!wx && typeof openFirstWhatsAppChat === 'function') {
     if (first) openFirstWhatsAppChat(true);
     else queueMicrotask(() => openFirstWhatsAppChat());
+    if (changed) pollWhatsAppWorkspace();
   }
   if (typeof renderSidebarAccount === 'function') renderSidebarAccount();
   if (typeof renderChatConnection === 'function') renderChatConnection();
@@ -766,6 +768,7 @@ function applyStatus(st) {
   if (prevState !== currentState || previousReady !== st.readyAt || previousSource !== st.source) {
     conversationSourceNotices.reset('whatsapp');
     renderConversationSourceNotices();
+    updateConversationNavUnread('whatsapp', null, []);
     resetWorkspaceDialogs();
     livePending = null;
     chatRequest = null;
@@ -787,7 +790,13 @@ function applyStatus(st) {
 // ---- 会话 -------------------------------------------------------------------
 const waExpansion = new Map();
 let waViewedUnread = null;
-const waUnreadScope = () => latestStatus?.source !== 'desktop' && latestStatus?.me?.wid ? `whatsapp:${latestStatus.me.wid}` : null;
+const waUnreadScope = () => {
+  if (latestStatus?.source === 'desktop') {
+    const account = latestStatus.me?.wid || latestStatus.readyAt;
+    return account ? `whatsapp-desktop:${account}` : null;
+  }
+  return latestStatus?.me?.wid ? `whatsapp:${latestStatus.me.wid}` : null;
+};
 function renderChatList() {
   const listEl = $('chatList'), q = chatSearchQuery.trim().toLowerCase();
   const filtered = q ? allChats.filter((c) => (c.name || c.id || '').toLowerCase().includes(q)) : allChats;
@@ -921,6 +930,7 @@ async function refreshChats(force = false, quiet = false) {
       });
       allChats=next;
       conversationUnread.observe(waUnreadScope(),allChats);
+      updateConversationNavUnread('whatsapp', waUnreadScope(), allChats);
       conversationSourceNotices.observe('whatsapp', allChats);
       renderConversationSourceNotices();
       if (currentChatId) {
@@ -1038,7 +1048,10 @@ function updateThreadJumps() {
     visible:currentPage === 'chats' && !$('waWorkspace').hidden && !document.hidden && !isSummaryPaneActive('whatsapp'),
     focused:document.hasFocus(), blocked:!!document.querySelector('dialog[open]'),
     historical:threadContext, filtered:false, height:list.clientHeight, below,
-  }) && conversationUnread.read(waUnreadScope(),waViewedUnread,currentChat)) clearConversationBadge($('chatList'),currentChatId);
+  }) && conversationUnread.read(waUnreadScope(),waViewedUnread,currentChat)) {
+    clearConversationBadge($('chatList'),currentChatId);
+    updateConversationNavUnread('whatsapp', waUnreadScope(), allChats);
+  }
 }
 
 function jumpThread(toEnd) {
@@ -1577,7 +1590,7 @@ async function refreshLiveData(event) {
   try {
     while(livePending&&currentState==='ready'&&!threadLoading){
       const batch=livePending;livePending=null;
-      const revision=latestStatus?.readyAt, activeId=currentChatId;
+      const revision=latestStatus?.readyAt, activeId=currentChatId, previousChat=currentChat;
       const deltas=!threadContext ? batch.deltas.filter(d=>d.chatId===activeId&&d.item?.id) : [];
       // Render incoming messages immediately. Reading the index is a separate
       // operation and must not delay messages in an already open conversation.
@@ -1602,7 +1615,9 @@ async function refreshLiveData(event) {
         if(coversUnreadSnapshot(unread,deltas.map(({item})=>item)))waViewedUnread=unread;
         updateThreadJumps();
       }
-      if(!batch.allThreads&&(!batch.ids.has(activeId)||applied))continue;
+      const desktopThreadChanged = latestStatus?.source === 'desktop' && previousChat
+        && (currentChat.lastMessageId !== previousChat.lastMessageId || currentChat.lastMessageTime !== previousChat.lastMessageTime);
+      if(!batch.allThreads&&!desktopThreadChanged&&(!batch.ids.has(activeId)||applied))continue;
       if(threadLoading){
         livePending ||= {ids:new Set(),deltas:[],allThreads:false};
         for(const id of batch.ids)livePending.ids.add(id);
@@ -2479,6 +2494,9 @@ function bindEvents() {
   window.addEventListener('focus',pollWhatsAppWorkspace);
   document.addEventListener('visibilitychange',pollWhatsAppWorkspace);
   window.setInterval(pollWhatsAppWorkspace,15000);
+  window.setInterval(() => {
+    if (!document.hidden && (currentPage !== 'chats' || $('waWorkspace').hidden)) void refreshChats(false, true);
+  },30000);
   window.bridge.onChatsInvalidated((event) => {
     if (currentState === 'ready') void refreshLiveData(event);
   });

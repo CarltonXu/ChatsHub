@@ -301,8 +301,12 @@ function createDesktopSource(filename = defaultDesktopPath()) {
       mentions, time: time && Number.isFinite(time.valueOf()) ? time.toISOString() : null };
   }
   function summary(row) {
-    return { id: row.id, name: row.name || row.id, isGroup: row.id.endsWith('@g.us'), unreadCount: 0,
-      avatarPath: row.chatAvatar || lookupPerson(row.id)?.avatarPath || null, lastMessageTime: timestamp(row.date), lastMessage: row.mid == null ? null : message(row) };
+    const unreadCount = row.unread == null ? null : Number(row.unread);
+    const lastMessage = row.mid == null ? null : message(row);
+    return { id: row.id, name: row.name || row.id, isGroup: row.id.endsWith('@g.us'),
+      ...(Number.isSafeInteger(unreadCount) && unreadCount >= 0 ? { unreadCount } : {}),
+      avatarPath: row.chatAvatar || lookupPerson(row.id)?.avatarPath || null, lastMessageTime: timestamp(row.date), lastMessage,
+      ...(lastMessage ? { lastMessageId: lastMessage.id } : {}) };
   }
   const memberJoin = () => members.has('Z_PK') && columns.has('ZGROUPMEMBER')
     ? 'LEFT JOIN ZWAGROUPMEMBER g ON g.Z_PK=m.ZGROUPMEMBER' : '';
@@ -491,14 +495,15 @@ function createDesktopSource(filename = defaultDesktopPath()) {
           return {id:row.id,name:row.name||nickname||row.id,...(nickname?{nickname}:{}),isGroup:row.id.endsWith('@g.us'),lastMessageTime:timestamp(row.date)};
         })});
       }
-      const rows = await query(`SELECT s.ZCONTACTJID id, s.ZPARTNERNAME name, ${chatAvatar()}, ${messageFields()}, COUNT(*) OVER() total
+      const unread = ref('s', pick(sessions, ['ZUNREADCOUNT', 'ZUNREADMESSAGECOUNT']));
+      const rows = await query(`SELECT s.ZCONTACTJID id, s.ZPARTNERNAME name, ${unread} unread, ${chatAvatar()}, ${messageFields()}, COUNT(*) OVER() total
         FROM ZWACHATSESSION s ${groupInfoJoin()} LEFT JOIN ZWAMESSAGE m ON m.Z_PK = (SELECT x.Z_PK FROM ZWAMESSAGE x
           WHERE x.ZCHATSESSION=s.Z_PK ORDER BY x.ZMESSAGEDATE DESC, x.Z_PK DESC LIMIT 1)
         ${mediaJoin()} ${memberJoin()} ${parentJoin()} WHERE ${visible} ORDER BY m.ZMESSAGEDATE DESC, s.Z_PK DESC ${limitClause};`);
       if(recentOnly) {
         const chats=rows.map(row=>{
           const {avatarPath,lastMessage,...chat}=summary(row);
-          if(lastMessage){const {avatarPath,mediaPath,mediaUrl,...preview}=lastMessage;chat.lastMessage=preview;chat.lastMessageId=preview.id;}
+          if(lastMessage){const {avatarPath,mediaPath,mediaUrl,...preview}=lastMessage;chat.lastMessage=preview;}
           return chat;
         });
         return result({count:chats.length,total:rows[0]?.total || 0,chats});

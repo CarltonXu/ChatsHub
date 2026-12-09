@@ -22,6 +22,7 @@ async function main() {
         (3,2,102,NULL,'It''s ready',1,NULL), (4,3,103,NULL,'Private status',0,NULL);`);
     sql(`ALTER TABLE ZWAMESSAGE ADD COLUMN ZGROUPMEMBER INTEGER;
       ALTER TABLE ZWACHATSESSION ADD COLUMN ZPROFILEPICTUREPATH TEXT;
+      ALTER TABLE ZWACHATSESSION ADD COLUMN ZUNREADCOUNT INTEGER;
       CREATE TABLE ZWAGROUPMEMBER (Z_PK INTEGER PRIMARY KEY, ZMEMBERJID TEXT, ZCONTACTNAME TEXT, ZAVATARPATH TEXT, ZCHATSESSION INTEGER, ZISACTIVE INTEGER);
       CREATE TABLE ZWACONTACT (ZJID TEXT, ZNAME TEXT, ZISME INTEGER, ZAVATARPATH TEXT);
       INSERT INTO ZWAGROUPMEMBER VALUES (1,'222@c.us','Lincoln','avatar.png',2,1),
@@ -29,6 +30,7 @@ async function main() {
       INSERT INTO ZWACONTACT VALUES ('333@c.us','My profile',1,'avatar.png'),('111@c.us','Alternate',0,NULL);
       UPDATE ZWAMESSAGE SET ZPUSHNAME='IAA=', ZGROUPMEMBER=1, ZFROMJID='2@g.us' WHERE Z_PK=1;
       UPDATE ZWACHATSESSION SET ZPROFILEPICTUREPATH='avatar.png' WHERE Z_PK=2;
+      UPDATE ZWACHATSESSION SET ZUNREADCOUNT=4 WHERE Z_PK=1;
       UPDATE ZWACHATSESSION SET ZPROFILEPICTUREPATH='/etc/hosts' WHERE Z_PK=1;`);
     const resources=path.join(dir,'voice');fs.mkdirSync(resources);
     fs.writeFileSync(path.join(resources,'wechat-speech'),'#!/bin/sh\nprintf "fixture voice"\n',{mode:0o755});
@@ -47,6 +49,9 @@ async function main() {
     const metadata=await adapter.listChats('all',{metadataOnly:true});
     assert.deepEqual(metadata.chats.map(({name,isGroup})=>[name,isGroup]),[['Team',true],['Alice',false]]);
     assert.equal(metadata.chats[0].avatarUrl,undefined);
+    const recentDesktop = await adapter.listChats('all', { recentOnly: true });
+    assert.equal(recentDesktop.chats.find((chat) => chat.id === '111@c.us').unreadCount, 4);
+    assert.equal(recentDesktop.chats.find((chat) => chat.id === '111@c.us').lastMessageId, '2');
     const firstApiPage=await adapter.getMessages('2@g.us',1,{apiPage:true});
     const secondApiPage=await adapter.getMessages('2@g.us',1,{apiPage:true,offset:firstApiPage.nextOffset});
     assert.deepEqual(firstApiPage.messages.map(({id})=>id),['3']);

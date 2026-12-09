@@ -153,6 +153,7 @@ contextBridge.exposeInMainWorld('bridge', {
   assistantState: () => invoke('bridge:assistant-state'),
   assistantMarkSeen: (id, throughCount) => invoke('bridge:assistant-mark-seen', id, throughCount),
   assistantTrace: () => invoke('bridge:assistant-trace'),
+  assistantTraceItems: (id, offset) => invoke('bridge:assistant-trace-items', id, offset),
   assistantRun: (opts) => invoke('bridge:assistant-run', opts),
   assistantApprove: (id, overrides) => invoke('bridge:assistant-approve', id, overrides),
   assistantResolve: (id, note) => invoke('bridge:assistant-resolve', id, note),

@@ -373,6 +373,7 @@ async function createWechatSource({ directory, resources, staging, key, reader, 
         const photos = includeAvatars ? avatarBudget() : null;
         const messages = page.map((row, index) => {
           const item = message(row, id, names, photos, parsed[index], groupNames);
+          if (!item.fromMe && account && parsed[index].mentions.includes(account)) item.mentionedMe = true;
           if (item.fromMe && includeAvatars && account) { item.senderName = groupNames?.get(account) || names.get(account) || '我'; item.avatarUrl ||= photos?.get(account); }
           if (direct && parsed[index].document) {
             documents.set(item.id, { ...parsed[index].document, timestamp:item.timestamp, chatId:id });
@@ -405,7 +406,9 @@ async function createWechatSource({ directory, resources, staging, key, reader, 
         const seekable = !ascending && direct && hasMore && oldest > 0 && oldest <= 2147483647 && page.every((row) => (messageTime(row) || 0) >= oldest);
         let nextAnchor = seekable ? { before: oldest, skip: (anchor?.before === oldest ? anchor.skip : 0) + page.filter((row) => messageTime(row) === oldest).length } : null;
         if (anchor && hasMore && !nextAnchor) throw new Error('db_read_failed');
-        return { ok: true, chat: { id, name: names.get(id) || chats.find((c)=>c.id===id)?.name, isGroup:id.endsWith('@chatroom') }, coverage: direct ? 'local_account_page' : 'local_snapshot_page', messages, nextOffset: hasMore ? offset + limit : null, nextAnchor };
+        const selfName = account && groupNames?.get(account);
+        return { ok: true, chat: { id, name: names.get(id) || chats.find((c)=>c.id===id)?.name, isGroup:id.endsWith('@chatroom'),
+          ...(selfName ? { selfName } : {}) }, coverage: direct ? 'local_account_page' : 'local_snapshot_page', messages, nextOffset: hasMore ? offset + limit : null, nextAnchor };
       }, interactive);
     };
     async function* workspaceSearch(input,{chatId,signal,progress,range={},filters={},pageSize,checkpointMs}){

@@ -508,6 +508,96 @@ test('Strict self-relevance customPrompt blocks unmentioned third-party group to
   }
 });
 
+test('workbench recognises the WeChat group alias and native @self flag before strict filtering', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chatshub-mentions-'));
+  const previousFetch = global.fetch;
+  const store = await openAssistantStore(path.join(dir, 'assistant.db'));
+  try {
+    const now = Math.floor(Date.now() / 1000);
+    const connectors = createConnectorManager(path.join(dir, 'connectors.json'));
+    connectors.updatePreferences({ customPrompt: '只关注与我相关、群消息@我的事项。' });
+    const fixture = [
+      { id: 'alias', body: '@万博-徐兴壮\u2005 对象存储已验证大文件上传', senderName: '测试同事', timestamp: now - 5 },
+      { id: 'native', body: '@旧群昵称\u2005 @另一同事\u2005 请跟进卡数扩容', mentionedMe: true, senderName: '测试同事', timestamp: now - 4 },
+      { id: 'other', body: '@万博-徐兴壮助理\u2005 请跟进另一个事项', senderName: '测试同事', timestamp: now - 3 },
+    ];
+    const engine = createProactiveEngine({ assistantStore: store, connectors,
+      modelStore: { list: () => ({ defaultId: 'mention-model' }), get: () => ({ id: 'mention-model', type: 'openai', tested: true, model: 'test', base: 'https://fixture.example/v1' }), credentials: () => 'fixture-key' },
+      getWechat: () => ({ account: 'opaque-scope-hash', readyAt: 'fixture', service: { ready: () => true, profile: async () => ({ name: 'CarltonXu' }),
+        conversations: async (_limit, _offset, options) => {
+          assert.equal(options.refresh, true);
+          return { chats: [{ id: 'fixture@chatroom', name: '项目群', isGroup: true }] };
+        },
+        messages: async () => ({ ok: true, chat: { selfName: '万博-徐兴壮' }, messages: fixture }),
+      } }),
+    });
+    let input;
+    global.fetch = async (_url, options) => {
+      input = JSON.parse(JSON.parse(options.body).input[1].content);
+      return new Response(JSON.stringify({ output_text: JSON.stringify({ events: [], droppedRefs: [1, 2, 3],
+        droppedSamples: [{ ref: 2, reason: '未@我且我未参与该话题' }] }) }));
+    };
+    const result = await engine.runCycle({ force: true });
+    assert.equal(result.trace.status, 'ok');
+    assert.deepEqual(input.chatInfo.myNames, ['万博-徐兴壮', 'CarltonXu']);
+    assert.deepEqual(input.newMessages.map(({ id, mentionsMe }) => [id, mentionsMe]), [['alias', true], ['native', true], ['other', false]]);
+    assert.equal(result.insertedCount, 0, 'mention evidence does not force the creation of a task');
+    assert.match(result.trace.stages[3].dropped.find((entry) => entry.ref === 2).reason, /已识别为 @你/);
+  } finally {
+    global.fetch = previousFetch;
+    await store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('workbench rechecks an all-dropped reply batch against an earlier personal mention across the watermark', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chatshub-mention-followup-'));
+  const previousFetch = global.fetch;
+  const store = await openAssistantStore(path.join(dir, 'assistant.db'));
+  try {
+    const now = Math.floor(Date.now() / 1000);
+    const messages = [{ id: 'mention', body: '@群昵称\u2005 华为军团 8 卡申请了 5 卡的 License，需要扩 3 卡', senderName: '同事甲', timestamp: now - 120 }];
+    const connectors = createConnectorManager(path.join(dir, 'connectors.json'));
+    connectors.updatePreferences({ customPrompt: '只关注与我相关的事项，群消息@我或我参与的才分析。' });
+    const engine = createProactiveEngine({ assistantStore: store, connectors,
+      modelStore: { list: () => ({ defaultId: 'personal-context-model' }), get: () => ({ id: 'personal-context-model', type: 'openai', tested: true, model: 'test', base: 'https://fixture.example/v1' }), credentials: () => 'fixture-key' },
+      getWechat: () => ({ account: 'fixture', readyAt: 'fixture', service: { ready: () => true, profile: async () => ({ name: '我' }),
+        conversations: async () => ({ chats: [{ id: 'license@chatroom', name: '项目群', isGroup: true }] }),
+        messages: async () => ({ ok: true, chat: { selfName: '群昵称' }, messages }),
+      } }),
+    });
+    const reply = (body) => new Response(JSON.stringify({ output_text: JSON.stringify(body) }));
+    let contextualPasses = 0;
+    global.fetch = async (_url, options) => {
+      const data = JSON.parse(JSON.parse(options.body).input[1].content);
+      if (data.reviewCandidates) return reply({ decisions: [{ candidate: 1, mergeIntoId: null, refs: [1, 2], status: 'pending' }] });
+      if (data.contextualReview) {
+        contextualPasses++;
+        assert.deepEqual(data.personalContextAnchors.map(({ id, mentionsMe }) => [id, mentionsMe]), [['mention', true]]);
+        assert.deepEqual(data.newMessages.map(({ id, mentionsMe }) => [id, mentionsMe]), [['check', false], ['clarify', false], ['ack', false]]);
+        return reply({ events: [{ kind: 'reminder_todo', title: '核对华为军团 License 的申请卡数', summary: '核查实际申请卡数是否需要扩容',
+          mergeIntoId: null, contextAnchorId: 'mention', refs: [1, 2], confidence: 0.97 }], droppedRefs: [3] });
+      }
+      return reply({ events: [], droppedRefs: data.newMessages.map((entry) => entry.ref) });
+    };
+    assert.equal((await engine.runCycle({ force: true })).insertedCount, 0, 'old mention alone is not replayed as a new task');
+    messages.push({ id: 'check', body: '我申请的是 8 卡呢，我看一眼', senderName: '同事乙', timestamp: now - 60 },
+      { id: 'clarify', body: '不是Antel，是华为云军团的', fromMe: true, timestamp: now - 50 },
+      { id: 'ack', body: '哦哦', senderName: '同事乙', timestamp: now - 40 });
+    const result = await engine.runCycle({ force: true });
+    assert.equal(contextualPasses, 1);
+    assert.equal(result.insertedCount, 1);
+    assert.deepEqual(result.snapshot.proposals[0].evidence.map((entry) => entry.id), ['mention', 'check', 'clarify']);
+    assert.equal(result.snapshot.proposals[0].status, 'pending');
+    assert.deepEqual(result.trace.stages[3].dropped.map((entry) => entry.ref), [3]);
+    assert.equal((await engine.runCycle({ force: true })).skipped, true);
+  } finally {
+    global.fetch = previousFetch;
+    await store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('Gatekeeper supports compact droppedRefs, overlap chunking, and per-chat watermark checkpoints after partial timeout', async () => {
   const msgs = Array.from({ length: 20 }, (_, i) => ({
     id: `msg-${i + 1}`,
@@ -727,6 +817,75 @@ test('workbench independently reviews evidence, routes paraphrased duplicates, a
   }
 });
 
+test('workbench follows delayed troubleshooting and screenshots without accepting unrelated or stale photos', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chatshub-screenshot-followup-'));
+  const originalFetch = global.fetch;
+  const store = await openAssistantStore(path.join(dir, 'assistant.db'));
+  try {
+    const now = Math.floor(Date.now() / 1000);
+    const chatId = 'openlab@chatroom';
+    const report = '环境上有几个问题，帮忙看下\n1.发布模型服务时，点击开始测试提示测试失败\n2.已发布的模型到了下架时间还没有下架\n3.用模板部署时提示地域数据加载失败';
+    const { inserted: [proposal] } = await store.upsertProposals([{
+      dedupKey: 'openlab-report', title: '排查 OpenLab 环境三个问题并反馈', summary: '排查环境并反馈',
+      evidence: [{ id: 'report', provider: 'wechat', chatId, chatName: 'OpenLab', sender: 'kimi', timestamp: now - 4400, text: report }],
+    }]);
+    await store.setWatermark('proactive_last_ts_v3', now - 4400);
+    const messages = [
+      { id: 'report', body: report, senderName: 'kimi', timestamp: now - 4400 },
+      { id: 'suggest', body: '发布模型服务时提示测试失败，可以再次点击测试。', fromMe: true, timestamp: now - 3900 },
+      { id: 'request', body: '第二个，和第三个，可以截图看下吗？', fromMe: true, timestamp: now - 2800 },
+      { id: 'retry', body: '我点了几次重新测试，也是提示失败', senderName: 'kimi', timestamp: now - 1900 },
+      { id: 'wait', body: '好的，稍等', senderName: 'kimi', timestamp: now - 1899 },
+      ...['screenshot-a', 'screenshot-b', 'screenshot-c'].map((id) => ({ id, type: 'image', senderName: 'kimi', timestamp: now - 1100 })),
+      { id: 'other-image', type: 'image', senderName: '其他成员', timestamp: now - 1099 },
+      { id: 'late-image', type: 'image', senderName: 'kimi', timestamp: now - 999 },
+    ];
+    const connectors = createConnectorManager(path.join(dir, 'connectors.json'));
+    const engine = createProactiveEngine({ assistantStore: store, connectors,
+      modelStore: { list: () => ({ defaultId: 'screenshots-model' }), get: () => ({ id: 'screenshots-model', type: 'openai', tested: true, model: 'test', base: 'https://fixture.example/v1' }), credentials: () => 'fixture-key' },
+      getWechat: () => ({ readyAt: 'fixture', account: 'fixture', service: { ready: () => true, profile: async () => ({ name: '我' }),
+        conversations: async () => ({ chats: [{ id: chatId, name: 'OpenLab', isGroup: true }] }),
+        messages: async () => ({ ok: true, messages: messages.map((entry) => ({ type: 'chat', ...entry })) }),
+      } }),
+    });
+    const reply = (data) => new Response(JSON.stringify({ output_text: JSON.stringify(data) }));
+    global.fetch = async (_url, options) => {
+      const data = JSON.parse(JSON.parse(options.body).input[1].content);
+      const byId = new Map(data.newMessages.map((entry) => [entry.id, entry]));
+      const proof = (id, props = {}) => ({ ref: byId.get(id).ref, excerpt: byId.get(id).text, ...props });
+      const others = proof('other-image', { contextId: 'request' });
+      const late = proof('late-image', { contextId: 'request' });
+      const updates = [proof('suggest', { subject: '发布模型服务' }), proof('request', { contextId: 'report' }), proof('retry', { contextId: 'suggest' }),
+        ...['screenshot-a', 'screenshot-b', 'screenshot-c'].map((id) => proof(id, { contextId: 'request' }))];
+      assert.equal(byId.get('screenshot-a').type, 'image');
+      assert.equal(byId.get('screenshot-a').text, '[图片]');
+      const refs = updates.map((entry) => entry.ref);
+      if (!data.reviewCandidates) return reply({ events: [
+        { kind: 'reminder_todo', title: '继续排查', mergeIntoId: proposal.id, refs },
+        { kind: 'reminder_todo', title: '不相关的图片', mergeIntoId: proposal.id, refs: [others.ref] },
+        { kind: 'reminder_todo', title: '超出截图窗口的图片', mergeIntoId: proposal.id, refs: [late.ref] },
+      ] });
+      return reply({ decisions: [
+        { candidate: 1, mergeIntoId: proposal.id, refs, links: updates, status: 'progressing', outcomeNote: '重试仍失败，已收到待检查截图' },
+        { candidate: 2, mergeIntoId: proposal.id, refs: [others.ref], links: [others], status: 'progressing' },
+        { candidate: 3, mergeIntoId: proposal.id, refs: [late.ref], links: [late], status: 'progressing' },
+      ] });
+    };
+    const result = await engine.runCycle({ force: true });
+    assert.equal(result.trace.status, 'ok');
+    assert.equal(result.insertedCount, 0);
+    assert.equal(result.evolvedCount, 1);
+    const updated = await store.getProposal(proposal.id);
+    assert.deepEqual(updated.evidence.map((entry) => entry.id), ['report', 'suggest', 'request', 'retry', 'screenshot-a', 'screenshot-b', 'screenshot-c']);
+    assert.equal(updated.messageUpdateCount, 6);
+    assert.equal(updated.status, 'progressing');
+  } finally {
+    global.fetch = originalFetch;
+    await store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('cross-chat review waits for corroboration, then appends only proved originals without syncing private details', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chatshub-cross-chat-'));
   const originalFetch = global.fetch;
@@ -790,6 +949,58 @@ test('cross-chat review waits for corroboration, then appends only proved origin
     assert.equal((await engine.runCycle({ force: true })).skipped, true);
   } finally {
     global.fetch = originalFetch;
+    await store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('scan reads past the first page, catches new IDs at the same second, and persists detailed audit pages', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chatshub-scan-audit-'));
+  const db = path.join(dir, 'assistant.db');
+  const store = await openAssistantStore(db);
+  try {
+    const now = Math.floor(Date.now() / 1000), chatId = 'fixture@chatroom';
+    const body = '@测试者 请确认服务器交付清单。' + '这条原文不能只显示摘要。'.repeat(12);
+    const messages = Array.from({ length: 91 }, (_, index) => ({ id: `msg-${index}`, timestamp: now - 10 - index,
+      senderName: '群友', body: index === 90 ? body : `例行通知内容 ${index}` }));
+    const offsets = [];
+    const connectors = createConnectorManager(path.join(dir, 'connectors.json'));
+    connectors.updatePreferences({ blacklistAdd: { provider: 'wechat', chatId: 'excluded', chatName: '已排除群' } });
+    const engine = createProactiveEngine({ assistantStore: store, connectors,
+      getWechat: () => ({ readyAt: 'fixture', service: { ready: () => true, profile: async () => ({ name: '测试者' }),
+        conversations: async () => ({ chats: [{ id: chatId, name: '活跃群' }, { id: 'excluded', name: '已排除群' }] }),
+        messages: async (id, limit, offset) => {
+          assert.equal(id, chatId);
+          offsets.push(offset);
+          return { ok: true, messages: messages.slice(offset, offset + limit), nextOffset: offset + limit < messages.length ? offset + limit : null };
+        },
+      } }),
+    });
+    const first = await engine.runCycle({ force: true });
+    assert.deepEqual(offsets, [0, 80]);
+    assert.equal(first.insertedCount, 1);
+    const rows = [];
+    for (let offset = 0; offset !== null;) {
+      const page = await store.listTraceItems(first.trace.id, offset);
+      assert.ok(page.ok);
+      assert.ok(page.rows.length <= 20);
+      rows.push(...page.rows);
+      offset = page.nextOffset;
+    }
+    assert.equal(rows.filter((entry) => entry.id).length, 91);
+    assert.ok(rows.some((entry) => entry.chatName === '已排除群' && entry.outcome === 'blocked' && !entry.text));
+    const buried = rows.find((entry) => entry.id === 'msg-90');
+    assert.equal(buried.text, body);
+    assert.deepEqual(buried.steps.map((step) => step.outcome), ['read', 'hit', 'rule', 'created']);
+    messages.unshift({ id: 'same-second', timestamp: now - 10, senderName: '群友', body: '@测试者 请帮忙核对办公网络故障' });
+    const second = await engine.runCycle({ force: true });
+    assert.equal(second.insertedCount, 1);
+    assert.ok(second.snapshot.proposals.some((proposal) => proposal.evidence[0].id === 'same-second'));
+    assert.equal((await engine.runCycle({ force: true })).skipped, true);
+    const reopened = await openAssistantStore(db);
+    try { assert.equal((await reopened.listTraceItems(first.trace.id)).rows[0].provider, 'wechat'); }
+    finally { await reopened.close(); }
+  } finally {
     await store.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }

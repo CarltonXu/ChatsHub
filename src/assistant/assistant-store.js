@@ -57,6 +57,20 @@ CREATE TABLE IF NOT EXISTS run_traces (
   created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_run_traces_time ON run_traces(created_at DESC);
+
+CREATE TABLE IF NOT EXISTS run_trace_items (
+  trace_id TEXT NOT NULL,
+  position INTEGER NOT NULL,
+  item_json TEXT NOT NULL,
+  PRIMARY KEY (trace_id, position)
+);
+
+CREATE TABLE IF NOT EXISTS scan_edges (
+  scope_key TEXT PRIMARY KEY,
+  last_ts INTEGER NOT NULL,
+  message_ids_json TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
 `;
 
 function safeJsonParse(raw, fallback) {
@@ -328,13 +342,35 @@ async function openAssistantStore(file, { execute: customExecute } = {}) {
     await write(`INSERT OR REPLACE INTO watermarks(scope_key,last_ts,updated_at) VALUES(${sql(String(scopeKey))},${Math.max(0, Number(lastTs) || 0)},${Date.now()});`);
   }
 
-  async function saveTrace(trace) {
+  async function listScanEdges(keys) {
+    if (!keys.length) return new Map();
+    const filter = keys.map(sql).join(',');
+    const rows = await read(`SELECT scope_key,last_ts,updated_at,message_ids_json FROM scan_edges WHERE scope_key IN (${filter})
+      UNION ALL SELECT scope_key,last_ts,0,NULL FROM watermarks WHERE scope_key IN (${filter}) AND scope_key NOT IN (SELECT scope_key FROM scan_edges);`);
+    return new Map(rows.map((row) => [row.scope_key, { time: row.last_ts, ids: safeJsonParse(row.message_ids_json, null), checkedAt: row.updated_at }]));
+  }
+
+  async function setScanEdge(scopeKey, time, ids) {
+    await write(`INSERT OR REPLACE INTO scan_edges VALUES(${sql(scopeKey)},${sql(time)},${sql(JSON.stringify(ids))},${Date.now()});`);
+  }
+
+  async function saveTrace(trace, audit = []) {
     if (!trace?.id) return;
     const createdAt = Number(trace.startedAt || Date.now());
+    const id = sql(String(trace.id));
     await write(
-      `INSERT OR REPLACE INTO run_traces(id,trace_json,created_at) VALUES(${sql(String(trace.id))},${sql(JSON.stringify(trace).slice(0, 32000))},${createdAt});\n`
-      + `DELETE FROM run_traces WHERE id NOT IN (SELECT id FROM run_traces ORDER BY created_at DESC LIMIT 40);`,
+      `DELETE FROM run_trace_items WHERE trace_id=${id};\n`
+      + audit.map((item, index) => `INSERT INTO run_trace_items VALUES(${id},${index},${sql(JSON.stringify(item))});`).join('\n')
+      + `\nINSERT OR REPLACE INTO run_traces(id,trace_json,created_at) VALUES(${id},${sql(JSON.stringify(trace))},${createdAt});\n`
+      + `DELETE FROM run_traces WHERE id NOT IN (SELECT id FROM run_traces ORDER BY created_at DESC LIMIT 40);\n`
+      + `DELETE FROM run_trace_items WHERE trace_id NOT IN (SELECT id FROM run_traces);`,
     );
+  }
+
+  async function listTraceItems(id, offset = 0) {
+    if (typeof id !== 'string' || id.length > 100 || !Number.isSafeInteger(offset) || offset < 0) return { ok: false };
+    const rows = await read(`SELECT position,item_json FROM run_trace_items WHERE trace_id=${sql(id)} AND position>=${offset} ORDER BY position LIMIT 21;`);
+    return { ok: true, rows: rows.slice(0, 20).map((row) => safeJsonParse(row.item_json, null)).filter(Boolean), nextOffset: rows[20]?.position ?? null };
   }
 
   async function listTraces(limit = 40) {
@@ -365,8 +401,11 @@ async function openAssistantStore(file, { execute: customExecute } = {}) {
     listBriefings,
     getWatermark,
     setWatermark,
+    listScanEdges,
+    setScanEdge,
     saveTrace,
     listTraces,
+    listTraceItems,
     close,
   };
 }

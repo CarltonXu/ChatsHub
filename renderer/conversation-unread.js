@@ -76,6 +76,21 @@ function createConversationUnread(storage = () => localStorage) {
 }
 
 const conversationUnread = createConversationUnread();
+const conversationUnreadTotals = new Map();
+
+function updateConversationNavUnread(provider, scope, rows) {
+  conversationUnreadTotals.set(provider, rows.reduce((total, row) => total + conversationUnread.count(scope, row), 0));
+  const total = [...conversationUnreadTotals.values()].reduce((sum, count) => sum + count, 0);
+  const badge = $('conversationNavCount');
+  badge.hidden = total === 0;
+  badge.textContent = total > 99 ? '99+' : String(total);
+  const label = total ? `会话，${total} 条未读消息` : '会话';
+  const button = badge.parentElement;
+  if (button) {
+    button.title = label;
+    button.setAttribute('aria-label', label);
+  }
+}
 
 function createConversationSourceNotices(active = 'whatsapp') {
   const indexes = new Map(), pending = new Set();

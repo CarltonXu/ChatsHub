@@ -34,6 +34,27 @@ ${functions}`,ctx);
   assert.equal(vm.runInContext('senderLabel({author:"900@lid"},"群名",true)',ctx),'未提供昵称的成员');
 });
 
+test('a desktop index update reloads the active thread only when its latest message changes', async () => {
+  const loaded = [];
+  const ctx = vm.createContext({ loaded,
+    loadMessages: async (chat, live) => loaded.push([chat.lastMessageId, live]),
+    $: () => ({ hidden: false }), document: { hidden: false },
+  });
+  vm.runInContext(`
+    let livePending=null,liveRefreshing=false,currentState='ready',currentPage='chats',chatRequest=null,threadLoading=false,threadContext=false;
+    let currentChatId='group',currentChat={id:'group',lastMessageId:'1',lastMessageTime:10},nextId='1',currentMessages=[];
+    const latestStatus={readyAt:'a',source:'desktop'};
+    async function refreshChats(){currentChat={...currentChat,lastMessageId:nextId};}
+    ${functions}
+  `, ctx);
+  await vm.runInContext(`refreshLiveData({ indexOnly: true })`, ctx);
+  assert.deepEqual(loaded, []);
+  await vm.runInContext(`nextId='2'; refreshLiveData({ indexOnly: true })`, ctx);
+  assert.deepEqual(loaded, [['2', true]]);
+  await vm.runInContext(`threadContext=true; nextId='3'; refreshLiveData({ indexOnly: true })`, ctx);
+  assert.deepEqual(loaded, [['2', true]], 'the search-result view is not displaced by a live update');
+});
+
 test('lightweight live window checks additional pages after a burst and gives up safely when the old edge is not found',async()=>{
   const calls=[];
   const ctx=vm.createContext({old:message('old',1),fresh:message('new',3),read:async(limit,offset)=>{calls.push([limit,offset]);return {ok:true,messages:offset?[message('old',1)]:[message('new',3)]};}});

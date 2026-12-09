@@ -51,6 +51,18 @@ async function main() {
     assert.equal(await source.resolveConversation(alias.toUpperCase()),'fixture@chatroom');
     await assert.rejects(source.resolveConversation('0'.repeat(32)),{message:'chat_not_found'});
     await assert.rejects(source.image('not-issued', 'fixture@chatroom'), { message: 'image_not_loaded' });
+    const mentionSource = await createWechatSource({ directory: account, direct: true, key, reader: async (_resources, _db, _key, action) => {
+      if (action === 'sessions') return [{ username: 'fixture@chatroom' }];
+      if (action === 'group-names') return { fixture_account: '万博-徐兴壮' };
+      if (action === 'messages') return [{ local_id: 4, create_time: 123, local_type: 1, sender_username: 'fixture-sender',
+        message_content: 'fixture-sender:\n@万博-徐兴壮\u2005 上传验证通过', msg_source: '<msgsource><atuserlist><![CDATA[fixture_account,wxid_other]]></atuserlist></msgsource>' }];
+      return {};
+    } });
+    try {
+      const result = await mentionSource.messages('fixture@chatroom', 20);
+      assert.equal(result.chat.selfName, '万博-徐兴壮');
+      assert.equal(result.messages[0].mentionedMe, true);
+    } finally { await mentionSource.stop(); }
     const fullReader = async (_r, _db, _key, action) => action === 'sessions'
       ? Array.from({ length: 235 }, (_, i) => ({ username: `fixture_${i}`, nickname: `示例 ${i}` })) : {};
     const fullSource = await createWechatSource({ directory: account, direct: true, key, reader: fullReader });

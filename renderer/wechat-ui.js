@@ -496,8 +496,11 @@ function bindWechat() {
     button.setAttribute('aria-label', label);
     if (viewedUnread && viewedUnread.id === selected?.id && !loadingThread && atUnreadEdge({
       visible:visible() && (typeof isSummaryPaneActive !== 'function' || !isSummaryPaneActive('wechat')), focused:document.hasFocus(), blocked:!!document.querySelector('dialog[open]'),
-      filtered:false, height:stream.clientHeight, below,
-    }) && conversationUnread.read(unreadScope(),viewedUnread,wxRows.get(selected.id))) clearConversationBadge(list,selected.id);
+      historical:historyWindow, filtered:false, height:stream.clientHeight, below,
+    }) && conversationUnread.read(unreadScope(),viewedUnread,wxRows.get(selected.id))) {
+      clearConversationBadge(list,selected.id);
+      updateConversationNavUnread('wechat', unreadScope(), [...wxRows.values()]);
+    }
   }
   const applyMessageFilter = () => {
     syncMessageDays(stack);
@@ -1306,6 +1309,7 @@ function bindWechat() {
     if (r && !r.connected && r.saved) $('wxNote').textContent = '已断开本次连接。下次启动仍会尝试恢复；如不需要，可点击「忘记连接」。';
   };
   function clear() {
+    updateConversationNavUnread('wechat', null, []);
     mediaRevision++;mediaCache.clear();searchThumbCache.clear();avatarRevision++;chatAvatarObserver.disconnect();pendingAvatars.clear();avatarLoads.clear();avatarNodes.clear();avatarRequest=null;
     clearTimeout(liveTimer); clearTimeout(liveListTimer); liveTimer=liveListTimer=null; liveQueued=false; liveCanRetry=false; loadingThread=false;
     loadedConnection = null; chatLoad = null; sourceRun++; messageRun++; selected = null; nextMessage = null; retryOffset = null; viewedUnread = null; historyWindow=false;
@@ -1342,6 +1346,7 @@ function bindWechat() {
         if (!current()) return;
         if (!r.ok) { if (!quiet) $('wxChatNote').textContent = r.error || '会话读取失败，请点击刷新重试。'; return; }
         conversationUnread.observe(unreadScope(),r.chats);
+        updateConversationNavUnread('wechat', unreadScope(), r.chats);
         conversationSourceNotices.observe('wechat', r.chats);
         renderConversationSourceNotices();
         const previousRows=quiet?[...wxRows.values()]:[];
@@ -2096,7 +2101,7 @@ function bindWechat() {
   function scheduleLive(event) {
     if (!status?.connected) return;
     if (!visible()) {
-      if (!liveListTimer && (event?.transport || (currentPage === 'chats' && !document.hidden))) {
+      if (!liveListTimer && (event?.transport || !document.hidden)) {
         const connection = status.connectionId;
         liveListTimer = setTimeout(async () => {
           await chatLoad;
@@ -2457,7 +2462,7 @@ function bindWechat() {
   window.bridge.onWxDataChanged?.(event => { if (event.connectionId === status?.connectionId) scheduleLive(event); });
   document.addEventListener('visibilitychange', scheduleLive);
   document.addEventListener('visibilitychange',()=>{if(document.hidden)stopWechatVoice?.();});
-  window.addEventListener('focus', scheduleLive);
+  window.addEventListener('focus', () => { updateLatestJump(); scheduleLive(); });
   // The watcher can miss a WAL replacement or fire just before commit.
   window.setInterval(scheduleLive, 15000);
   let statusEvents = 0;

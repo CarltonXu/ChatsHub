@@ -38,6 +38,7 @@ assert.deepEqual(railNames,['会话','智能','空间','任务','API','日志','
 assert.doesNotMatch(rail,/<span>(?:会话|智能|空间|任务|API|日志|设置)<\/span>/);
 assert.match(rail,/class="nav-badge" id="exportTaskBadge"/);
 assert.match(rail,/class="nav-badge" id="assistantNavCount"/);
+assert.match(rail,/class="nav-badge" id="conversationNavCount"/);
 assert.match(css,/\.nav-badge \{ position:absolute;/);
 assert.equal([...rail.matchAll(/class="nav-outline"/g)].length,7);
 assert.equal([...rail.matchAll(/class="nav-solid"/g)].length,7);
@@ -98,6 +99,22 @@ const isolated = js.slice(js.indexOf('function updateAddedSources'),js.indexOf('
 const {sourceStartupState,sourcePermissionDenied}=require('../renderer/source-startup');
 const ctx = vm.createContext({ $: (id) => elements[id], sourceStartupState, sourcePermissionDenied, wxNavigationStatus:null, latestStatus:null, fallbackFrom:null });
 vm.runInContext(fs.readFileSync(path.join(root,'conversation-unread.js'),'utf8') + '\n' + isolated, ctx);
+const navCount = elements.conversationNavCount;
+navCount.parentElement = { attrs: {}, setAttribute(name, value) { this.attrs[name] = value; } };
+vm.runInContext(`
+  updateConversationNavUnread('wechat', 'wechat:test', [{ id: 'wx', unreadCount: 98 }]);
+  updateConversationNavUnread('whatsapp', 'whatsapp:test', [{ id: 'wa', unreadCount: 2 }]);
+`, ctx);
+assert.equal(navCount.textContent, '99+');
+assert.equal(navCount.parentElement.attrs['aria-label'], '会话，100 条未读消息');
+vm.runInContext(`
+  const wxFixture = { id: 'wx', unreadCount: 98 };
+  conversationUnread.read('wechat:test', unreadSnapshot(wxFixture), wxFixture);
+  updateConversationNavUnread('wechat', 'wechat:test', [wxFixture]);
+`, ctx);
+assert.equal(navCount.textContent, '2');
+vm.runInContext(`updateConversationNavUnread('whatsapp', null, []);`, ctx);
+assert.equal(navCount.hidden, true);
 elements.addedWa.hidden = elements.addedWx.hidden = true;
 const updateOverview = () => vm.runInContext('updateAddedSources()', ctx);
 updateOverview();

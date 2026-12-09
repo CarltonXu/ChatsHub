@@ -879,6 +879,71 @@
   let latestTraceState = null;
   let shadowTickTimer = null;
   const expandedTraceIds = new Set();
+  const traceItemPages = new Map();
+
+  function renderTraceItems(run) {
+    const panel = document.createElement('section');
+    panel.className = 'shadow-audit';
+    const header = document.createElement('strong');
+    header.textContent = run.auditUnavailable ? '逐条明细未能保存' : `逐条追踪（${run.auditCount} 项）`;
+    panel.append(header);
+    if (run.auditUnavailable || !run.auditCount || !window.bridge?.assistantTraceItems) return panel;
+
+    const state = traceItemPages.get(run.id) || { rows: [], nextOffset: 0, loading: false };
+    const rows = document.createElement('div');
+    rows.className = 'shadow-audit-rows';
+    const labels = { offline: '离线', blocked: '拦截', outside: '范围外', deferred: '待处理', error: '失败', read: '读取',
+      filtered: '过滤', background: '上下文', hit: '命中', submitted: '送审', rule: '规则研判', merged: '已追加', created: '已建卡', synced: '已联动' };
+    const paint = () => {
+      rows.replaceChildren();
+      for (const item of state.rows) {
+        const row = document.createElement('article');
+        row.className = 'shadow-audit-row';
+        const meta = document.createElement('strong');
+        const platform = item.provider === 'wechat' ? '微信' : 'WhatsApp';
+        meta.textContent = [platform, item.chatName, item.sender, item.timestamp ? formatShortTime(item.timestamp) : ''].filter(Boolean).join(' · ');
+        row.append(meta);
+        if (item.text) {
+          const text = document.createElement('p');
+          text.className = 'shadow-audit-message';
+          text.textContent = item.text + (item.truncated ? '\n（原文过长，后续部分未载入）' : '');
+          row.append(text);
+        }
+        for (const step of item.steps || [item]) {
+          const line = document.createElement('p');
+          line.className = 'shadow-audit-step';
+          line.textContent = `${step.stage} · ${labels[step.outcome] || step.outcome}：${step.reason}`;
+          row.append(line);
+        }
+        rows.append(row);
+      }
+      button.hidden = state.nextOffset === null;
+      button.disabled = state.loading;
+      button.textContent = state.loading ? '加载中…' : state.failed ? '加载失败，重试' : state.rows.length ? `加载更多（${state.rows.length}/${run.auditCount}）` : '查看逐条明细';
+    };
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'quiet';
+    button.onclick = async () => {
+      if (state.loading || state.nextOffset === null) return;
+      state.loading = true;
+      paint();
+      const response = await window.bridge.assistantTraceItems(run.id, state.nextOffset).catch(() => null);
+      state.loading = false;
+      state.failed = !response?.ok;
+      if (response?.ok) {
+        state.rows.push(...response.rows);
+        state.nextOffset = response.nextOffset;
+        traceItemPages.delete(run.id);
+        traceItemPages.set(run.id, state);
+        if (traceItemPages.size > 6) traceItemPages.delete(traceItemPages.keys().next().value);
+      }
+      paint();
+    };
+    panel.append(rows, button);
+    paint();
+    return panel;
+  }
 
   function triggerLabel(trigger) {
     return {
@@ -1013,7 +1078,7 @@
       ...(traceState.recentSkipped || []),
     ]
       .sort((a, b) => Number(b?.startedAt || 0) - Number(a?.startedAt || 0))
-      .slice(0, 12);
+      .slice(0, 40);
 
     if (!runs.length && !traceState.pendingTrigger) {
       const emp = document.createElement('p');
@@ -1143,6 +1208,7 @@
           stageLines.append(sRow);
         }
         body.append(stageLines);
+        if (run.auditCount || run.auditUnavailable) body.append(renderTraceItems(run));
         rowCard.append(body);
       }
 
