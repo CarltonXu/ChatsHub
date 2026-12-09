@@ -186,6 +186,8 @@ test('Proactive engine filters banter & blacklist, evolves timelines, appends ex
     assert.equal(r1.snapshot.proposals.some((p) => p.evidence?.some((e) => e.chatId === 'water-grp')), false);
     assert.equal(r1.snapshot.proposals.length, 1);
     assert.equal(r1.snapshot.proposals[0].status, 'auto_executed');
+    assert.equal(r1.snapshot.proposals[0].isNew, true);
+    await store.markProposalSeen(r1.snapshot.proposals[0].id, 0);
     assert.equal(r1.snapshot.counts.progressing, 1);
     assert.equal(r1.snapshot.counts.done, 0);
 
@@ -198,6 +200,12 @@ test('Proactive engine filters banter & blacklist, evolves timelines, appends ex
     assert.ok(evolvedProp.evidence.some((e) => e.id === 'x-done'));
     assert.match(evolvedProp.payload.resolutionNote, /已发/);
     assert.equal(evolvedProp.status, 'auto_resolved');
+    assert.equal(evolvedProp.isNew, false);
+    assert.equal(evolvedProp.messageUpdateCount, 1);
+    await store.markProposalSeen(evolvedProp.id, 0);
+    assert.equal((await store.getProposal(evolvedProp.id)).seenUpdateCount, 0);
+    await store.markProposalSeen(evolvedProp.id, 1);
+    assert.equal((await store.getProposal(evolvedProp.id)).seenUpdateCount, 1);
     assert.equal(r2.snapshot.counts.progressing, 0);
     assert.equal(r2.snapshot.counts.done, 1);
     assert.equal(evolvedProp.payload.completionSyncPending, false);

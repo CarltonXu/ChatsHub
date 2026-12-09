@@ -20,7 +20,10 @@ CREATE TABLE IF NOT EXISTS proposals (
   evidence_json TEXT NOT NULL DEFAULT '[]',
   external_ref_json TEXT NOT NULL DEFAULT 'null',
   created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL
+  updated_at INTEGER NOT NULL,
+  is_new INTEGER NOT NULL DEFAULT 0,
+  message_update_count INTEGER NOT NULL DEFAULT 0,
+  seen_update_count INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_proposals_status_time ON proposals(status, updated_at DESC);
 
@@ -80,6 +83,9 @@ function hydrateProposal(row) {
     externalRef: safeJsonParse(row.external_ref_json, null),
     createdAt: Number(row.created_at || 0),
     updatedAt: Number(row.updated_at || 0),
+    isNew: !!row.is_new,
+    messageUpdateCount: Number(row.message_update_count || 0),
+    seenUpdateCount: Number(row.seen_update_count || 0),
   };
 }
 
@@ -109,6 +115,10 @@ async function openAssistantStore(file, { execute: customExecute } = {}) {
   const execute = customExecute || ((statement, readonly = false) => (readonly ? roSession : rwSession).execute(statement));
 
   await execute(`PRAGMA journal_mode=WAL;\n${SCHEMA}`);
+  const proposalColumns = new Set((await execute('PRAGMA table_info(proposals);')).map((column) => column.name));
+  for (const column of ['is_new', 'message_update_count', 'seen_update_count']) {
+    if (!proposalColumns.has(column)) await execute(`ALTER TABLE proposals ADD COLUMN ${column} INTEGER NOT NULL DEFAULT 0;`);
+  }
 
   let tail = Promise.resolve();
   const write = (command) => {
@@ -146,9 +156,12 @@ async function openAssistantStore(file, { execute: customExecute } = {}) {
         externalRef: item.externalRef || null,
         createdAt: Number(item.createdAt || now),
         updatedAt: now,
+        isNew: true,
+        messageUpdateCount: 0,
+        seenUpdateCount: 0,
       };
       await write(
-        `INSERT INTO proposals(id,dedup_key,kind,status,confidence,title,summary,payload_json,evidence_json,external_ref_json,created_at,updated_at) `
+        `INSERT INTO proposals(id,dedup_key,kind,status,confidence,title,summary,payload_json,evidence_json,external_ref_json,created_at,updated_at,is_new) `
         + `VALUES(${[
           sql(record.id),
           sql(record.dedupKey),
@@ -162,6 +175,7 @@ async function openAssistantStore(file, { execute: customExecute } = {}) {
           sql(JSON.stringify(record.externalRef)),
           record.createdAt,
           record.updatedAt,
+          1,
         ].join(',')});`,
       );
       inserted.push(record);
@@ -186,6 +200,17 @@ async function openAssistantStore(file, { execute: customExecute } = {}) {
     return hydrateProposal(row);
   }
 
+  async function countProgressingProposals() {
+    const [row] = await read("SELECT COUNT(*) AS total FROM proposals WHERE status IN ('progressing','approved','auto_executed');");
+    return Number(row?.total || 0);
+  }
+
+  async function markProposalSeen(id, throughCount) {
+    if (typeof id !== 'string' || !id || !Number.isSafeInteger(throughCount) || throughCount < 0) return false;
+    await write(`UPDATE proposals SET is_new=0, seen_update_count=MAX(seen_update_count, MIN(message_update_count, ${throughCount})) WHERE id=${sql(id)};`);
+    return true;
+  }
+
   async function updateProposal(id, patch = {}) {
     const current = await getProposal(id);
     if (!current) return null;
@@ -198,12 +223,13 @@ async function openAssistantStore(file, { execute: customExecute } = {}) {
       externalRef: patch.externalRef !== undefined ? patch.externalRef : current.externalRef,
       updatedAt: Date.now(),
     };
+    const increment = Number.isSafeInteger(patch.messageUpdateIncrement) ? Math.max(0, patch.messageUpdateIncrement) : 0;
     await write(
       `UPDATE proposals SET status=${sql(next.status)}, title=${sql(next.title)}, summary=${sql(next.summary)}, `
       + `payload_json=${sql(JSON.stringify(next.payload))}, evidence_json=${sql(JSON.stringify(next.evidence))}, external_ref_json=${sql(JSON.stringify(next.externalRef))}, `
-      + `updated_at=${next.updatedAt} WHERE id=${sql(current.id)};`,
+      + `message_update_count=message_update_count+${increment}, updated_at=${next.updatedAt} WHERE id=${sql(current.id)};`,
     );
-    return { ...current, ...next };
+    return getProposal(current.id);
   }
 
   async function deleteProposal(id) {
@@ -309,6 +335,8 @@ async function openAssistantStore(file, { execute: customExecute } = {}) {
     upsertProposals,
     listProposals,
     getProposal,
+    countProgressingProposals,
+    markProposalSeen,
     updateProposal,
     deleteProposal,
     recordIgnoredPattern,

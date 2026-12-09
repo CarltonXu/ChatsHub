@@ -151,6 +151,7 @@ contextBridge.exposeInMainWorld('bridge', {
   connectorsChooseMarkdownDir: () => invoke('bridge:connectors-choose-markdown-dir'),
   openPrivacyAutomation: () => invoke('bridge:open-privacy-automation'),
   assistantState: () => invoke('bridge:assistant-state'),
+  assistantMarkSeen: (id, throughCount) => invoke('bridge:assistant-mark-seen', id, throughCount),
   assistantTrace: () => invoke('bridge:assistant-trace'),
   assistantRun: (opts) => invoke('bridge:assistant-run', opts),
   assistantApprove: (id, overrides) => invoke('bridge:assistant-approve', id, overrides),

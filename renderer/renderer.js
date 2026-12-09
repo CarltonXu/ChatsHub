@@ -2490,6 +2490,7 @@ async function init() {
   bindBackupUI();
   bindAppUpdates();
   bindUnifiedSearch();
+  window.initAssistantWorkspace?.();
   window.chatshubShared?.initResizablePanes?.();
   renderAgentGuide();
   updateLogScrollUI();

@@ -29,7 +29,7 @@ function createFakeDom(extraIds = []) {
       scrollTop: 0,
       children: [],
       dataset: {},
-      style: {},
+      style: { setProperty(name, value) { this[name] = value; } },
       parentElement: null,
       elements: [],
       classList: {
@@ -234,7 +234,9 @@ test('workbench tab badges match the displayed rows after filtering', async () =
   window.refreshAssistantPage();
   await flush();
   tabs[1].onclick();
-  const displayed = () => $('assistantProposalsList').children[0].children.filter((item) => item.tagName === 'BUTTON').length;
+  const displayed = () => $('assistantProposalsList').children[0].children
+    .filter((item) => item.className === 'triage-day-group-body')
+    .reduce((count, group) => count + group.children.length, 0);
   assert.match(tabs[1].textContent, /\(3\)/);
   assert.equal(displayed(), 3);
   assert.match(tabs[2].textContent, /\(2\)/);
@@ -243,6 +245,69 @@ test('workbench tab badges match the displayed rows after filtering', async () =
   assert.match(tabs[1].textContent, /\(1\)/);
   assert.equal(displayed(), 1);
   assert.match($('proposalsSummary').textContent, /待确认 0 · 跟进\/同步 1 · 已完结\/忽略 0/);
+});
+
+test('workbench selects cards in place, acknowledges only displayed updates, and refreshes the off-page menu count', async () => {
+  const { $, document, make, byId } = createFakeDom(['page-assistant', 'assistantProposalsList', 'assistantNavCount']);
+  document.getElementById = (id) => byId.get(id) || null;
+  document.createDocumentFragment = () => make('fragment');
+  const page = $('page-assistant');
+  page.querySelectorAll = () => [];
+  const nav = make('button');
+  nav.append($('assistantNavCount'));
+  const state = {
+    ok: true,
+    counts: { progressing: 105 },
+    proposals: [{ id: 'one', status: 'pending', title: '待办', isNew: true, messageUpdateCount: 2, seenUpdateCount: 0, createdAt: Date.now() }],
+  };
+  const acknowledged = [];
+  let onUpdated;
+  const window = { bridge: {
+    assistantState: async () => structuredClone(state),
+    onAssistantUpdated: (callback) => { onUpdated = callback; },
+    assistantMarkSeen: async (id, throughCount) => { acknowledged.push([id, throughCount]); return { ok: true }; },
+  } };
+  vm.runInContext(read('ai-assistant-ui.js'), vm.createContext({ document, window }));
+  window.initAssistantWorkspace();
+  await flush();
+  assert.equal($('assistantNavCount').textContent, '99+');
+  const list = $('assistantProposalsList');
+  assert.equal(list.children.length, 0);
+  window.refreshAssistantPage();
+  await flush();
+  const [heading, group] = list.children[0].children;
+  const card = group.children[0];
+  const [newBadge, updateBadge] = card.children[0].children.at(-1).children;
+  assert.equal(newBadge.hidden, false);
+  assert.equal(updateBadge.textContent, '2');
+  list.scrollTop = 480;
+  card.onclick();
+  assert.equal(list.children[0].children[1].children[0], card);
+  assert.equal(list.scrollTop, 480);
+  assert.equal(newBadge.hidden, true);
+  assert.equal(updateBadge.hidden, true);
+  assert.deepEqual(acknowledged, [['one', 2]]);
+  heading.onclick();
+  assert.equal(group.hidden, true);
+
+  page.classList.toggle('active', true);
+  state.proposals[0].messageUpdateCount = 3;
+  onUpdated({ type: 'updated' });
+  await flush();
+  const [updatedHeading, updatedGroup] = list.children[0].children;
+  assert.equal(updatedGroup.hidden, true);
+  updatedHeading.onclick();
+  assert.equal(updatedGroup.hidden, false);
+  const [updatedNew, updatedCount] = updatedGroup.children[0].children[0].children.at(-1).children;
+  assert.equal(updatedNew.hidden, true);
+  assert.equal(updatedCount.textContent, '1');
+  assert.equal(updatedCount.hidden, false);
+
+  page.classList.toggle('active', false);
+  state.counts.progressing = 0;
+  onUpdated({ type: 'proposal-updated' });
+  await flush();
+  assert.equal($('assistantNavCount').hidden, true);
 });
 
 test('confirmAction settles cleanly, cleans listeners, restores focus, and binds shortcuts', async () => {

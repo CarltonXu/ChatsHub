@@ -1195,6 +1195,10 @@ function registerIpc() {
     const { proactiveEngine: eng } = await ensureAssistant();
     return eng.getWorkspaceState();
   }, { ok: false });
+  handleMain('bridge:assistant-mark-seen', async (_event, id, throughCount) => {
+    const { assistantStore: store } = await ensureAssistant();
+    return { ok: await store.markProposalSeen(id, throughCount) };
+  }, { ok: false });
   handleMain('bridge:assistant-trace', async () => {
     const { proactiveEngine: eng } = await ensureAssistant();
     return eng.getTraceState();

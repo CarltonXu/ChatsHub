@@ -66,8 +66,7 @@ function shareChatIdentity(a, b) {
   return (b?.evidence || []).some((e) => e?.chatId && chatsA.has(`${e.provider || ''}:${e.chatId || ''}`));
 }
 
-// Strict Append-Only timeline merge: NEVER splice older historical messages into the middle of an existing timeline
-function appendEvidenceChronologically(existing = [], incoming = [], maxItems = 30) {
+function timelineAdditions(existing = [], incoming = []) {
   const base = Array.isArray(existing) ? existing : [];
   const baseKeys = new Set(base.map((e) => `${e.provider || 'chat'}:${e.chatId || ''}:${e.id}`));
   const maxExistingTs = base.length ? Math.max(0, ...base.map((e) => Number(e.timestamp || 0))) : 0;
@@ -94,7 +93,16 @@ function appendEvidenceChronologically(existing = [], incoming = [], maxItems = 
       text: String(ev.text || ev.body || ev.attachment?.name || ev.filename || '').slice(0, 500),
     });
   }
-  additions.sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
+  return additions.sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
+}
+
+// Strict Append-Only timeline merge: NEVER splice older historical messages into the middle of an existing timeline
+function appendEvidenceChronologically(existing = [], incoming = [], maxItems = 30) {
+  const base = Array.isArray(existing) ? existing : [];
+  return appendTimelineAdditions(base, timelineAdditions(base, incoming), maxItems);
+}
+
+function appendTimelineAdditions(base, additions, maxItems = 30) {
   const combined = [...base, ...additions].slice(-Math.max(1, maxItems));
   return combined.map((item, idx) => ({ ...item, ref: idx + 1 }));
 }
@@ -1054,7 +1062,9 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
       }
       if (!newMessages.length) continue;
 
-      const mergedTimeline = appendEvidenceChronologically(prop.evidence || [], newMessages);
+      const additions = timelineAdditions(prop.evidence, newMessages);
+      if (!additions.length) continue;
+      const mergedTimeline = appendTimelineAdditions(prop.evidence || [], additions);
       const nextPayload = { ...(prop.payload || {}) };
       let nextStatus = prop.status;
 
@@ -1108,6 +1118,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
         status: nextStatus,
         payload: nextPayload,
         evidence: mergedTimeline,
+        messageUpdateIncrement: additions.length,
       });
       if (saved) {
         updatedItems.push(saved);
@@ -1518,6 +1529,10 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
         // Evolve existing events in any remaining chats NOT already processed by per-chat AI buckets
         const remainingThreads = threads.filter((t) => !aiCoveredChatKeys.has(`${t.provider}:${t.chatId}`));
         const evolved = await evolveActiveProposals(remainingThreads, chosen?.tested ? chosen : null, { backupModel, lowReasoning });
+        const evolvedById = new Map(evolved.map((proposal) => [proposal.id, proposal]));
+        for (const proposal of existingOpen) {
+          if (evolvedById.has(proposal.id)) Object.assign(proposal, evolvedById.get(proposal.id));
+        }
 
         const modelError = modelErrors.join('；');
         const failoverText = [...failoverNotes].join('；');
@@ -1563,21 +1578,22 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
           }
           if (match) {
             const merged = mergeTwoMatters(match, cand);
-            const grewTimeline = (merged.evidence?.length || 0) > (match.evidence?.length || 0);
+            const addedCount = timelineAdditions(match.evidence, cand.evidence).length;
             const nextStatus = cand.status === 'auto_resolved' && completable.has(match.status)
               ? 'auto_resolved'
               : (cand.status === 'progressing' && match.status === 'pending' ? 'progressing' : match.status);
             const noteChanged = merged.payload?.resolutionNote && merged.payload.resolutionNote !== match.payload?.resolutionNote;
-            if (grewTimeline || nextStatus !== match.status || noteChanged) {
+            if (addedCount || nextStatus !== match.status || noteChanged) {
               const nextPayload = { ...(merged.payload || {}) };
-              if (grewTimeline && !nextPayload.resolutionNote) {
-                nextPayload.resolutionNote = `时间线末尾新增 ${merged.evidence.length - (match.evidence?.length || 0)} 条新消息进展`;
+              if (addedCount && !nextPayload.resolutionNote) {
+                nextPayload.resolutionNote = `时间线末尾新增 ${addedCount} 条新消息进展`;
               }
               // Strictly preserve original title & summary on existing events!
               const updated = await saveProposalProgress(match, {
                 status: nextStatus,
                 payload: nextPayload,
                 evidence: merged.evidence,
+                messageUpdateIncrement: addedCount || 1,
               }, '[ChatsHub 追加]');
               if (updated) {
                 mergedIntoExisting++;
@@ -1878,9 +1894,10 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
 
   async function getWorkspaceState() {
     await ensureTracesHydrated();
-    const [proposals, briefings] = await Promise.all([
+    const [proposals, briefings, progressing] = await Promise.all([
       assistantStore.listProposals({ status: 'all', limit: 150 }),
       assistantStore.listBriefings(7),
+      assistantStore.countProgressingProposals(),
     ]);
     return {
       ok: true,
@@ -1890,7 +1907,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
       traceState: getTraceState(),
       counts: {
         pending: proposals.filter((p) => p.status === 'pending').length,
-        progressing: proposals.filter((p) => ['progressing', 'approved', 'auto_executed'].includes(p.status)).length,
+        progressing,
         done: proposals.filter((p) => ['auto_resolved', 'dismissed'].includes(p.status)).length,
         openLoops: proposals.filter((p) => ['pending', 'progressing'].includes(p.status) && p.kind === 'open_loop').length,
         conflicts: proposals.filter((p) => ['pending', 'progressing'].includes(p.status) && p.kind === 'conflict_alert').length,

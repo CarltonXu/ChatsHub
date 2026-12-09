@@ -12,6 +12,10 @@
   let updating = false;
   let initialized = false;
   let latestState = null;
+  let stateRequest = 0;
+  let selectedCard = null;
+  const collapsedDayGroups = new Set();
+  const seenThrough = new Map();
   const expandedSegmentsByProp = new Map();
 
   function formatTimeRange(startTs, endTs) {
@@ -246,10 +250,53 @@
     if (byId('assistantKindFilter')) byId('assistantKindFilter').value = 'all';
   }
 
-  function renderTriageList() {
+  function renderAssistantNavCount() {
+    const badge = byId('assistantNavCount');
+    if (!badge) return;
+    const count = latestState?.counts?.progressing ?? tabProposals('progressing').length;
+    badge.hidden = !count;
+    badge.textContent = count > 99 ? '99+' : String(count);
+    const button = badge.parentElement;
+    const label = count ? `智能 · 跟进/同步 ${count} 项` : '智能';
+    button?.setAttribute('aria-label', label);
+    if (button) button.title = label;
+  }
+
+  function renderCardBadges(prop, newBadge, updateBadge) {
+    const locallySeen = seenThrough.get(prop.id);
+    const unread = Math.max(0, (prop.messageUpdateCount || 0) - Math.max(prop.seenUpdateCount || 0, locallySeen?.count || 0));
+    newBadge.hidden = !prop.isNew || !!locallySeen;
+    updateBadge.hidden = !unread;
+    updateBadge.textContent = String(unread);
+    updateBadge.setAttribute('aria-label', `${unread} 条未读更新`);
+    updateBadge.title = `${unread} 条未读更新`;
+  }
+
+  async function markCardSeen(prop, refreshBadges) {
+    if (!window.bridge?.assistantMarkSeen) return;
+    const count = prop.messageUpdateCount || 0;
+    const previous = seenThrough.get(prop.id);
+    if (previous && previous.count >= count) return;
+    if (!prop.isNew && count <= (prop.seenUpdateCount || 0)) return;
+    const receipt = { count };
+    seenThrough.set(prop.id, receipt);
+    refreshBadges();
+    const result = await window.bridge.assistantMarkSeen(prop.id, count).catch(() => null);
+    if (result?.ok || seenThrough.get(prop.id) !== receipt) return;
+    seenThrough.delete(prop.id);
+    refreshBadges();
+    void loadAssistantState();
+    if (typeof notifyApp === 'function') notifyApp('未能保存已读状态，请重试。', 'error');
+  }
+
+  function renderTriageList({ preserveScroll = false } = {}) {
     const listEl = byId('assistantProposalsList');
     const summaryEl = byId('proposalsSummary');
     if (!listEl) return;
+    const previousScroll = preserveScroll ? listEl.scrollTop : 0;
+    const focused = document.activeElement?.dataset;
+    let focusTarget = null;
+    selectedCard = null;
 
     const rowsByTab = Object.fromEntries(['pending', 'progressing', 'done'].map((tab) => [tab, filteredProposals(tab)]));
     const c = Object.fromEntries(Object.entries(rowsByTab).map(([tab, rows]) => [tab, rows.length]));
@@ -319,20 +366,53 @@
     }
 
     const frag = document.createDocumentFragment();
-    for (const group of groups) {
-      const dayHead = document.createElement('div');
+    for (const [index, group] of groups.entries()) {
+      const groupKey = `${activeTab}:${group.dayKey}`;
+      const body = document.createElement('div');
+      body.className = 'triage-day-group-body';
+      body.id = `triage-day-${group.dayKey}`;
+      body.hidden = collapsedDayGroups.has(groupKey);
+      const dayHead = document.createElement('button');
+      dayHead.type = 'button';
       dayHead.className = 'triage-day-group-head';
+      dayHead.dataset.triageDay = groupKey;
+      dayHead.style.setProperty('--triage-day-index', String(index));
       dayHead.textContent = formatDayGroupTitle(group.dayKey, group.items.length);
-      frag.append(dayHead);
+      dayHead.setAttribute('aria-controls', body.id);
+      dayHead.setAttribute('aria-expanded', String(!body.hidden));
+      dayHead.onclick = () => {
+        const collapse = !body.hidden;
+        if (!collapse) body.hidden = false;
+        const stickyTop = dayHead.offsetTop;
+        const pinnedOffset = stickyTop - listEl.scrollTop;
+        const naturalTop = body.offsetTop - dayHead.offsetHeight;
+        if (collapse) collapsedDayGroups.add(groupKey);
+        else collapsedDayGroups.delete(groupKey);
+        body.hidden = collapse;
+        dayHead.setAttribute('aria-expanded', String(!collapse));
+        if (naturalTop < stickyTop) listEl.scrollTop = naturalTop - pinnedOffset;
+      };
+      if (focused?.triageDay === groupKey) focusTarget = dayHead;
+      frag.append(dayHead, body);
 
       for (const prop of group.items) {
         const meta = KIND_META[prop.kind] || { label: prop.kind, tone: '' };
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = `quiet triage-card status-${prop.status}${prop.id === selectedProposalId ? ' is-selected' : ''}`;
+        btn.dataset.triageProposal = prop.id;
+        btn.setAttribute('aria-pressed', String(prop.id === selectedProposalId));
+        if (prop.id === selectedProposalId) selectedCard = btn;
+        if (focused?.triageProposal === prop.id) focusTarget = btn;
         btn.onclick = () => {
+          selectedCard?.classList.toggle('is-selected', false);
+          selectedCard?.setAttribute('aria-pressed', 'false');
           selectedProposalId = prop.id;
-          renderTriageList();
+          selectedCard = btn;
+          btn.classList.toggle('is-selected', true);
+          btn.setAttribute('aria-pressed', 'true');
+          void markCardSeen(prop, refreshBadges);
+          renderInspector();
         };
 
         const top = document.createElement('div');
@@ -353,6 +433,19 @@
         timeTag.textContent = formatShortTime(Math.floor(eventTimestampMs(prop) / 1000));
         top.append(timeTag);
 
+        const badges = document.createElement('span');
+        badges.className = 'triage-card-badges';
+        const newBadge = document.createElement('span');
+        newBadge.className = 'triage-new-badge';
+        newBadge.textContent = 'New';
+        newBadge.setAttribute('aria-label', '新建条目');
+        const updateBadge = document.createElement('span');
+        updateBadge.className = 'triage-update-badge';
+        const refreshBadges = () => renderCardBadges(prop, newBadge, updateBadge);
+        refreshBadges();
+        badges.append(newBadge, updateBadge);
+        top.append(badges);
+
         const title = document.createElement('strong');
         title.className = 'triage-card-title';
         title.textContent = prop.title;
@@ -362,10 +455,12 @@
         sub.textContent = prop.payload?.resolutionNote || prop.summary || prop.payload?.analysisReason || '';
 
         btn.append(top, title, sub);
-        frag.append(btn);
+        body.append(btn);
       }
     }
     listEl.replaceChildren(frag);
+    listEl.scrollTop = previousScroll;
+    focusTarget?.focus({ preventScroll: true });
     renderInspector();
   }
 
@@ -1054,16 +1149,23 @@
     listEl.replaceChildren(frag);
   }
 
-  async function loadAssistantState() {
+  async function loadAssistantState({ open = false } = {}) {
     if (!window.bridge?.assistantState) return null;
+    const request = ++stateRequest;
     const st = await window.bridge.assistantState().catch(() => null);
-    if (!st?.ok) return null;
+    if (!st?.ok || request !== stateRequest) return null;
     latestState = st;
+    for (const prop of st.proposals || []) {
+      const receipt = seenThrough.get(prop.id);
+      if (receipt && !prop.isNew && prop.seenUpdateCount >= receipt.count) seenThrough.delete(prop.id);
+    }
+    renderAssistantNavCount();
     if (st.traceState) latestTraceState = st.traceState;
     window.syncAssistantConnectorSummary?.(st.connectors);
-    renderTriageList();
-    renderShadowDrawer();
-    renderShadowStatusBadge(latestTraceState);
+    if (open || byId('page-assistant')?.classList.contains('active')) {
+      renderTriageList({ preserveScroll: true });
+      renderShadowDrawer();
+    }
     return st;
   }
 
@@ -1072,6 +1174,13 @@
     initialized = true;
     const page = byId('page-assistant');
     if (!page) return;
+    const listEl = byId('assistantProposalsList');
+    if (listEl && typeof ResizeObserver === 'function') {
+      new ResizeObserver(([entry]) => {
+        const maxIndex = Math.max(0, Math.floor(entry.contentRect.height / 3 / 30) - 1);
+        listEl.style.setProperty('--triage-stack-max', String(maxIndex));
+      }).observe(listEl);
+    }
 
     for (const btn of page.querySelectorAll('[data-proposal-tab]')) {
       btn.onclick = () => {
@@ -1180,19 +1289,23 @@
         latestTraceState = ev.traceState;
         if (byId('page-assistant')?.classList?.contains('active')) renderShadowDrawer();
       }
-      if (ev?.type !== 'trace-updated' && byId('page-assistant')?.classList?.contains('active')) {
+      if (ev?.type !== 'trace-updated') {
         void loadAssistantState();
       }
     });
   }
 
   window.openAiAssistantDialog = function openAiAssistantDialog() {
-    bindHandlers();
     if (typeof switchPage === 'function') switchPage('assistant');
-    void loadAssistantState();
+    else window.refreshAssistantPage();
   };
 
   window.refreshAssistantPage = function refreshAssistantPage() {
+    bindHandlers();
+    void loadAssistantState({ open: true });
+  };
+
+  window.initAssistantWorkspace = function initAssistantWorkspace() {
     bindHandlers();
     void loadAssistantState();
   };
