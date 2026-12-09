@@ -145,6 +145,7 @@ contextBridge.exposeInMainWorld('bridge', {
   aiAskRun: (input) => invoke('bridge:ai-ask-run', input),
   radarScan: (input) => invoke('bridge:radar-scan', input),
   connectorsStatus: () => invoke('bridge:connectors-status'),
+  wechatBot: (action, data) => invoke('bridge:wechat-bot', action, data),
   connectorsBlacklistCandidates: () => invoke('bridge:connectors-blacklist-candidates'),
   connectorsUpdate: (patch) => invoke('bridge:connectors-update', patch),
   connectorsAuthorize: (id, opts) => invoke('bridge:connectors-authorize', id, opts),

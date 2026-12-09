@@ -1074,6 +1074,12 @@ button.access-action[data-action='revoke']:hover:not(:disabled) { background: va
 .blacklist-option-left .hint { white-space: nowrap; }
 .blacklist-row-action { color: var(--ui-accent-ink); }
 #blacklistFeedback:empty { display: none; }
+.bot-setup-fields { display: grid; gap: 8px; padding-block: 10px; }
+.bot-setup-fields h4, .bot-setup-fields p { margin: 0; }
+.bot-setup-fields > label { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.bot-setup-fields input[type='checkbox'] { flex: none; accent-color: var(--ui-accent); }
+.bot-scope-list { padding: 6px 10px; }
+.bot-scope-list label { display: flex; gap: 8px; align-items: center; min-height: 34px; border-bottom: 1px solid var(--line); }
 .integrations-shell-card { display: grid; gap: 12px; margin: 16px 0 0; }
 .integrations-provider-list { display: grid; gap: 0; border-top: 1px solid var(--line); }
 .integration-row { display: grid; grid-template-columns: 44px minmax(0, 1fr); gap: 14px; align-items: start; padding: 16px 0; border-bottom: 1px solid var(--line); }

@@ -32,7 +32,7 @@ const { filters } = require('./src/shared/workspace-tools');
 const { registerExportIpc } = require('./src/archive/export-ipc');
 const {registerSearchIndex}=require('./src/search/index-service');
 const { registerBackup } = require('./src/backup/service');
-const { openModelStore, connectionRoute } = require('./src/summary/summary-models');
+const { openModelStore, connectionRoute, askModelWithFallback } = require('./src/summary/summary-models');
 const { registerSummary } = require('./src/summary/summary-workflow');
 const { registerAiAssistant } = require('./src/summary/ai-assistant');
 const { scanRadar } = require('./src/summary/radar');
@@ -40,6 +40,9 @@ const { createSummaryHistory } = require('./src/summary/summary-history');
 const { createConnectorManager } = require('./src/assistant/connectors');
 const { openAssistantStore } = require('./src/assistant/assistant-store');
 const { createProactiveEngine } = require('./src/assistant/proactive-engine');
+const { createWechatBot, openBotStorage } = require('./src/assistant/wechat-bot');
+const { createWechatBotTransport } = require('./src/assistant/wechat-bot-transport');
+const { createBotQueries } = require('./src/assistant/wechat-bot-queries');
 const { defaultDesktopPath } = require('./src/whatsapp/desktop-source');
 const { loadReaderSkill, renderReaderSkill, apiConnectionInfo, DEFAULT_API_PORT } = require('./src/api/reader-skill');
 const {vpnOrigin,startReaderGateway,READER_GATEWAY_PORT}=require('./src/api/reader-gateway');
@@ -108,6 +111,7 @@ let summary;
 let connectors;
 let assistantStore;
 let proactiveEngine;
+let wechatBot;
 let readerGateway, readerGatewayBusy=false, readerGatewayError='', gatewayStartup=null;
 const readerGatewayStatus=()=>({ok:true,origin:config.readerVpnOrigin||'',active:!!readerGateway,
   target:`http://127.0.0.1:${READER_GATEWAY_PORT}`,error:readerGatewayError});
@@ -652,6 +656,7 @@ async function quitApp() {
     catch { /* Cleanup failures must not block remaining shutdown steps or app.quit(). */ }
   };
   try {
+    await safely(() => wechatBot?.stop());
     await safely(gatewayStartup, 1500);
     await safely(() => readerGateway?.close(), 1500);
     await safely(() => searchIndex?.stop(), 3000);
@@ -1120,6 +1125,37 @@ function registerIpc() {
   });
   registerAiAssistant({ ipcMain, window: () => mainWindow, dialog, store, searchIndex, getBound: getSummaryBound });
   connectors = createConnectorManager(path.join(app.getPath('userData'), 'connectors.json'));
+  const botQueries = createBotQueries({
+    isExcluded: (provider, id) => connectors.isBlacklisted(provider, id),
+    sourceFor(provider) {
+      if (provider === 'wechat') {
+        const { service: current, account, readyAt } = wechat.current();
+        if (!current?.rangeMessages) return null;
+        return { account, connection: readyAt, list: async () => (await current.conversations('all', 0, { includeAvatars: false })).chats || [],
+          read: (id, range) => current.rangeMessages(id, 100, 0, range) };
+      }
+      const current = service;
+      if (!current || serviceState !== 'ready' || !liveInfo?.me?.wid || !liveInfo.readyAt) return null;
+      return { account: JSON.stringify([liveInfo.source, liveInfo.me.wid]), connection: liveInfo.readyAt,
+        list: async () => (await current.readChats('all', undefined, { preferCache: true, metadataOnly: true })).chats || [],
+        read: (id, range) => current.readMessages(id, 100, { apiPage: true, recentOnly: true, range }) };
+    },
+    listProposals: async () => (await ensureAssistant()).assistantStore.listProposals({ limit: 120 }),
+    modelFor(settings) {
+      try {
+        const { primary, backup } = store.resolveScene('assistant');
+        const supported = (record) => record?.type === 'ollama' || (settings.allowCloud && record?.type !== 'agent'
+          && !!record && connectionRoute(record).base.startsWith('https://'));
+        return { primary: supported(primary) ? primary : null, backup: supported(backup) ? backup : null };
+      } catch { return { primary: null, backup: null }; }
+    },
+    infer: async (models, instruction, data, signal) => (await askModelWithFallback({ ...models, instruction, data,
+      getKey: (record) => store.credentials(record), options: { signal, instructionOnly: true, timeoutMs: 35_000 } })).text,
+  });
+  wechatBot = createWechatBot({ ...botQueries, transport: createWechatBotTransport(),
+    storage: openBotStorage(path.join(app.getPath('userData'), 'wechat-bot.bin'), safeStorage),
+    qrEncode: (value) => require('qrcode').toDataURL(value, { width: 240, margin: 2 }),
+  });
   const assistantReady = openAssistantStore(path.join(app.getPath('userData'), 'assistant.db')).then((db) => {
     assistantStore = db;
     proactiveEngine = createProactiveEngine({
@@ -1130,6 +1166,7 @@ function registerIpc() {
       getWechat: () => wechat.current(),
       getWhatsapp: () => serviceState === 'ready' ? { service, readyAt: liveInfo?.readyAt, pushname: liveInfo?.me?.pushname, account: liveInfo?.me?.wid } : null,
       notify: (ev) => push('bridge:assistant-updated', ev),
+      onInserted: (items) => wechatBot?.onInserted(items),
     });
     proactiveEngine.startAutopilot();
     const initialRun = setTimeout(() => {
@@ -1139,6 +1176,20 @@ function registerIpc() {
     return db;
   });
   const ensureAssistant = async () => { await assistantReady; return { assistantStore, proactiveEngine }; };
+  if (wechatBot.status().connected) wechatBot.listen();
+
+  const botActions = new Map([
+    ['status', () => wechatBot.status()], ['connect', (data) => wechatBot.connect(data?.appId)],
+    ['cancel', () => wechatBot.cancelLogin()],
+    ['resume', () => wechatBot.listen()], ['pair', () => wechatBot.startPairing()], ['confirm', () => wechatBot.confirmPairing()],
+    ['scopes', async () => ({ ok: true, scopes: await wechatBot.candidates() })], ['configure', (data) => wechatBot.configure(data)],
+    ['test', () => wechatBot.test()], ['disconnect', () => wechatBot.disconnect()],
+  ]);
+  handleMain('bridge:wechat-bot', async (_event, action, data) => {
+    if (isQuitting || !botActions.has(action)) return { ok: false };
+    try { return await botActions.get(action)(data); }
+    catch { return { ok: false, error: '机器人操作未完成，请检查系统安全存储与连接状态后重试。' }; }
+  }, { ok: false });
 
   handleMain('bridge:connectors-status', () => connectors.status(), { ok: false });
   handleMain('bridge:connectors-blacklist-candidates', async () => {

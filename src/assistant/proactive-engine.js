@@ -883,7 +883,7 @@ function decodeGatekeeperResponse(raw, evidence, existingIds = new Set()) {
   };
 }
 
-function createProactiveEngine({ assistantStore, connectors, modelStore, searchIndex, getWechat, getWhatsapp, notify }) {
+function createProactiveEngine({ assistantStore, connectors, modelStore, searchIndex, getWechat, getWhatsapp, notify, onInserted }) {
   let inflight = null;
   let timer = null;
   let scanQueueTimer = null;
@@ -2110,6 +2110,9 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
         }
 
         const { inserted } = await assistantStore.upsertProposals(trulyNew);
+        if (!force && !backfill && !bootstrap && inserted.length) {
+          try { onInserted?.(inserted); } catch { /* Notification failure must not affect saved workbench items. */ }
+        }
         trace.counts.inserted = inserted.length;
         trace.resultIds = [...new Set([...inserted.map((proposal) => proposal.id), ...changedMatterIds])];
         const insertedIds = new Set(inserted.map((proposal) => proposal.dedupKey));

@@ -265,6 +265,7 @@ test('main.js declares summary at module scope and quitApp isolates cleanup fail
     exportController: { stop: async () => { calls.push('export.stop'); } },
     wechatStorage: { revoke: () => { throw new Error('sync revoke error'); } },
     summary: { invalidate: () => { calls.push('summary.invalidate'); } },
+    wechatBot: { stop: () => { calls.push('wechatBot.stop'); throw new Error('sync bot stop error'); } },
     wechat: { stop: async () => { calls.push('wechat.stop'); } },
     service: { stop: async () => { calls.push('service.stop'); } },
     apiAudit: { close: async () => { calls.push('apiAudit.close'); } },
@@ -277,6 +278,7 @@ test('main.js declares summary at module scope and quitApp isolates cleanup fail
   vm.runInContext(snippet, ctx);
   await ctx.quitApp();
   assert.ok(calls.includes('summary.invalidate'));
+  assert.ok(calls.includes('wechatBot.stop'));
   assert.ok(calls.includes('service.stop'));
   assert.equal(calls.at(-1), 'app.quit');
 });

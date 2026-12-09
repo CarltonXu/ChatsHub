@@ -1248,6 +1248,34 @@
               </section>
             </section>
 
+            <section class="settings-card integration-card" aria-labelledby="wechatBotTitle" id="wechatBotCard">
+              <div class="section-heading"><div><h3 id="wechatBotTitle">微信机器人助手 <small class="hint">预览</small></h3><p class="hint">接收新待办，在微信私聊查询工作台和指定会话。不会控制个人微信客户端。</p></div></div>
+              <p id="wechatBotStatus" class="hint" role="status">尚未连接机器人。</p>
+              <details id="wechatBotSetup">
+                <summary>连接与接收人</summary>
+                <div class="bot-setup-fields">
+                  <label>iLink App ID <input id="wechatBotAppId" maxlength="80" autocomplete="off" spellcheck="false" placeholder="由微信平台分配"></label>
+                  <div class="actions"><button type="button" id="wechatBotConnect">连接 / 重新扫码</button><button type="button" id="wechatBotCancel" class="quiet" hidden>取消扫码</button><button type="button" id="wechatBotResume" hidden>恢复连接</button><button type="button" id="wechatBotDisconnect" class="quiet" hidden>断开并清除授权</button></div>
+                  <img id="wechatBotQr" width="240" height="240" alt="微信机器人连接二维码" hidden>
+                  <div class="actions"><button type="button" id="wechatBotPair" hidden>生成接收人绑定码</button><button type="button" id="wechatBotConfirm" class="primary" hidden>确认手机接收人</button></div>
+                  <p id="wechatBotPairNote" class="hint" role="status"></p>
+                </div>
+              </details>
+              <form class="bot-setup-fields" id="wechatBotPolicies" hidden>
+                <h4>允许机器人向此接收人提供</h4>
+                <label><input type="checkbox" id="wechatBotPush"> 推送新待办（只发送标题和截止时间）</label>
+                <label><input type="checkbox" id="wechatBotWorkbench"> 查询工作台待办</label>
+                <label><input type="checkbox" id="wechatBotHistory"> 自然语言查询聊天历史</label>
+                <label><input type="checkbox" id="wechatBotCloud"> 允许把问题和必要聊天片段发给已配置的 HTTPS 模型及备用模型</label>
+                <div class="section-heading"><strong>允许查询与披露的会话</strong><button type="button" id="wechatBotLoadScopes" class="quiet">加载会话</button></div>
+                <p class="hint">待办只有在每条来源证据都属于已勾选会话、且来源连接仍有效时才会披露。未勾选的会话不会被查询。</p>
+                <input type="search" id="wechatBotSearch" aria-label="搜索可授权会话" placeholder="搜索会话名称" hidden>
+                <div class="blacklist-results bot-scope-list" id="wechatBotScopes" hidden></div>
+                <div class="actions"><button type="submit" class="primary">保存机器人权限</button><button type="button" id="wechatBotTest">发一条测试通知</button></div>
+                <p id="wechatBotDelivery" class="hint" role="status"></p>
+              </form>
+              <p id="wechatBotFeedback" class="hint" role="status"></p>
+            </section>
             <section class="settings-card integrations-shell-card" aria-labelledby="externalConnectorsTitle">
               <div class="section-heading">
                 <div><h3 id="externalConnectorsTitle">外部应用联动</h3><p class="hint">一次授权后，智能工作台可自动将研判后的真实事件写入对应应用，并在后续变更时自动补充进度备注。</p></div>
@@ -2094,6 +2122,7 @@
 <script src="quote-ui.js"></script>
 <script src="thread-tools-ui.js"></script>
 <script src="connectors-ui.js"></script>
+<script src="wechat-bot-ui.js"></script>
 <script src="ai-assistant-ui.js"></script>
 <script src="radar-ui.js"></script>
 <script src="wechat-media-cache.js"></script>
