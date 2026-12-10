@@ -661,8 +661,15 @@
                 <label class="bot-policy-row"><span>查询工作台待办</span><input type="checkbox" class="toggle-switch" role="switch" id="wechatBotWorkbench"></label>
                 <label class="bot-policy-row"><span>查询聊天历史</span><input type="checkbox" class="toggle-switch" role="switch" id="wechatBotHistory"></label>
                 <label class="bot-policy-row"><span>允许外部模型<small class="hint">仅向已配置的 HTTPS 模型提供必要片段</small></span><input type="checkbox" class="toggle-switch" role="switch" id="wechatBotCloud"></label>
-                <div class="section-heading bot-scope-heading"><div><strong>允许查询与披露的会话</strong><p class="hint">只显示并查询你选择的会话。</p></div><button type="button" id="wechatBotLoadScopes" class="quiet">刷新会话</button></div>
-                <div class="bot-scope-tools"><input type="search" id="wechatBotSearch" aria-label="搜索可授权会话" placeholder="搜索会话名称或 ID"><select id="wechatBotScopeSource" aria-label="筛选来源"><option value="all">全部来源</option><option value="wechat">微信</option><option value="whatsapp">WhatsApp</option></select><select id="wechatBotScopeKind" aria-label="筛选类型"><option value="all">全部类型</option><option value="group">群聊</option><option value="contact">联系人</option><option value="channel">频道</option></select><button type="button" id="wechatBotScopeOnly" aria-pressed="false">只看已选</button></div>
+                <div class="section-heading bot-scope-heading"><div><strong>允许查询与披露的会话</strong><p class="hint">按最近消息排序。勾选后需保存才会生效。</p></div><button type="button" id="wechatBotLoadScopes" class="quiet">刷新会话</button></div>
+                <div class="bot-scope-tools">
+                  <input type="search" id="wechatBotSearch" aria-label="搜索可授权会话" placeholder="搜索会话名称或 ID">
+                  <select id="wechatBotScopeSource" aria-label="筛选来源"><option value="all">全部来源</option><option value="wechat">微信</option><option value="whatsapp">WhatsApp</option></select>
+                  <select id="wechatBotScopeKind" aria-label="筛选类型"><option value="all">全部类型</option><option value="group">群聊</option><option value="contact">联系人</option><option value="channel">频道</option></select>
+                  <select id="wechatBotScopeActivity" aria-label="筛选最近活跃时间"><option value="all">不限活跃时间</option><option value="1">过去 24 小时</option><option value="7">过去 7 天</option><option value="30">过去 30 天</option></select>
+                  <button type="button" id="wechatBotScopeOnly" aria-pressed="false">只看已选</button>
+                </div>
+                <div class="actions bot-scope-batch" role="group" aria-label="批量选择会话"><button type="button" id="wechatBotScopeSelectPage">勾选本页</button><button type="button" id="wechatBotScopeSelectAll">勾选全部匹配</button><button type="button" id="wechatBotScopeClearMatched">取消勾选匹配项</button></div>
                 <div id="wechatBotScopeSelected" class="bot-scope-selected" aria-label="已选会话" hidden></div>
                 <div class="blacklist-results bot-scope-list" id="wechatBotScopes" role="group" aria-label="可授权会话"></div>
                 <div class="bot-scope-footer"><span id="wechatBotScopeCount" class="hint" role="status"></span><div class="actions"><button type="button" id="wechatBotScopePrev">上一页</button><button type="button" id="wechatBotScopeNext">下一页</button></div></div>

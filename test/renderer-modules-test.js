@@ -182,7 +182,7 @@ test('robot workspace shows read-only records and paginates the full permission 
   const step = request.children[1].children[1].children[0].children[0];
   assert.equal(step.children[0].children[2].textContent, '模型请求超时 · 35000 ms');
   assert.equal(step.children[1].children[1].textContent, 'fixture-model');
-  assert.equal(request.children[1].children[2].textContent, '回复内容：超时提示');
+  assert.equal(request.children[1].children[2].textContent, '生成的回复（投递情况见上方步骤）：超时提示');
   $('wechatBotEventsMode').onclick();
   assert.equal($('wechatBotRequests').hidden, true);
   assert.equal($('wechatBotEvents').hidden, false);
@@ -196,7 +196,7 @@ test('robot workspace shows read-only records and paginates the full permission 
   $('wechatBotScopeSource').value = 'whatsapp'; $('wechatBotScopeSource').onchange();
   $('wechatBotSearch').value = 'chat-96'; $('wechatBotSearch').oninput();
   assert.equal($('wechatBotScopes').children.length, 1);
-  assert.match($('wechatBotScopeCount').textContent, /已选 2 项/);
+  assert.match($('wechatBotScopeCount').textContent, /已选 2\/500 项/);
   assert.equal($('wechatBotLogs').children.length, 2);
   $('wechatBotLogFilter').value = 'message';
   $('wechatBotLogFilter').onchange();

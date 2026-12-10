@@ -11,6 +11,7 @@
   const PAGE_SIZE = 30;
   const MAX_SCOPES = 500;
   const kinds = { group: '群聊', contact: '联系人', channel: '频道', other: '其他' };
+  const activityDate = new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: 'numeric', day: 'numeric' });
   let latest, busy = false, refreshing = false, choices = [], selected = new Set(), lastSettings, revision = 0, scopesLoaded = false;
   let liveRevision = -1, liveMessages = [], logRevision = -1, logEntries = [], scopePage = 0, scopeOnly = false;
   let requestEntries = [], flowEntries = [];
@@ -138,17 +139,35 @@
       const content = document.createElement('div'); content.className = 'bot-request-content';
       const question = document.createElement('p'); question.textContent = `问题：${request.question}`;
       content.append(question, renderSteps(request));
-      if (request.reply) { const reply = document.createElement('p'); reply.textContent = `回复内容：${request.reply}`; content.append(reply); }
+      if (request.reply) { const reply = document.createElement('p'); reply.textContent = `生成的回复（投递情况见上方步骤）：${request.reply}`; content.append(reply); }
       details.append(summary, content); item.append(details); list.append(item);
     }
     list.scrollTop = position;
   }
   function drawScopes() {
     const list = element('Scopes'), search = normal(element('Search').value), source = element('ScopeSource').value, kind = element('ScopeKind').value;
+    const days = Number(element('ScopeActivity').value), cutoff = Date.now() / 1000 - days * 86400;
     const catalog = new Map((latest?.settings?.scopes || []).map((item) => [item.key, item]));
     for (const item of choices) catalog.set(item.key, item);
-    const filtered = [...catalog.values()].filter((item) => (!scopeOnly || selected.has(item.key)) && (!source || source === 'all' || item.provider === source) && (!kind || kind === 'all' || item.kind === kind) && fuzzy(search, normal(`${item.name} ${item.id || ''}`)));
+    const filtered = [...catalog.values()].filter((item) => (!scopeOnly || selected.has(item.key)) && (!source || source === 'all' || item.provider === source)
+      && (!kind || kind === 'all' || item.kind === kind) && (!days || item.lastMessageTime >= cutoff)
+      && fuzzy(search, normal(`${item.name} ${item.id || ''}`)))
+      .sort((left, right) => (right.lastMessageTime || 0) - (left.lastMessageTime || 0));
     const pages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE)); scopePage = Math.max(0, Math.min(scopePage, pages - 1)); list.replaceChildren();
+    const visible = filtered.slice(scopePage * PAGE_SIZE, (scopePage + 1) * PAGE_SIZE);
+    const bindSelection = (control, items) => {
+      const button = element(control), added = items.filter((item) => !selected.has(item.key));
+      const exceedsLimit = selected.size + added.length > MAX_SCOPES;
+      button.disabled = !added.length || exceedsLimit;
+      button.title = exceedsLimit ? '最多授权 500 个会话，请缩小筛选范围或减少已选会话。' : '';
+      button.onclick = () => { if (!button.disabled) { for (const item of added) selected.add(item.key); drawScopes(); } };
+      return exceedsLimit;
+    };
+    bindSelection('ScopeSelectPage', visible);
+    const exceedsLimit = bindSelection('ScopeSelectAll', filtered);
+    const clear = element('ScopeClearMatched');
+    clear.disabled = !filtered.some((item) => selected.has(item.key));
+    clear.onclick = () => { for (const item of filtered) selected.delete(item.key); drawScopes(); };
     const chips = element('ScopeSelected'); chips.replaceChildren(); chips.hidden = !selected.size;
     for (const key of selected) {
       const item = catalog.get(key); if (!item) continue;
@@ -156,18 +175,20 @@
       chip.setAttribute('aria-label', `移除 ${item.name}`); chip.onclick = () => { selected.delete(key); drawScopes(); }; chips.append(chip);
     }
     if (!filtered.length) { const empty = document.createElement('p'); empty.className = 'hint'; empty.textContent = catalog.size ? '没有匹配会话，可清除部分筛选。' : '请刷新会话以读取已连接的数据源。'; list.append(empty); }
-    for (const item of filtered.slice(scopePage * PAGE_SIZE, (scopePage + 1) * PAGE_SIZE)) {
+    for (const item of visible) {
       const row = document.createElement('button'); row.type = 'button'; row.className = 'bot-scope-row';
       row.setAttribute('aria-pressed', String(selected.has(item.key))); row.disabled = !selected.has(item.key) && selected.size >= MAX_SCOPES;
       row.onclick = () => { if (selected.has(item.key)) selected.delete(item.key); else if (selected.size < MAX_SCOPES) selected.add(item.key); drawScopes(); };
       const label = document.createElement('span'); label.textContent = item.name;
-      const meta = document.createElement('small'); meta.textContent = `${item.provider === 'wechat' ? '微信' : 'WhatsApp'} · ${kinds[item.kind] || '会话'}`;
+      const activity = item.lastMessageTime ? `最近消息 ${activityDate.format(item.lastMessageTime * 1000)}` : '无活跃记录';
+      const meta = document.createElement('small'); meta.textContent = `${item.provider === 'wechat' ? '微信' : 'WhatsApp'} · ${kinds[item.kind] || '会话'} · ${activity}`;
       const action = document.createElement('strong'); action.textContent = selected.has(item.key) ? '已选' : '加入';
       label.append(meta); row.append(label, action); list.append(row);
     }
-    element('ScopeCount').textContent = `匹配 ${filtered.length} 项 · 已选 ${selected.size} 项 · 第 ${scopePage + 1}/${pages} 页`; element('ScopePrev').disabled = scopePage === 0; element('ScopeNext').disabled = scopePage + 1 >= pages;
+    element('ScopeCount').textContent = `匹配 ${filtered.length} 项 · 已选 ${selected.size}/${MAX_SCOPES} 项 · 第 ${scopePage + 1}/${pages} 页${exceedsLimit ? '。全选超出上限，请缩小筛选范围。' : ''}`;
+    element('ScopePrev').disabled = scopePage === 0; element('ScopeNext').disabled = scopePage + 1 >= pages;
   }
-  function render(result, reset = false) {
+  function render(result, { reset = false, keepDraft = false } = {}) {
     if (!result?.ok) return;
     const bindingChanged = latest?.bound !== result.bound;
     latest = result;
@@ -193,7 +214,15 @@
     element('ModelState').hidden = !result.bound || !(result.settings?.chat || result.settings?.history);
     element('ModelState').textContent = result.modelReady ? '对话模型可用' : '暂无获准的对话模型，请检查工作台模型和外部模型权限。';
     if (reset || bindingChanged) { liveMessages = []; liveRevision = -1; renderTranscript(); }
-    const fingerprint = JSON.stringify(result.settings); if (reset || fingerprint !== lastSettings) { lastSettings = fingerprint; for (const [id, key] of Object.entries(options)) element(id).checked = result.settings?.[key] === true; selected = new Set((result.settings?.scopes || []).map((item) => item.key)); drawScopes(); }
+    const fingerprint = JSON.stringify(result.settings);
+    if (reset || bindingChanged || fingerprint !== lastSettings) {
+      lastSettings = fingerprint;
+      if (!keepDraft) {
+        for (const [id, key] of Object.entries(options)) element(id).checked = result.settings?.[key] === true;
+        selected = new Set((result.settings?.scopes || []).map((item) => item.key));
+      }
+      drawScopes();
+    }
     const delivery = result.lastDelivery; element('Delivery').textContent = delivery ? deliveryLabels[delivery.status] + (delivery.error ? ` · ${delivery.error}` : '') : '';
   }
   async function refreshTranscript() { if (!latest || latest.transcriptRevision === liveRevision) return; const stamp = revision; const result = await invoke('conversation'); if (!result?.ok || stamp !== revision || result.revision < liveRevision) return; liveRevision = result.revision; liveMessages = result.messages; renderTranscript(); }
@@ -217,7 +246,7 @@
           if (!choices.length) feedback.textContent = '没有可授权会话，请检查数据源后刷新。';
         } else {
           if (action === 'disconnect') { choices = []; scopesLoaded = false; }
-          render(result, action === 'disconnect' || action === 'configure');
+          render(result, { reset: action === 'disconnect', keepDraft: action === 'configure' });
           if (action === 'configure') feedback.textContent = '权限已保存。';
           await Promise.all([refreshTranscript(), refreshLogs()]);
         }
@@ -242,7 +271,7 @@
     element('EventsMode').onclick = () => monitorMode(true);
     element('LoadScopes').onclick = () => act('scopes');
     const resetPage = () => { scopePage = 0; drawScopes(); };
-    element('Search').oninput = element('ScopeSource').onchange = element('ScopeKind').onchange = resetPage;
+    element('Search').oninput = element('ScopeSource').onchange = element('ScopeKind').onchange = element('ScopeActivity').onchange = resetPage;
     element('ScopeOnly').onclick = () => { scopeOnly = !scopeOnly; element('ScopeOnly').setAttribute('aria-pressed', String(scopeOnly)); resetPage(); };
     element('ScopePrev').onclick = () => { scopePage--; drawScopes(); element('Scopes').scrollTop = 0; };
     element('ScopeNext').onclick = () => { scopePage++; drawScopes(); element('Scopes').scrollTop = 0; };

@@ -38,10 +38,11 @@ function createBotQueries({ sourceFor, listProposals, modelFor, infer, isExclude
       return chats.filter((chat) => chat.id && !isExcluded(provider, chat.id)).map((chat) => ({ provider, account: source.account,
         connection: source.connection, id: chat.id, name: chat.name || chat.id,
         kind: chat.isGroup || /@(?:chatroom|g\.us)$/.test(chat.id) ? 'group' : /^gh_/.test(chat.id) || /@newsletter$/.test(chat.id) ? 'channel' : 'contact',
+        lastMessageTime: Number.isSafeInteger(chat.lastMessageTime) && chat.lastMessageTime > 0 ? chat.lastMessageTime : null,
         key: scopeKey(provider, source.account, chat.id) }));
     }));
     catalog = all.flat().filter(stillCurrent);
-    return catalog.map(({ key, name, provider, id, kind }) => ({ key, id, name, provider, kind }));
+    return catalog.map(({ key, name, provider, id, kind, lastMessageTime }) => ({ key, id, name, provider, kind, lastMessageTime }));
   }
   function authorizationIssue(proposal, scopes) {
     if (!Array.isArray(proposal.evidence) || !proposal.evidence.length) return '无来源证据';

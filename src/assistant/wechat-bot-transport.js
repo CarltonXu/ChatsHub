@@ -57,10 +57,13 @@ function createWechatBotTransport({ fetcher = fetch } = {}) {
     start: (signal) => request({}, 'get_bot_qrcode?bot_type=3', { body: { local_token_list: [] }, signal, timeout: 20_000 }),
     login: (ticket, signal) => request({}, `get_qrcode_status?qrcode=${encodeURIComponent(ticket)}`, { signal }),
     poll: (account, cursor, signal) => request(account, 'getupdates', { body: { get_updates_buf: cursor }, signal, timeout: 55_000 }),
-    send: (account, recipient, context, text, signal) => request(account, 'sendmessage', { signal, timeout: 12_000, body: { msg: {
-      from_user_id: '', to_user_id: recipient, client_id: randomUUID(), message_type: 2, message_state: 2,
-      context_token: context, item_list: [{ type: 1, text_item: { text } }],
-    } } }),
+    async send(account, recipient, context, text, signal) {
+      const result = await request(account, 'sendmessage', { signal, timeout: 12_000, body: { msg: {
+        from_user_id: '', to_user_id: recipient, client_id: randomUUID(), message_type: 2, message_state: 2,
+        context_token: context, item_list: [{ type: 1, text_item: { text } }],
+      } } });
+      if (result.ret !== 0 && result.ret !== '0' && !/^[1-9]\d*$/.test(result.message_id || '')) throw new Error('bot_ack_missing');
+    },
   };
 }
 

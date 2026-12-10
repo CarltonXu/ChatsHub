@@ -15,7 +15,7 @@ async function until(predicate) {
 test('bot uses the scanner identity, drops foreign and duplicate messages, and pushes only new authorized todos', async () => {
   let persisted, queued = [], calls = [], sent = [], cursor = 0, clock = Date.now();
   const dialogueInputs = [];
-  let holdAnswer;
+  let holdAnswer, sendError;
   const scope = { key: 'scope', name: '项目群', provider: 'wechat' };
   const catalog = [scope, ...Array.from({ length: 35 }, (_, index) => ({ ...scope, key: `scope-${index}` }))];
   const bot = createWechatBot({
@@ -27,7 +27,7 @@ test('bot uses the scanner identity, drops foreign and duplicate messages, and p
         while (!queued.length) await wait(10, undefined, { signal });
         return { msgs: queued.splice(0), get_updates_buf: String(++cursor) };
       },
-      send: async (_account, recipient, context, text) => { sent.push({ recipient, context, text }); },
+      send: async (_account, recipient, context, text) => { if (sendError) throw sendError; sent.push({ recipient, context, text }); },
     },
     qrEncode: async () => 'data:image/png;base64,AAA=', now: () => clock, pushDelay: 10,
     candidates: async () => catalog, authorize: (proposal, settings) => proposal.allowed && settings.scopes.some((row) => row.key === scope.key),
@@ -90,6 +90,8 @@ test('bot uses the scanner identity, drops foreign and duplicate messages, and p
     queued.push(message('running', 'owner', '项目群昨天讨论什么'));
     await until(() => calls.length === 2);
     await bot.configure({ scopes: [] });
+    assert.equal(persisted.settings.workbench, true);
+    assert.equal(persisted.settings.push, true);
     finish();
     await wait(30);
     assert.equal(sent.length, 2);
@@ -105,9 +107,33 @@ test('bot uses the scanner identity, drops foreign and duplicate messages, and p
     await chat('casual', '帮我想一个标题', 3);
     await chat('casual-next', '再短一点', 4);
     assert.deepEqual(dialogueInputs, [[], [{ role: 'user', text: '帮我想一个标题' }, { role: 'assistant', text: '自由对话回复' }]]);
+    const unchanged = bot.conversation();
     await bot.configure({ chat: true, scopes: [] });
-    await chat('casual-reset', '你好', 5);
+    assert.deepEqual(bot.conversation(), unchanged);
+    assert.equal((await bot.configure({ chat: 'false' })).ok, false);
+    assert.equal(persisted.settings.chat, true);
+    await chat('casual-continued', '你好', 5);
+    assert.equal(dialogueInputs.at(-1).length, 4);
+    await bot.configure({ allowCloud: true });
+    await chat('casual-reset', '重新开始', 6);
     assert.deepEqual(dialogueInputs.at(-1), []);
+    holdAnswer = new Promise((resolve) => { finish = resolve; });
+    clock += 5000;
+    queued.push(message('context-original', 'owner', '你好', { context_token: ' original-context ' }));
+    await until(() => calls.at(-1) === '你好');
+    queued.push(message('context-newest', 'owner', '另一条消息', { context_token: 'new-context' }));
+    await until(() => persisted.recipient.context === 'new-context');
+    finish();
+    await until(() => sent.length === 7);
+    assert.equal(sent.at(-1).context, ' original-context ');
+    sendError = new Error('bot_ack_missing');
+    clock += 5000;
+    queued.push(message('unknown-delivery', 'owner', '帮我取个标题'));
+    await until(() => bot.logs().requests.at(-1).status === 'unknown');
+    const unconfirmed = bot.logs().requests.at(-1);
+    assert.equal(unconfirmed.reply, '自由对话回复');
+    assert.match(unconfirmed.steps.at(-1).message, /未返回明确的发送回执/);
+    assert.equal(bot.conversation().messages.at(-1).delivery, 'unknown');
     assert.equal(bot.disconnect().connected, false);
     assert.equal(persisted, null);
   } finally { bot.stop(); }
@@ -147,7 +173,7 @@ test('history uses only permitted sources, validates evidence and scopes follow-
   let plan = { chat: 1, days: 2, keyword: '', followUp: false };
   let connection = 'conn-a';
   const getSource = (provider) => provider === 'wechat' ? { account: 'account-a', connection,
-    list: async () => [{ id: 'allowed', name: '项目群' }, { id: 'private', name: '私密群' }],
+    list: async () => [{ id: 'allowed', name: '项目群', lastMessageTime: now / 1000 }, { id: 'private', name: '私密群' }],
     read: async (id, range) => {
       reads.push({ id, range });
       return { ok: true, messages: [{ timestamp: range.from + 10, body: '周五交付' }, { timestamp: range.from - 1, body: '窗外消息' }] };
@@ -159,7 +185,9 @@ test('history uses only permitted sources, validates evidence and scopes follow-
       return JSON.stringify(data.evidence ? { answer: '周五交付', refs: [1, 900] } : plan);
     },
   });
-  const [scope] = await queries.candidates();
+  const [scope, inactive] = await queries.candidates();
+  assert.equal(scope.lastMessageTime, now / 1000);
+  assert.equal(inactive.lastMessageTime, null);
   const settings = { history: true, scopes: [scope] };
   const signal = new AbortController().signal;
   const result = await queries.answer('项目群讨论了什么？', settings, null, signal);
@@ -423,4 +451,17 @@ test('bot transport never redirects or sends tokens to a foreign origin', async 
   assert.equal(seen[0].options.redirect, 'error');
   assert.equal(seen[0].options.headers['iLink-App-Id'], 'assigned-app');
   assert.equal(JSON.parse(seen[0].options.body).msg.to_user_id, 'owner');
+});
+
+test('bot transport requires an explicit acknowledgment for sends', async () => {
+  let body = '{}';
+  const transport = createWechatBotTransport({ fetcher: async () => new Response(body) });
+  const send = () => transport.send({ token: 'fixture' }, 'owner', 'context', 'hello');
+  await assert.rejects(send(), /bot_ack_missing/);
+  body = '{"ret":0,"errcode":-5}';
+  await assert.rejects(send(), /bot_rejected/);
+  body = '{"message_id":9223372036854775807}';
+  await send();
+  body = '{"ret":0}';
+  await send();
 });

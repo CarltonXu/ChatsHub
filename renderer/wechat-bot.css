@@ -71,6 +71,7 @@
 .bot-scope-heading { border-top:1px solid var(--line); padding-top:10px; }
 .bot-scope-tools { display:flex; flex-wrap:wrap; gap:7px; }
 .bot-scope-tools input { width:100%; min-width:0; }
+.bot-scope-batch { margin-top:8px; flex-wrap:wrap; }
 .bot-scope-list { display:grid; max-height:280px; overflow:auto; padding:0 10px; margin-top:8px; }
 .bot-scope-row { display:flex; justify-content:space-between; text-align:start; gap:8px; min-height:34px; border:0; border-bottom:1px solid var(--line); border-radius:0; padding:4px; background:transparent; }
 .bot-scope-row[aria-pressed='true'],.bot-scope-tools [aria-pressed='true'] { color:var(--ui-accent-ink); background:var(--ui-accent-wash); }
