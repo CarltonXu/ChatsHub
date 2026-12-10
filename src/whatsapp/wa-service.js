@@ -973,13 +973,23 @@ async function startService(opts) {
         readLocalAsset(await desktop.readerMediaFile(chat,id,'audio'),MAX_AUDIO,'voice_too_large'):
         decodeWebAsset(await readWebMedia(chat,id,'audio'),MAX_AUDIO,'voice_too_large')}),
       readerContext:desktop?(chat,id,_ts,window)=>desktop.messageContext(chat,id,window):async(chat,id,_ts,window)=>{
-        const captured=cache;
+        const captured=cache, source=client;
         if(captured){
           const messages=await captured.messageContext(chat,id,window);
           if(captured!==cache)throw new Error('source_changed');
           if(messages.some(row=>row.id===id))return {messages,scope:'web_cache',partial:true};
         }
         const page=await readMessages(chat,500,{apiPage:true,historyOffset:0,recentOnly:true});
+        if (source !== client || stopping) throw new Error('source_changed');
+        if (page.ok && !page.messages.some((row) => row.id === id) && source?.getMessageById) {
+          const message = await boundedWeb(() => source.getMessageById(id));
+          if (source !== client || stopping) throw new Error('source_changed');
+          if (message?.id?._serialized === id && (message.fromMe ? message.to : message.from) === chat) {
+            const row = await messageSummary(message, new Map(), source, false, false, false);
+            if (source !== client || stopping) throw new Error('source_changed');
+            return { messages: [row], scope: 'web_message_by_id', partial: true };
+          }
+        }
         return {messages:page.ok?page.messages:[],scope:'web_recent_window',partial:true};
       },
       rangeMessages:desktop?(id,limit,offset,range)=>desktop.getMessages(id,limit,{offset,range,apiPage:true}):undefined,

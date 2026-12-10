@@ -184,6 +184,8 @@ test('P1: summary presets and AI assistant evidence & citation validation', () =
 });
 
 test('P2: MCP server tools, cross-source search isolation, and daily radar classification', async () => {
+  let workbenchOptions;
+  const proof = { provider: 'wechat', connection: 'conn-1', chatId: 'c1', id: 'm1', text: '部署事项' };
   const registry = createSourceRegistry({
     identityKey: Buffer.from('0'.repeat(64), 'hex'),
     crossSearch: async ({ q }) => ({
@@ -200,6 +202,13 @@ test('P2: MCP server tools, cross-source search isolation, and daily radar class
       counts: { mentions: sharedProviders.has('wechat') ? 1 : 0, todos: 0, documents: 0, quotes: 0 },
       items: sharedProviders.has('wechat') ? [{ id: 'm1', provider: 'wechat', chatId: 'c1', chatName: '共享群', category: category === 'all' ? 'mentions' : category, tag: '@我', body: '@我 核对发布' }] : [],
     }),
+    assistantProposals: async (options) => {
+      workbenchOptions = options;
+      return [
+        { displayId: 'CH123', status: 'pending', evidence: [proof, { ...proof, id: 'local', localOnly: true }] },
+        { displayId: 'CH456', status: 'pending', evidence: [proof, { ...proof, provider: 'whatsapp', connection: 'private' }] },
+      ];
+    },
   });
   const sharedRevoke = registry.register({
     provider: 'wechat',
@@ -244,7 +253,7 @@ test('P2: MCP server tools, cross-source search isolation, and daily radar class
     assert.equal(initRes.result.serverInfo.name, 'chatshub-mcp');
 
     const toolsRes = await post('/api/v2/mcp', { jsonrpc: '2.0', id: 2, method: 'tools/list' });
-    assert.equal(toolsRes.result.tools.length, 8);
+    assert.equal(toolsRes.result.tools.length, 9);
     assert.ok(toolsRes.result.tools.some((t) => t.name === 'get_radar_briefing'));
     assert.ok(toolsRes.result.tools.some((t) => t.name === 'list_assistant_proposals'));
     assert.ok(toolsRes.result.tools.some((t) => t.name === 'get_assistant_briefing'));
@@ -252,6 +261,14 @@ test('P2: MCP server tools, cross-source search isolation, and daily radar class
     const radarApi = await post('/api/v2/radar', { days: 3, category: 'all' });
     assert.equal(radarApi.ok, true);
     assert.equal(radarApi.items.length, 1);
+    assert.equal(radarApi.mode, 'signals');
+    const workbench = await post('/api/v2/radar', { mode: 'workbench', status: 'pending', limit: 1 });
+    assert.equal(workbenchOptions.workspace.sharedSources[0].connection, 'conn-1');
+    assert.deepEqual(workbench.items.map((item) => [item.id, item.status, item.evidence.map((proof) => proof.messageId)]), [['CH123', 'pending', ['m1']]]);
+    const capabilities = await fetch(`http://127.0.0.1:${port}/api/v2/capabilities`, { headers: { Authorization: 'Bearer secret-token' } }).then((response) => response.json());
+    assert.equal(capabilities.endpoints.find((entry) => entry.path === '/api/v2/radar').example.mode, 'signals');
+    assert.deepEqual(capabilities.endpoints.find((entry) => entry.path === '/api/v2/mcp').tools, toolsRes.result.tools.map(({ name }) => name));
+    assert.deepEqual(capabilities.features.radar, { workbench: true, signals: true });
 
     const radarTool = await post('/api/v2/mcp', {
       jsonrpc: '2.0',

@@ -101,6 +101,10 @@ const sourceRegistry = createSourceRegistry({
     getWhatsapp:()=>sharedProviders?.has('whatsapp')&&serviceState==='ready'?{service,readyAt:liveInfo?.readyAt,pushname:liveInfo?.me?.pushname,account:liveInfo?.me?.wid}:null,
   }),
   assistantProposals:(opts)=>assistantStore?.listProposals(opts)||[],
+  todoFlow:(opts)=> {
+    if (!assistantStore) throw Object.assign(new Error('source_not_ready'), { status: 503 });
+    return assistantStore.readTodoFlow(opts);
+  },
   assistantBriefing:async({dayKey})=>dayKey?assistantStore?.getBriefing(dayKey):(await assistantStore?.listBriefings(1))?.[0]||null,
 });
 const videoTokens = createVideoTokens();
@@ -1163,6 +1167,7 @@ function registerIpc() {
       connectors,
       modelStore: store,
       searchIndex,
+      sourceIdForConnection: (provider, connection) => sourceRegistry.sourceIdForConnection(provider, connection),
       getWechat: () => wechat.current(),
       getWhatsapp: () => serviceState === 'ready' ? { service, readyAt: liveInfo?.readyAt, pushname: liveInfo?.me?.pushname, account: liveInfo?.me?.wid } : null,
       notify: (ev) => push('bridge:assistant-updated', ev),

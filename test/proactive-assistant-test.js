@@ -900,10 +900,12 @@ test('unquoted dialogue links clarification and answers to the original card wit
     const now = Math.floor(Date.now() / 1000), chatId = 'handoff@chatroom';
     const question = { id: 'question', body: '徐哥，今晚要搞 AnyBackup 的交付不？', senderName: '都乐', timestamp: now - 120 };
     const clarification = { id: 'clarification', body: '什么意思乐哥', fromMe: true, timestamp: now - 110 };
+    const bridgeQuestion = { id: 'bridge-question', body: '那 AnyBackup 是今晚正式交付，还是先检查环境？', fromMe: true, timestamp: now - 105 };
     const answer = { id: 'answer', body: '今晚只先看环境，明早再交', senderName: '都乐', timestamp: now - 100 };
+    const continuation = { id: 'continuation', body: '备份数据也一起移到备用区', senderName: '都乐', timestamp: now - 95 };
     const shift = { id: 'shift', body: '另外，客户账号登录不进去', senderName: '其他同事', timestamp: now - 90 };
     const unrelated = { id: 'unrelated', body: '那我跟他们一起看看吧', fromMe: true, timestamp: now - 80 };
-    const messages = [question, clarification];
+    const messages = [question, clarification, bridgeQuestion];
     const { inserted: [proposal] } = await store.upsertProposals([{
       dedupKey: 'delivery-dialogue', title: '确认今晚是否交付',
       evidence: [{ id: question.id, provider: 'wechat', chatId, sender: question.senderName, timestamp: question.timestamp, text: question.body }],
@@ -921,9 +923,11 @@ test('unquoted dialogue links clarification and answers to the original card wit
       const byId = new Map(data.newMessages.map((entry) => [entry.id, entry]));
       const proof = (message, anchor, relation) => ({ ref: byId.get(message.id).ref, excerpt: message.body, contextId: anchor.id, contextExcerpt: anchor.body, relation });
       const links = byId.has(clarification.id) ? [proof(clarification, question, 'clarification')]
-        : [proof(answer, clarification, 'answer'), proof(unrelated, answer, 'next_step')];
-      const body = data.reviewCandidates ? { decisions: links.map((link, index) => ({ candidate: index + 1, mergeIntoId: proposal.id, refs: [link.ref], links: [link], status: 'resolved', outcomeNote: '假设模型误判已经结束' })) }
-        : { events: links.map((link) => ({ kind: 'reminder_todo', mergeIntoId: proposal.id, title: '交付跟进', refs: [link.ref] })), droppedRefs: byId.has(shift.id) ? [byId.get(shift.id).ref] : [] };
+        : [{ ...proof(answer, bridgeQuestion, 'answer'), subject: 'AnyBackup' }, proof(continuation, answer, 'continuation'), proof(unrelated, answer, 'next_step')];
+      const refs = links.map((link) => link.ref);
+      const droppedRefs = [bridgeQuestion.id, shift.id].filter((id) => byId.has(id)).map((id) => byId.get(id).ref);
+      const body = data.reviewCandidates ? { decisions: [{ candidate: 1, mergeIntoId: proposal.id, refs, links, status: 'resolved', outcomeNote: '假设模型误判已经结束' }] }
+        : { events: [{ kind: 'reminder_todo', mergeIntoId: proposal.id, title: '交付跟进', refs }], droppedRefs };
       return new Response(JSON.stringify({ output_text: JSON.stringify(body) }));
     };
     assert.equal((await engine.runCycle({ force: true })).evolvedCount, 1);
@@ -932,16 +936,35 @@ test('unquoted dialogue links clarification and answers to the original card wit
     assert.equal(withQuestion.payload.resolutionNote, undefined);
     assert.deepEqual(withQuestion.evidence.map((entry) => [entry.id, !!entry.localOnly]), [['question', false], ['clarification', true]]);
 
-    messages.push(answer, shift, unrelated);
+    messages.push(answer, continuation, shift, unrelated);
     const followup = await engine.runCycle({ force: true });
     assert.equal(followup.insertedCount, 0);
     assert.equal(followup.evolvedCount, 1);
     const updated = await store.getProposal(proposal.id);
     assert.equal(updated.status, 'progressing');
     assert.doesNotMatch(updated.payload.resolutionNote, /已经结束/);
-    assert.deepEqual(updated.evidence.map((entry) => entry.id), ['question', 'clarification', 'answer']);
+    assert.deepEqual(updated.evidence.map((entry) => entry.id), ['question', 'clarification', 'answer', 'continuation']);
   } finally {
     global.fetch = originalFetch;
+    await store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('workbench display IDs survive source reconnects and API scope filtering precedes pagination', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chatshub-workbench-id-'));
+  const store = await openAssistantStore(path.join(dir, 'assistant.db'));
+  try {
+    const shared = { id: 'message', provider: 'wechat', connection: 'old-session', sourceId: 'account-source', chatId: 'project' };
+    const { inserted: [card] } = await store.upsertProposals([{ dedupKey: 'visible', evidence: [shared] },
+      { dedupKey: 'mixed', evidence: [shared, { ...shared, sourceId: 'other-account' }] },
+      { dedupKey: 'unknown', evidence: [{ ...shared, sourceId: null }] }]);
+    assert.match(card.displayId, /^CH[A-F0-9]{32}$/);
+    const updated = await store.updateProposal(card.id, { status: 'progressing', title: '更新标题' });
+    assert.equal(updated.displayId, card.displayId);
+    const rows = await store.listProposals({ limit: 1, workspace: { sharedSources: [{ id: 'account-source', provider: 'wechat', connection: 'new-session' }] } });
+    assert.deepEqual(rows.map(({ displayId }) => displayId), [card.displayId]);
+  } finally {
     await store.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -967,6 +990,7 @@ test('a verified local action keeps its earlier context even when cross-chat rev
       getWechat: () => ({ account: 'fixture', readyAt: 'fixture', service: { ready: () => true,
         conversations: async () => ({ chats: [{ id: chatId, isGroup: true }] }),
         messages: async () => ({ ok: true, messages: [
+          ...Array.from({ length: 28 }, (_, index) => ({ id: `history-${index}`, senderName: '都乐', timestamp: now - 115 + index, body: `历史排查记录 ${index}` })),
           { id: 'issue', senderName: '都乐', timestamp: now - 80, body: issue },
           { id: 'ack', senderName: '都乐', timestamp: now - 60, body: '嗯嗯' },
           { id: 'action', fromMe: true, timestamp: now - 50, body: action },
@@ -982,6 +1006,7 @@ test('a verified local action keeps its earlier context even when cross-chat rev
         assert.equal(data.existingMatters[0].id, other.id);
         body = { matches: [], deferredRefs: [data.messages.find((entry) => entry.text === action).ref] };
       } else {
+        assert.ok(data.contextMessages.length > 24);
         const ref = data.newMessages.find((entry) => entry.id === 'action').ref;
         body = data.reviewCandidates ? { decisions: [{ candidate: 1, mergeIntoId: null, refs: [ref], status: 'pending',
           links: [{ ref, excerpt: action, contextId: 'issue', contextExcerpt: issue, relation: 'next_step' }] }] }

@@ -12,6 +12,9 @@
     ['capabilities', '系统与能力', 'GET', '/api/v2/capabilities', '接口能力', '返回统一接口目录和参数示例。'],
     ['time', '系统与能力', 'GET', '/api/v2/time', '本机时间', '返回 Unix 秒、时区与 ISO 时间。'],
     ['skill', '系统与能力', 'GET', '/api/v2/skill/chatshub-reader', 'Reader Skill', '获取按当前本机访问地址生成的 Markdown、版本与 SHA-256。'],
+    ['mcp', '系统与能力', 'POST', '/api/v2/mcp', '只读 MCP', '使用 JSON-RPC tools/list 发现工具；get_todos 读工作台，search_messages 查原文，get_radar_briefing 查消息信号。', { jsonrpc: '2.0', id: 1, method: 'tools/list' }],
+    ['todos', '事项与雷达', 'GET', '/api/v2/todos', '待办事件流', '只读已汇总的工作台事项，含稳定 ID、状态和授权原文引用。since 为 Unix 秒，按更新时间增量读取。', { status: 'open', since: 0, days: 7, limit: 50, offset: 0, provider: 'all' }],
+    ['todo-detail', '事项与雷达', 'GET', '/api/v2/todos/:id', '待办事件详情', '使用事件流返回的 todo_ ID 查询单个事项与完整的已保存原文引用。'],
     ['recent-chat', '会话与联系人', 'GET', '/api/v2/conversations/recent', '最近活跃会话', '跨已授权来源合并排序，默认最近 50 个；可限定来源，不接收关键词。', { limit: 50, offset: 0 }],
     ['contacts', '会话与联系人', 'GET', '/api/v2/contacts', '查找联系人与群', '按名称、可用备注或标识搜索本机可见会话；先匹配，再分页。', { q: '', type: 'all', limit: 50, offset: 0 }],
     ['groups', '会话与联系人', 'GET', '/api/v2/groups', '查找群聊', '只查群聊；支持关键词和指定来源。', { q: '', limit: 50, offset: 0 }],
@@ -20,7 +23,7 @@
     ['query', '消息与检索', 'POST', '/api/v2/query/messages', '读取消息', '已知会话时，按时间、关键词、方向或消息类型分页读取。', query],
     ['evidence-search', '消息与检索', 'POST', '/api/v2/query/search', '搜索历史', '默认优先查本机索引；用 mode=deep 核对原来源，可限定一个会话。使用 nextCursor 继续。', { sourceId: 'SOURCE_ID', q: '部署', limit: 40, timeRange: {}, mode: 'auto' }],
     ['search-all', '消息与检索', 'POST', '/api/v2/query/search-all', '跨来源全文检索', '在本机 FTS5 全文索引中跨全部已授权微信与 WhatsApp 会话快速搜索（含语音转写与图片 OCR）。', { q: '发布', provider: 'all', kind: 'messages', limit: 20, offset: 0 }],
-    ['radar', '消息与检索', 'POST', '/api/v2/radar', '信息雷达简报', '单次拉取近期活跃会话中的 @我、待办确认、文件附件与回复/撤回动态，支持 since 增量时间点。', { days: 3, since: 0, category: 'all' }],
+    ['radar', '事项与雷达', 'POST', '/api/v2/radar', '信息雷达（兼容）', '用 mode=signals 读取原始消息级信号（days、since、category）。保留 workbench 兼容模式；读取标准事项流请用 GET /api/v2/todos。', { mode: 'signals', days: 3, since: 0, category: 'all' }],
     ['context', '消息与检索', 'POST', '/api/v2/query/message-context', '消息上下文', '查看命中消息前后内容。支持定位的来源可附命中消息的 timestamp。', { ...target, messageId: 'MESSAGE_ID', before: 3, after: 3 }],
     ['image-evidence', '消息与检索', 'GET', '/api/v2/media/:mediaRef', '消息图片', '复制消息返回的 media.url 中的引用；返回图片二进制；实际可用性取决于来源。'],
     ['voice-transcribe', '消息与检索', 'POST', '/api/v2/query/voice-transcribe', '语音转写', '传入最多 20 个消息返回的 messageRef；微信和 WhatsApp 均在本机离线识别；部分格式需本机解码器。', { messageRefs: ['MESSAGE_REF'], force: false }],
@@ -31,6 +34,11 @@
   ].map(([id, group, method, routePath, title, description, example]) => ({
     id, group, method, path: routePath, title, description, example: example || null,
     ...(['recent-chat', 'contacts', 'groups', 'resolve'].includes(id) ? { optionalSource: true } : {}),
+    ...(id === 'mcp' ? { tools: ['list_sources', 'search_messages', 'list_conversations', 'get_messages', 'get_message_context', 'get_todos', 'get_radar_briefing', 'list_assistant_proposals', 'get_assistant_briefing'] } : {}),
+    ...(id === 'radar' ? { modes: {
+      workbench: { statuses: ['active', 'all', 'pending', 'progressing', 'approved', 'auto_executed', 'auto_resolved', 'dismissed'], pagination: 'nextOffset' },
+      signals: { default: true, example: { mode: 'signals', days: 3, since: 0, category: 'all' } },
+    } } : {}),
   }));
 
   const utf8Encoder = new TextEncoder();
@@ -38,9 +46,9 @@
   function buildCatalogRequest(input) {
     const ep = catalog.find(({ id }) => id === input?.id);
     if (!ep) throw new Error('未知接口');
-    const path = ep.path.replace(/:(sourceId|conversationId|mediaRef)/g, (_, name) => {
+    const path = ep.path.replace(/:(sourceId|conversationId|mediaRef|id)(?=\/|$)/g, (_, name) => {
       const value = input.params?.[name];
-      if (typeof value !== 'string' || !value.trim() || value.length > 512 || /^\.{1,2}$/.test(value.trim()) || /[\x00-\x1f]/.test(value)) {
+      if (typeof value !== 'string' || !value.trim() || value.length > (name === 'id' ? 689 : 512) || /^\.{1,2}$/.test(value.trim()) || /[\x00-\x1f]/.test(value)) {
         throw new Error(`请填写有效的 ${name}`);
       }
       return encodeURIComponent(value.trim());

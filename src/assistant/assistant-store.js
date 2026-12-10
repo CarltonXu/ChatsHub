@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
-const { randomUUID } = require('node:crypto');
+const { createHash, randomUUID } = require('node:crypto');
 const { sql, regular } = require('../backup/store');
 const { createSqliteSession } = require('../shared/sqlite-worker');
 
@@ -103,10 +103,16 @@ function safeJsonParse(raw, fallback) {
   }
 }
 
+function proposalDisplayId(id) {
+  const key = String(id).replace(/-/g, '');
+  return `CH${(/^[a-f\d]{32}$/i.test(key) ? key : createHash('sha256').update(String(id)).digest('hex').slice(0, 32)).toUpperCase()}`;
+}
+
 function hydrateProposal(row) {
   if (!row) return null;
   return {
     id: row.id,
+    displayId: proposalDisplayId(row.id),
     dedupKey: row.dedup_key,
     kind: row.kind,
     status: row.status,
@@ -182,6 +188,7 @@ async function openAssistantStore(file, { execute: customExecute } = {}) {
       const confidence = Math.max(0.1, Math.min(1, Number(item.confidence || 0.75)));
       const record = {
         id,
+        displayId: proposalDisplayId(id),
         dedupKey,
         kind: String(item.kind || 'reminder_todo').slice(0, 48),
         status: String(item.status || 'pending').slice(0, 32),
@@ -231,6 +238,11 @@ async function openAssistantStore(file, { execute: customExecute } = {}) {
 
   function workspaceConditions(filter = {}) {
     const conditions = [];
+    if (Array.isArray(filter.sharedSources)) {
+      const visible = filter.sharedSources.map(({ id, provider, connection }) => `(json_extract(value,'$.provider')=${sql(provider)} AND
+        (json_extract(value,'$.sourceId')=${sql(id)} OR (NULLIF(json_extract(value,'$.sourceId'),'') IS NULL AND json_extract(value,'$.connection')=${sql(connection)})))`);
+      conditions.push(visible.length ? `json_array_length(evidence_json)>0 AND NOT EXISTS (SELECT 1 FROM json_each(evidence_json) WHERE NOT COALESCE((${visible.join(' OR ')}),0))` : '0');
+    }
     if (['wechat', 'whatsapp'].includes(filter.source)) conditions.push(`EXISTS (SELECT 1 FROM json_each(evidence_json) WHERE json_extract(value,'$.provider')=${sql(filter.source)})`);
     if (typeof filter.kind === 'string' && filter.kind && filter.kind !== 'all') conditions.push(`kind=${sql(filter.kind.slice(0, 64))}`);
     if (typeof filter.query === 'string' && filter.query.trim()) {
@@ -260,7 +272,7 @@ async function openAssistantStore(file, { execute: customExecute } = {}) {
       if (Object.hasOwn(workspaceTabs, workspace.tab)) conditions.push(workspaceTabs[workspace.tab]);
     }
     const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
-    const order = completionSyncPending ? 'updated_at ASC, created_at ASC, id' : workspace ? `${eventTimeSql} DESC, updated_at DESC, id` : 'updated_at DESC, created_at DESC, id';
+    const order = completionSyncPending ? 'updated_at ASC, created_at ASC, id' : workspace && !workspace.sharedSources ? `${eventTimeSql} DESC, updated_at DESC, id` : 'updated_at DESC, created_at DESC, id';
     const skip = Number.isSafeInteger(offset) && offset >= 0 ? offset : 0;
     const rows = await read(`SELECT * FROM proposals ${where} ORDER BY ${order} LIMIT ${safeLimit} OFFSET ${skip};`);
     return rows.map(hydrateProposal);
@@ -270,6 +282,22 @@ async function openAssistantStore(file, { execute: customExecute } = {}) {
     if (!id) return null;
     const [row] = await read(`SELECT * FROM proposals WHERE id=${sql(String(id))} LIMIT 1;`);
     return hydrateProposal(row);
+  }
+
+  async function readTodoFlow({ sharedSources, provider, status, sinceMs, fromMs, limit, offset, id }) {
+    const conditions = workspaceConditions({ sharedSources, source: provider });
+    conditions.push(`(${Object.values(workspaceTabs).join(' OR ')})`);
+    if (id) conditions.push(`id=${sql(id)}`);
+    else conditions.push(`updated_at>=${sql(fromMs)}`, `updated_at>${sql(sinceMs)}`);
+    const tab = { open: 'pending', in_progress: 'progressing', done: 'done' }[status];
+    const rows = await read(`WITH visible AS (SELECT * FROM proposals WHERE ${conditions.join(' AND ')}),
+      totals AS (SELECT COUNT(*) FILTER (WHERE ${workspaceTabs.pending}) todo_open,
+        COUNT(*) FILTER (WHERE ${workspaceTabs.progressing}) todo_in_progress,
+        COUNT(*) FILTER (WHERE ${workspaceTabs.done}) todo_done FROM visible),
+      page AS (SELECT * FROM visible ${tab ? `WHERE ${workspaceTabs[tab]}` : ''} ORDER BY updated_at DESC,id LIMIT ${sql(limit)} OFFSET ${sql(offset)})
+      SELECT totals.*,page.* FROM totals LEFT JOIN page ON 1=1 ORDER BY page.updated_at DESC,page.id;`);
+    return { counts: { open: rows[0]?.todo_open || 0, in_progress: rows[0]?.todo_in_progress || 0, done: rows[0]?.todo_done || 0 },
+      rows: rows.filter((row) => row.id).map(hydrateProposal) };
   }
 
   async function listProposalCatalog(threads) {
@@ -505,6 +533,7 @@ async function openAssistantStore(file, { execute: customExecute } = {}) {
     upsertProposals,
     listProposals,
     getProposal,
+    readTodoFlow,
     listProposalCatalog,
     proposalCounts,
     workspaceCounts,

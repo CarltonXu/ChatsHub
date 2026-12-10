@@ -5,6 +5,7 @@ const { catalog } = require('./api-catalog');
 const {createEvidenceRoutes, sendReaderError}=require('./reader-evidence');
 const { mountQueryRoutes } = require('./api-query');
 const { mountMcpRoutes } = require('./mcp-server');
+const { TODO_PROVIDERS, todoOptions, todoError, internalTodoId, publicTodo } = require('./todos');
 const { auditAuthorized, auditResult } = require('./api-audit');
 const { randomUUID, randomBytes, createHmac, createHash, timingSafeEqual } = require('node:crypto');
 const sha256 = (value) => createHash('sha256').update(String(value)).digest();
@@ -13,9 +14,54 @@ const tokenMatches = (presented, expected) => typeof presented === 'string' && t
 function sourceError(code, status) { return Object.assign(new Error(code), { status }); }
 const capability=(entry,method)=>typeof entry.adapter[method]==='function'&&entry.adapter.supports?.(method)!==false;
 
-function createSourceRegistry({identityKey=randomBytes(32),indexedSearch,crossSearch,radarScan,assistantProposals,assistantBriefing}={}) {
+function createSourceRegistry({identityKey=randomBytes(32),indexedSearch,crossSearch,radarScan,assistantProposals,assistantBriefing,todoFlow}={}) {
   const entries = new Map();
+  function workbenchScope() {
+    const shared = [...entries.values()].filter((entry) => entry.shared && entry.adapter.ready() && entry.indexConnection);
+    const revisions = new Map(shared.map((entry) => [entry, entry.revision]));
+    return {
+      sharedSources: shared.map(({ id, provider, indexConnection: connection }) => ({ id, provider, connection })),
+      sourceFor: (proof) => shared.find((entry) => entry.provider === proof.provider
+        && (proof.sourceId ? entry.id === proof.sourceId : entry.indexConnection === proof.connection)),
+      assertCurrent() {
+        if (shared.some((entry) => entries.get(entry.id) !== entry || !entry.shared || entry.revision !== revisions.get(entry) || !entry.adapter.ready())) {
+          throw sourceError('source_changed', 409);
+        }
+      },
+    };
+  }
+  function todoCoverage(provider, sharedSources) {
+    const providers = Object.fromEntries(TODO_PROVIDERS.filter((name) => name !== 'all' && (provider === 'all' || name === provider)).map((name) => [
+      name, sharedSources.some((source) => source.provider === name) ? 'ready'
+        : [...entries.values()].some((entry) => entry.provider === name && entry.shared) ? 'not_ready' : 'not_authorized',
+    ]));
+    return { scope: 'authorized_workbench_items', state: Object.values(providers).every((state) => state === 'ready') ? 'complete' : 'partial', providers };
+  }
   return {
+    sourceIdForConnection(provider, connection) {
+      if (!connection) return undefined;
+      return [...entries.values()].find((entry) => entry.provider === provider && entry.indexConnection === connection && entry.adapter.ready())?.id;
+    },
+    radarCapabilities: () => ({ workbench: typeof assistantProposals === 'function', signals: typeof radarScan === 'function' }),
+    async todos(options, publicId) {
+      if (typeof todoFlow !== 'function') throw sourceError('assistant_unavailable', 501);
+      const { sharedSources, sourceFor, assertCurrent } = workbenchScope();
+      const now = Date.now();
+      const id = publicId === undefined ? undefined : internalTodoId(publicId);
+      const coverage = todoCoverage(options.provider, sharedSources);
+      const available = sharedSources.some((entry) => options.provider === 'all' || entry.provider === options.provider);
+      const { rows, counts } = available ? await todoFlow({ sharedSources, provider: options.provider, status: options.status,
+        sinceMs: Math.round(options.since * 1000), fromMs: now - options.days * 86400_000,
+        limit: id ? 1 : options.limit + 1, offset: options.offset, id }) : { rows: [], counts: { open: 0, in_progress: 0, done: 0 } };
+      assertCurrent();
+      const visible = rows.filter((row) => row.evidence?.length && row.evidence.every(sourceFor));
+      if (id) {
+        if (!visible.length) throw todoError('todo_not_found', 404);
+        return { ok: true, item: publicTodo(visible[0], sourceFor), coverage };
+      }
+      return { ok: true, generatedAt: Math.floor(now / 1000), counts, items: visible.slice(0, options.limit).map((row) => publicTodo(row, sourceFor)),
+        nextOffset: visible.length > options.limit ? options.offset + options.limit : null, coverage };
+    },
     async assistantProposals(opts){
       if(typeof assistantProposals!=='function')throw sourceError('assistant_unavailable',501);
       return assistantProposals(opts);
@@ -23,6 +69,22 @@ function createSourceRegistry({identityKey=randomBytes(32),indexedSearch,crossSe
     async assistantBriefing(opts){
       if(typeof assistantBriefing!=='function')throw sourceError('assistant_unavailable',501);
       return assistantBriefing(opts);
+    },
+    async workbenchRadar({ status, limit, offset }) {
+      if (typeof assistantProposals !== 'function') throw sourceError('assistant_unavailable', 501);
+      const { sharedSources, sourceFor, assertCurrent } = workbenchScope();
+      const rows = sharedSources.length ? await assistantProposals({ status, limit: limit + 1, offset, workspace: { sharedSources } }) : [];
+      assertCurrent();
+      const visible = rows.filter((row) => row.evidence?.length && row.evidence.every(sourceFor));
+      const items = visible.slice(0, limit).map((row) => ({
+        id: row.displayId, status: row.status, kind: row.kind, title: row.title, summary: row.summary,
+        createdAt: row.createdAt, updatedAt: row.updatedAt,
+        evidence: row.evidence.filter((proof) => !proof.localOnly).map((proof) => ({
+          sourceId: sourceFor(proof).id, provider: proof.provider, conversationId: proof.chatId, messageId: proof.id,
+          conversationName: proof.chatName, timestamp: proof.timestamp, sender: proof.sender, text: proof.text,
+        })),
+      }));
+      return { ok: true, mode: 'workbench', status, items, offset, limit, nextOffset: visible.length > limit ? offset + limit : null };
     },
     async radar(opts){
       if(typeof radarScan!=='function')throw sourceError('radar_unavailable',501);
@@ -140,7 +202,12 @@ function mountSourceRoutes(app, { token, registry, reader, version, baseUrl = re
     return { ...reader.manifest, baseUrl: reader.baseUrl, markdown: reader.markdown };
   });
   get('/sources', () => ({ sources: registry.list() }));
-  get('/capabilities', () => ({ apiVersion:2, access, endpoints:catalog, features:{ binaryAttachments:registry.list().some(s=>s.capabilities.imageRead), voiceTranscription:registry.list().some(s=>s.capabilities.voiceTranscription), sending:false, automation:false } }));
+  get('/capabilities', () => ({ apiVersion:2, access, endpoints:catalog, features:{ binaryAttachments:registry.list().some(s=>s.capabilities.imageRead), voiceTranscription:registry.list().some(s=>s.capabilities.voiceTranscription), radar: registry.radarCapabilities?.(), sending:false, automation:false } }));
+  get('/todos', (req) => registry.todos(todoOptions(req.query, true)));
+  get('/todos/:id', (req) => {
+    if (Object.keys(req.query).length) throw todoError('unknown_parameter');
+    return registry.todos(todoOptions({ status: 'all' }), req.params.id);
+  });
   if (typeof app.post === 'function') {
     mountQueryRoutes(app,{registry,publicMessage:evidence.message});
     mountMcpRoutes(app,{registry,publicMessage:evidence.message,version});

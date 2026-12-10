@@ -22,6 +22,7 @@ const events = new Set(['share-enabled','share-disabled','token-rotated','listen
 const types = new Set(['text','image','video','audio','document','other']);
 const formats = new Set(['json','markdown','html','csv']);
 const errors = new Set(('unauthorized loopback_required invalid_time_range invalid_query invalid_conversation_id source_not_found source_not_ready capability_unavailable source_changed conversation_not_found source_read_failed json_body_required request_too_large invalid_json invalid_target unknown_parameter invalid_page invalid_filter query_busy pagination_unavailable response_too_large invalid_context message_not_in_page invalid_export_format not_a_group empty_export not_found whatsapp_not_ready login_in_browser qr_not_applicable already_authenticated skill_not_found invalid_voice_references invalid_cursor voice_busy voice_model_not_ready voice_transcribe_permission reference_expired image_missing image_format image_key_required image_too_large group_snapshot_unavailable search_timeout invalid_report_options conversation_ambiguous conversation_lookup_incomplete source_read_timeout voice_decoder_unavailable voice_too_large').split(' '));
+for (const code of ['invalid_todo_id', 'todo_not_found', 'assistant_unavailable']) errors.add(code);
 const uaFamilies = [ [/\bcurl\//i,'curl','cli'], [/\bWget\//i,'wget','cli'], [/\bHTTPie\//i,'httpie','cli'],[/\bPostmanRuntime\//i,'postman','app'],[/\bInsomnia\//i,'insomnia','app'],[/\b(?:Mozilla|Chrome|Safari|Firefox)\//i,'browser','app'],[/\b(?:node|undici|python-requests|python-httpx|axios)\b/i,'http-library','app'] ];
 const clientHints = new Set(['codex','claude-code','openclaw','gemini','muse','deepseek','grok','cli','script','other']);
 function matchesClient(row, filter) {
@@ -58,7 +59,7 @@ function requestSummary(req) {
   const body = req.method === 'POST' ? req.body : req.query;
   if (!body || typeof body !== 'object') return {};
   const out = {};
-  for (const key of ['limit','offset','maxPages','before','after','chats']) {
+  for (const key of ['limit','offset','maxPages','before','after','chats','days']) {
     const n = safeUInt(body[key], 1000000);
     if (n !== undefined) out[key] = n;
   }
@@ -71,6 +72,8 @@ function requestSummary(req) {
   if (typeof body.q === 'string' && body.q.trim()) out.hasKeyword = true;
   if (formats.has(body.format)) out.format = body.format;
   if (['all','incoming','outgoing'].includes(body.direction)) out.direction = body.direction;
+  if (['open','in_progress','done','all'].includes(body.status)) out.status = body.status;
+  if (['wechat','whatsapp','all'].includes(body.provider)) out.provider = body.provider;
   if (Array.isArray(body.messageTypes)) out.messageTypes = [...new Set(body.messageTypes.slice(0,6).filter(t => types.has(t)))];
   return out;
 }

@@ -2,6 +2,7 @@
 
 const { auditResult } = require('./api-audit');
 const { sendReaderError } = require('./reader-evidence');
+const { TODO_INPUT_SCHEMA, todoOptions } = require('./todos');
 
 const PROTOCOL_VERSION = '2024-11-05';
 const idOk = (v) => typeof v === 'string' && v.trim().length > 0 && v.length <= 512 && !/[\x00-\x1f]/.test(v);
@@ -76,8 +77,13 @@ const TOOLS = [
     },
   },
   {
+    name: 'get_todos',
+    description: '优先使用：只读分页查询智能工作台已保存的待办事件、真实状态及授权原文引用；不扫描聊天，不调用 AI。',
+    inputSchema: TODO_INPUT_SCHEMA,
+  },
+  {
     name: 'get_radar_briefing',
-    description: '一键获取跨微信与 WhatsApp 的最近信息雷达简报（聚合 @我、待办/确认事项、新收到文件附件与回复/撤回动态），单次调用即可掌握近期重要动态。',
+    description: '读取已授权会话中的原始消息级雷达信号（@我、待办线索、附件、回复/撤回），不返回已汇总事项；事项列表用 get_todos。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -118,6 +124,7 @@ async function executeMcpTool(name, args = {}, { registry, publicMessage }) {
   if (name === 'list_sources') {
     return { sources: sharedSources };
   }
+  if (name === 'get_todos') return registry.todos(todoOptions(args));
   if (name === 'get_radar_briefing') {
     if (typeof registry.radar !== 'function') throw Object.assign(new Error('radar_unavailable'), { status: 501 });
     const days = Number.isInteger(args.days) ? Math.max(1, Math.min(30, args.days)) : 3;

@@ -553,6 +553,11 @@
     if (byId('inspectorStatusTag')) {
       byId('inspectorStatusTag').textContent = statusLabel(prop.status);
     }
+    const idTag = byId('inspectorProposalId');
+    if (idTag) {
+      idTag.hidden = !prop.displayId;
+      idTag.textContent = prop.displayId ? `ID ${prop.displayId}` : '';
+    }
     if (byId('inspectorSourcesTags')) {
       const container = byId('inspectorSourcesTags');
       container.replaceChildren();

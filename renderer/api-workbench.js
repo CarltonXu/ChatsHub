@@ -8,6 +8,7 @@ function buildApiWorkbench() {
   const elapsed=el('apiConsoleElapsed'), copyNote=el('apiConsoleCopyNote');
   const contextHits=el('apiConsoleContextHits');
   const openAudit=el('apiConsoleOpenAudit'), mediaRef=el('apiConsoleMediaRef'), image=el('apiConsoleImage'), nextPage=el('apiConsoleNextCursor');
+  const todoId=el('apiConsoleTodoId'), todoRow=el('apiConsoleTodoRow');
   const copyResult=el('apiConsoleCopyResult'), searchInput=el('apiCatalogSearch');
   const resetEvidence=()=>{contextHits.hidden=true;contextHits.replaceChildren();image.hidden=true;image.src='';nextPage.hidden=true;nextPage.onclick=null;if(copyResult){copyResult.hidden=true;copyResult.onclick=null;}};
   const requestView=el('apiConsoleRequestView'), responseView=el('apiConsoleResponseView');
@@ -21,7 +22,7 @@ function buildApiWorkbench() {
   responseView.onclick=()=>view('response');
   const lookup=el('apiConsoleLookup'), choices=el('apiConsoleConversations'), load=el('apiConsoleLoad');
   let active='会话与联系人', ep, revision=0, lookupRevision=0, busy=false;
-  const input = () => ({id:ep.id,params:{sourceId:source.value,conversationId:chat.value,mediaRef:mediaRef.value.replace(/^\/api\/v2\/media\//,'')},payload:payload.value});
+  const input = () => ({id:ep.id,params:{sourceId:source.value,conversationId:chat.value,mediaRef:mediaRef.value.replace(/^\/api\/v2\/media\//,''),id:todoId?.value},payload:payload.value});
   const quote = (s) => `'${s.replaceAll("'", "'\\''")}'`;
   const draft = () => {
     const base = window.chatshubApiBaseUrl;
@@ -31,6 +32,7 @@ function buildApiWorkbench() {
       request.params.sourceId ||= 'SOURCE_ID';
       request.params.conversationId ||= 'CONVERSATION_ID';
       request.params.mediaRef ||= 'MEDIA_REF';
+      request.params.id ||= 'todo_ID';
       const compileApiRequest = window.bridge?.compileApiRequest || window.chatshubShared?.buildCatalogRequest;
       const { method, path, body, public: open } = compileApiRequest(request);
       return [`curl --noproxy '*' --globoff -i ${method==='POST' ? '-X POST ' : ''}${quote(`${base}${path}`)}`,
@@ -66,6 +68,8 @@ function buildApiWorkbench() {
     el('apiConsoleDescription').textContent=ep.description;
     el('apiConsoleTargets').hidden=!needsSource;
     el('apiConsoleMediaRow').hidden=ep.id!=='image-evidence';mediaRef.value='';resetEvidence();
+    if (todoRow) todoRow.hidden=ep.id!=='todo-detail';
+    if (todoId) todoId.value='';
     el('apiConsoleConversationRow').hidden=!needsChat;
     el('apiConsolePayloadLabel').hidden=!ep.example;
     el('apiConsolePayloadTitle').textContent=ep.method==='POST' ? 'JSON 请求体' : '查询参数（JSON）';
@@ -90,6 +94,7 @@ function buildApiWorkbench() {
   chat.onchange=()=>{setField('conversationId',chat.value.trim()); example();};
   chat.oninput=()=>{setField('conversationId',chat.value.trim()); example();};
   payload.oninput=mediaRef.oninput=example;
+  if (todoId) todoId.oninput=example;
   load.onclick=async()=>{
     const current=revision, operation=++lookupRevision, group=['group-export','group-members'].includes(ep.id);
     const id=source.value;

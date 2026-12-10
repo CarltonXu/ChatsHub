@@ -1509,6 +1509,7 @@
                   <span id="inspectorSourcesTags" class="inspector-sources-tags"></span>
                   <span id="inspectorConfidenceTag" class="proposal-confidence">可信度 90%</span>
                   <span id="inspectorStatusTag" class="proposal-status-tag">待确认</span>
+                  <code id="inspectorProposalId" class="inspector-proposal-id" aria-label="事项 ID" hidden></code>
                 </div>
                 <div class="inspector-edit-grid">
                   <label>事件 / 待办名称<input type="text" id="inspectorTitleInput" maxlength="200"></label>
@@ -1773,6 +1774,7 @@
         <div class="request-region"><p class="hint api-console-lookup" id="apiConsoleLookup" role="status"></p></div>
       </div>
       <label id="apiConsoleMediaRow" hidden>图片引用<input id="apiConsoleMediaRef" type="text" placeholder="粘贴消息返回的 media.url" maxlength="512" autocomplete="off"></label>
+      <label id="apiConsoleTodoRow" hidden>待办 ID<input id="apiConsoleTodoId" type="text" placeholder="粘贴事件流返回的 todo_ ID" maxlength="689" autocomplete="off"></label>
       <label id="apiConsolePayloadLabel"><span id="apiConsolePayloadTitle">JSON 请求体</span><textarea id="apiConsolePayload" spellcheck="false" maxlength="16000" rows="9"></textarea></label>
       <div class="api-console-example">
         <details id="apiConsoleExample"><summary>cURL 调用示例</summary><pre id="apiConsoleCurl" tabindex="0"></pre></details>

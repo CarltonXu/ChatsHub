@@ -108,8 +108,8 @@ const ORDINAL_FOLLOWUP_RE = /第\s*[一二三四五六七八九十\d]+\s*(?:个|
 const NUMBERED_REPORT_RE = /(?:^|\n)\s*(?:[2-9]|[二三四五六七八九])[.、．)）]/u;
 const CONTEXT_FOLLOWUP_SECONDS = 2 * 60 * 60;
 const REQUESTED_SCREENSHOT_SECONDS = 30 * 60;
-const DIALOGUE_LINK_SECONDS = 5 * 60;
-const DIALOGUE_RELATIONS = new Set(['clarification', 'answer', 'next_step']);
+const DIALOGUE_LINK_SECONDS = 15 * 60;
+const DIALOGUE_RELATIONS = new Set(['clarification', 'answer', 'next_step', 'continuation']);
 const QUESTION_RE = /[?？]|(?:什么|怎么|为何|哪里|是否|能否|吗[。！!\s]*$)|\b(?:what|how|why|where|whether)\b/i;
 
 function evidenceText(message) {
@@ -138,11 +138,11 @@ function followsPersonalAnchor(anchor, message, history) {
 
 function supportsDialogueTurn(message, anchor, link, localHistory) {
   if (!anchor || anchor.type === 'image' || message.type === 'image' || message.quote?.targetId || message.quote?.unresolved
-    || !anchor.sender || !message.sender || anchor.sender === message.sender || TOPIC_SHIFT_RE.test(message.text)
+    || !anchor.sender || !message.sender || (link.relation === 'continuation' ? anchor.sender !== message.sender : anchor.sender === message.sender) || TOPIC_SHIFT_RE.test(message.text)
     || isBanterNoise(anchor.text) || isBanterNoise(message.text)) return false;
   if (anchor.provider !== message.provider || anchor.chatId !== message.chatId) return false;
   const delay = Number(message.timestamp) - Number(anchor.timestamp);
-  if (!(delay >= 0 && delay <= DIALOGUE_LINK_SECONDS)) return false;
+  if (!(delay >= 0 && delay <= (link.relation === 'continuation' ? 120 : DIALOGUE_LINK_SECONDS))) return false;
   const excerpt = typeof link.contextExcerpt === 'string' ? link.contextExcerpt.trim() : '';
   if (excerpt.length < 4 || !anchor.text.includes(excerpt) || isBanterNoise(excerpt)) return false;
   if (link.relation === 'clarification' && !QUESTION_RE.test(message.text)) return false;
@@ -157,11 +157,22 @@ function supportsContextLink(message, targetId, proposals, link, verified, local
   if (typeof link.contextId !== 'string') return false;
   const proposal = proposals.get(targetId);
   const history = [...(proposal?.evidence || []), ...verified];
-  const anchor = history.find((entry) => entry.id === link.contextId && entry.id !== message.id && entry.provider === message.provider && entry.chatId === message.chatId);
+  const matchesContext = (entry) => entry.id === link.contextId && entry.id !== message.id && entry.provider === message.provider && entry.chatId === message.chatId;
+  const ownedAnchor = history.find(matchesContext);
+  const anchor = ownedAnchor || (['answer', 'clarification', 'next_step'].includes(link.relation) && localHistory.find(matchesContext));
   const delay = Number(message.timestamp) - Number(anchor?.timestamp);
-  if (!anchor || !(delay >= 0 && delay <= CONTEXT_FOLLOWUP_SECONDS) || !anchor.sender || !message.sender || anchor.sender === message.sender) return false;
+  if (!anchor || !(delay >= 0 && delay <= CONTEXT_FOLLOWUP_SECONDS) || !anchor.sender || !message.sender
+    || (anchor.sender === message.sender && link.relation !== 'continuation')) return false;
   const owners = [...proposals].filter(([, other]) => shareExactEvidence(other, { evidence: [anchor] }));
   if (owners.length > 1 || owners.some(([id]) => id !== targetId)) return false;
+  if (!ownedAnchor) {
+    const subject = typeof link.subject === 'string' ? link.subject.trim().normalize('NFKC') : '';
+    if (!/\p{Script=Han}{3}|[a-z][a-z0-9._-]{4,}/iu.test(subject) || subject.length > 80 || GENERIC_SUBJECT_RE.test(subject)
+      || !containsSubject(anchor.text, subject)) return false;
+    const targets = [...proposals].filter(([, card]) => card.evidence.some((entry) => entry.provider === message.provider && entry.chatId === message.chatId)
+      && [card.title, card.summary, ...card.evidence.filter((entry) => !entry.localOnly).map((entry) => entry.text)].some((text) => containsSubject(text, subject)));
+    if (targets.length !== 1 || targets[0][0] !== targetId) return false;
+  }
   if (DIALOGUE_RELATIONS.has(link.relation)) return supportsDialogueTurn(message, anchor, link, localHistory);
   const between = (entry) => entry.id !== anchor.id && entry.id !== message.id && entry.timestamp > anchor.timestamp && entry.timestamp <= message.timestamp;
   if (localHistory.some((entry) => between(entry) && (entry.sender === anchor.sender || entry.sender === message.sender) && TOPIC_SHIFT_RE.test(entry.text))) return false;
@@ -226,6 +237,7 @@ function timelineAdditions(existing = [], incoming = [], { allowDelayed = false 
       id: String(ev.id),
       provider: ev.provider || 'wechat',
       connection: ev.connection || null,
+      ...(ev.sourceId ? { sourceId: ev.sourceId } : {}),
       chatId: String(ev.chatId || ''),
       chatName: String(ev.chatName || ev.chatId || '会话'),
       sender: ev.fromMe ? '我' : String(ev.sender || ev.senderName || '成员'),
@@ -402,6 +414,7 @@ function normalizeTimeline(rows = [], maxItems = 24) {
         id: String(ev.id),
         provider: ev.provider || 'wechat',
         connection: ev.connection || null,
+        ...(ev.sourceId ? { sourceId: ev.sourceId } : {}),
         chatId: String(ev.chatId || ''),
         chatName: String(ev.chatName || ev.chatId || '会话'),
         sender: ev.fromMe ? '我' : String(ev.sender || ev.senderName || '成员'),
@@ -708,6 +721,8 @@ const ASSOCIATION_REVIEW_INSTRUCTION = [
   '对删掉的候选引用，在输出 JSON 的 rejected 数组中逐条返回 {"ref":编号,"reason":"未通过复核的具体原因"}，方便回看；不要给已经保留的引用写拒绝理由。',
   '归并既有事项时，每个保留的 ref 都必须在 links 中有独立依据。excerpt 必须逐字摘录该条新消息。没有明确引用时，subject 可以取新消息与事项标题、描述或首条原始报告共同出现的具体对象；不能用项目名、群名或泛称代替。对于编号追问、重试结果、应请求发送的截图，用 contextId 指向同会话里该事项已收录的原消息 ID，或本轮同一事项更早且有据的消息 ID。只有该请求确实在索取截图时才可据此关联图片；无正文图片的 excerpt 用其呈现的 [图片] 占位符。不可猜测截图内容、用普通寒暄作依据或把临近的无关话题归入。',
   '无引用的上下文续接也可用 relation=clarification（向上一位发言人澄清）、answer（具体回答上一问）或 next_step（明确接续行动），同时提供 contextId 和 contextExcerpt（直接上文的逐字摘录）。必须是同会话紧接着的有效对话，并且只有一个合理的目标事项；仅相邻、简单附和或存在换题不成立。澄清只做上下文，不写进进展备注，也不能据此推进状态或完结。',
+  '同一人把一个答案分成多条时，后续片段使用 relation=continuation，指向紧邻且已核验的同一答案。新建事项可用 contextEvidence:[{"id":"只读上文 ID","excerpt":"逐字原文"}] 保留至多三条理解该事项不可缺少的背景；背景不能作为完结、状态变更或外部联动的依据。对两个条件分支须分别描述，不把技术解释写成实施已经完成。',
+  '若直接上文还没入卡，answer、clarification 或 next_step 仍可指向它，但 subject 必须是上文和唯一目标卡共有的具体对象（例如产品名或故障对象）。',
   '依赖上文的新事项（dialogueContext:true）必须是独立的明确行动，用 next_step 指向 contextMessages 中未归入既有事项的直接上文。不要把已存在的事项另建一张卡。只有原文明确证明同一事项已经完成才能设 resolved。新建候选如果删过 refs，要按保留原文重写 title 和 summary。只返回 JSON：{"decisions":[{"candidate":1,"mergeIntoId":null,"refs":[1],"links":[{"ref":1,"excerpt":"新消息逐字原文","subject":"可选的具体对象","contextId":"可选的上文 ID","contextExcerpt":"对话续接时的上文逐字原文","relation":"clarification|answer|next_step"}],"status":"pending|progressing|resolved","outcomeNote":"只根据已保留的有效进展说明","title":"","summary":""}]}。省略不通过的候选。',
 ].join('\n');
 
@@ -769,23 +784,23 @@ function reviewAssociations(raw, candidates, evidence, activeIds, proposals, con
     if (!candidate || (decision.mergeIntoId !== null && !activeIds.has(decision.mergeIntoId))) continue;
     if (candidate.mergeIntoId && decision.mergeIntoId === null) continue;
     const candidateIds = new Set(candidate.evidence.map((entry) => entry.id));
-    const refs = [...new Set(Array.isArray(decision.refs) ? decision.refs : [])].sort((left, right) => left - right);
+    let refs = [...new Set(Array.isArray(decision.refs) ? decision.refs : [])].sort((left, right) => left - right);
     if (!refs.length || refs.some((ref) => !Number.isSafeInteger(ref) || !candidateIds.has(evidence[ref - 1]?.id))) continue;
     let verified, background;
     const dialogueRefs = new Set(), clarificationRefs = new Set();
     const links = new Map((Array.isArray(decision.links) ? decision.links : []).map((link) => [link?.ref, link]));
     if (decision.mergeIntoId) {
       verified = [...(verifiedByTarget.get(decision.mergeIntoId) || [])];
-      const invalid = refs.some((ref) => {
+      refs = refs.filter((ref) => {
         const message = evidence[ref - 1];
         const link = links.get(ref);
-        if (!supportsReviewedLink(message, decision.mergeIntoId, proposals, link, verified, localHistory)) return true;
+        if (!supportsReviewedLink(message, decision.mergeIntoId, proposals, link, verified, localHistory)) return false;
         if (DIALOGUE_RELATIONS.has(link?.relation)) dialogueRefs.add(ref);
         if (link?.relation === 'clarification') clarificationRefs.add(ref);
         verified.push(message);
-        return false;
+        return true;
       });
-      if (invalid) continue;
+      if (!refs.length) continue;
     } else if (refs.some((ref) => evidence[ref - 1].type === 'image')) {
       const draftId = `review-draft:${decision.candidate}`;
       const draft = new Map(proposals).set(draftId, { evidence: [] });
@@ -819,13 +834,22 @@ function reviewAssociations(raw, candidates, evidence, activeIds, proposals, con
     const payload = reduced ? { aiSynthesized: true } : { ...candidate.payload };
     delete payload.resolutionNote;
     const onlyClarification = clarificationRefs.size === refs.length;
-    const status = onlyClarification ? 'pending' : decision.status === 'resolved' && (dialogueRefs.size === refs.length || background) ? 'progressing' : decision.status;
-    if (!onlyClarification && status === decision.status && typeof decision.outcomeNote === 'string' && decision.outcomeNote.trim()) payload.resolutionNote = decision.outcomeNote.trim().slice(0, 600);
+    const status = onlyClarification ? 'pending' : decision.status === 'resolved' && (reduced || dialogueRefs.size === refs.length || background) ? 'progressing' : decision.status;
+    if (!reduced && !onlyClarification && status === decision.status && typeof decision.outcomeNote === 'string' && decision.outcomeNote.trim()) payload.resolutionNote = decision.outcomeNote.trim().slice(0, 600);
     if (status === 'resolved' && !payload.resolutionNote) continue;
     if (verified) verifiedByTarget.set(decision.mergeIntoId, verified);
     const acceptedEvidence = refs.map((ref) => clarificationRefs.has(ref) ? { ...evidence[ref - 1], localOnly: true } : evidence[ref - 1]);
+    const first = acceptedEvidence[0];
+    const contextEvidence = (!decision.mergeIntoId && Array.isArray(decision.contextEvidence) ? decision.contextEvidence.slice(0, 3) : []).flatMap((proof) => {
+      const anchor = context.find((entry) => entry.id === proof?.id && entry.provider === first.provider && entry.chatId === first.chatId);
+      const excerpt = typeof proof?.excerpt === 'string' ? proof.excerpt.trim() : '';
+      if (!anchor || anchor.type === 'image' || excerpt.length < 4 || !anchor.text.includes(excerpt) || isBanterNoise(anchor.text)
+        || anchor.timestamp > first.timestamp || first.timestamp - anchor.timestamp > CONTEXT_FOLLOWUP_SECONDS
+        || [...proposals.values()].some((proposal) => shareExactEvidence(proposal, { evidence: [anchor] }))) return [];
+      return [{ ...anchor, localOnly: true }];
+    });
     reviewed.push({ ...candidate, payload, title: title || candidate.title, summary: summary || candidate.summary,
-      mergeIntoId: decision.mergeIntoId, evidence: normalizeTimeline(background ? [background, ...acceptedEvidence] : acceptedEvidence),
+      mergeIntoId: decision.mergeIntoId, evidence: normalizeTimeline([...contextEvidence, ...(background ? [background] : []), ...acceptedEvidence]),
       status: status === 'resolved' ? 'auto_resolved' : status });
   }
   return reviewed;
@@ -926,7 +950,7 @@ function decodeGatekeeperResponse(raw, evidence, existingIds = new Set()) {
   };
 }
 
-function createProactiveEngine({ assistantStore, connectors, modelStore, searchIndex, getWechat, getWhatsapp, notify, onInserted }) {
+function createProactiveEngine({ assistantStore, connectors, modelStore, searchIndex, getWechat, getWhatsapp, sourceIdForConnection, notify, onInserted }) {
   let inflight = null;
   let timer = null;
   let scanQueueTimer = null;
@@ -1218,7 +1242,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
           const selfNames = [...new Set([alias, chat.selfName, wechat ? profile?.name : source.pushname].map((name) => String(name || '').trim()).filter(Boolean))];
           const selfId = wechat ? '' : String(source.account || '');
           const receipts = await assistantStore.listScanReceipts(scope, floor, upper);
-          threads.push({ provider, connection: source.readyAt, chatId: chat.id, chatName: item.chatName, edge, complete, sinceTs, floor, upper,
+          threads.push({ provider, connection: source.readyAt, sourceId: sourceIdForConnection?.(provider, source.readyAt), chatId: chat.id, chatName: item.chatName, edge, complete, sinceTs, floor, upper,
             activityKey: JSON.stringify([provider, source.account || source.readyAt || '', chat.id]),
             activityStamp: JSON.stringify([chat.lastMessageTime, chat.lastMessageId || chat.lastMessageKey, chat.unreadCount, chat.preview || chat.lastMessage?.body]),
             scope, backlogKey, receipts, backfill: !!backfill, checkedAt: saved?.checkedAt || 0,
@@ -1273,6 +1297,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
           chatId: thread.chatId,
           chatName: thread.chatName,
           sender: m.fromMe ? '我' : (m.senderName || '成员'),
+          sourceId: thread.sourceId,
           fromMe: !!m.fromMe,
           mentionsMe: !!m.mentionsMe,
           quote: m.quote ? { targetId: m.quote.targetId, unresolved: !m.quote.targetId && !!(m.quote.targetServerId || m.quote.stanzaId),
@@ -1295,6 +1320,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
             id: r.id,
             provider: r.provider || thread.provider,
             connection: r.connection || thread.connection,
+            sourceId: thread.sourceId,
             chatId: r.chatId || thread.chatId,
             chatName: r.chatName || thread.chatName,
             sender: r.fromMe ? '我' : (r.senderName || '成员'),
@@ -1335,7 +1361,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
       const numberedNew = [...rawById.values()].sort((left, right) => left.timestamp - right.timestamp);
       const contextBefore = rawBefore
         .filter((m) => !isBanterNoise(m.text))
-        .slice(-24);
+        .slice(-56);
 
       buckets.push({
         chatKey,
@@ -1553,7 +1579,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
           const hit = classifyRadarMessage(message, { selfName: thread.selfName, selfNames: thread.selfNames, selfId: thread.selfId });
           if (!hit) return [];
           record({ ...message, provider: thread.provider, chatId: thread.chatId }, 'S3', 'hit', `${hit.tag}：${hit.reason}`);
-          return [{ ...hit, id: message.id, provider: thread.provider, connection: thread.connection, chatId: thread.chatId,
+          return [{ ...hit, id: message.id, provider: thread.provider, connection: thread.connection, sourceId: thread.sourceId, chatId: thread.chatId,
             chatName: thread.chatName, isGroup: thread.isGroup, timestamp: message.timestamp, fromMe: !!message.fromMe,
             senderName: message.senderName, body: message.body || message.attachment?.name || message.filename || hit.reason }];
         }));
@@ -1796,7 +1822,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
         async function analyzeBucketWithModel(bucket) {
           const inChat = (entry) => entry.provider === bucket.provider && entry.chatId === bucket.chatId;
           const staged = new Map(catalog.filter((proposal) => proposal.evidence.some(inChat)).map((proposal) => [proposal.id, proposal]));
-          const chunks = chunkBucketForModel(bucket.newMessages, bucket.contextMessages, { overlap: 5, carryBackground: 12 });
+          const chunks = chunkBucketForModel(bucket.newMessages, bucket.contextMessages, { overlap: 8, carryBackground: 36 });
           const pendingNewMap = new Map();
           const bucketEvents = [];
           const bucketDropped = [];
@@ -1805,7 +1831,8 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
           const runSingleChunk = async (chunk, allowSplitOnTimeout) => {
             const numberedChunk = chunk.newMessages.map((e, idx) => ({ ...e, ref: idx + 1 }));
             const ranked = [...staged].map(([id, proposal]) => ({ id, proposal, score: numberedChunk.reduce((score, message) =>
-              score + (proposal.evidence.some((entry) => inChat(entry) && entry.id === message.quote?.targetId) ? 8 : supportsMatter(proposal, message) ? 1 : 0), 0) }));
+              score + (proposal.evidence.some((entry) => inChat(entry) && entry.id === message.quote?.targetId) ? 8
+                : supportsMatter({ ...proposal, title: `${proposal.title} ${proposal.summary || ''}` }, message) ? 1 : 0), 0) }));
             ranked.sort((left, right) => right.score - left.score);
             const dynamicCatalog = [
               ...ranked.filter(({ proposal }) => completable.has(proposal.status)).slice(0, 20),
@@ -1814,10 +1841,10 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
               const history = proposal.evidence.filter(inChat);
               return {
                 id, kind: proposal.kind, status: proposal.status, title: proposal.title,
-                summary: clampMessageForPrompt(proposal.summary, 380),
+                summary: clampMessageForPrompt(proposal.summary, 480),
                 latestNote: clampMessageForPrompt(proposal.payload?.resolutionNote, 200),
-                evidence: [...new Set([history[0], ...history.slice(-6)].filter(Boolean))].map((entry) => ({
-                  id: entry.id, sender: entry.sender, timestamp: entry.timestamp, text: clampMessageForPrompt(entry.text, 200),
+                evidence: [...new Set([history[0], ...history.slice(-8)].filter(Boolean))].map((entry) => ({
+                  id: entry.id, sender: entry.sender, timestamp: entry.timestamp, text: clampMessageForPrompt(entry.text, 300),
                 })),
               };
             });
@@ -1827,8 +1854,16 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
               hasMentionMe: !!bucket.hasMentionMe, iParticipatedRecently: !!bucket.iParticipated };
             const forPrompt = (entry, isNew) => ({ id: entry.id, ...(isNew ? { ref: entry.ref } : {}), isNew,
               sender: entry.sender, fromMe: !!entry.fromMe, mentionsMe: !!entry.mentionsMe,
-              timestamp: entry.timestamp, text: clampMessageForPrompt(entry.text, isNew ? 3200 : 420), quote: entry.quote, type: entry.type });
-            const contextMessages = chunk.contextMessages.map((entry) => forPrompt(entry, false));
+              timestamp: entry.timestamp, text: clampMessageForPrompt(entry.text, isNew ? 3200 : 640), quote: entry.quote, type: entry.type });
+            let contextBudget = 18_000;
+            const promptContext = [];
+            for (const entry of [...chunk.contextMessages].reverse()) {
+              const packed = forPrompt(entry, false);
+              contextBudget -= JSON.stringify(packed).length;
+              if (contextBudget < 0) break;
+              promptContext.unshift(entry);
+            }
+            const contextMessages = promptContext.map((entry) => forPrompt(entry, false));
             const newMessages = numberedChunk.map((entry) => forPrompt(entry, true));
             const personalAnchors = [...new Map([...bucket.personalContextAnchors, ...chunk.contextMessages.filter((entry) => entry.mentionsMe)]
               .map((entry) => [entry.id, entry])).values()]
@@ -1885,7 +1920,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
                 const mid = Math.ceil(chunk.newMessages.length / 2);
                 const firstHalf = { contextMessages: chunk.contextMessages, newMessages: chunk.newMessages.slice(0, mid) };
                 const secondHalf = {
-                  contextMessages: [...chunk.contextMessages.slice(-12), ...chunk.newMessages.slice(Math.max(0, mid - 5), mid)],
+                  contextMessages: [...chunk.contextMessages.slice(-36), ...chunk.newMessages.slice(Math.max(0, mid - 8), mid)],
                   newMessages: chunk.newMessages.slice(mid),
                 };
                 await runSingleChunk(firstHalf, false);
@@ -1918,7 +1953,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
               else if (!candidates.has(entry.id)) record(entry, 'S4', aiOut.explicitlyEmpty ? 'filtered' : 'retry',
                 aiOut.explicitlyEmpty ? '模型明确返回本批无事项。' : '模型未返回该消息的决定或有效候选引用，留待重试。');
             }
-            if (events.length && (events.length > 1 || dynamicCatalog.length || autoPolicyEnabled
+            if (events.length && (contextMessages.length || events.length > 1 || dynamicCatalog.length || autoPolicyEnabled
               || events.some((event) => event.dialogueContext || event.evidence.length > 1 || event.status === 'auto_resolved'))) {
               const review = await askModelWithFallback({
                 primary: chosen, backup: backupModel, getKey: (record) => modelStore.credentials(record),
@@ -1932,7 +1967,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
                   reasoningEffort: lowReasoning ? 'low' : null, retryOnTimeout: 1 },
               });
               if (review.failedOver && review.usedRecord) failoverNotes.add(`证据复核已切换至备用「${review.usedRecord.name || review.usedRecord.model}」`);
-              events = reviewAssociations(review.text, events, numberedChunk, dynamicIds, staged, chunk.contextMessages);
+              events = reviewAssociations(review.text, events, numberedChunk, dynamicIds, staged, promptContext);
               if (!events) throw Object.assign(new Error('证据复核返回无效格式'), { isFormatError: true });
               const verified = new Set(events.flatMap((event) => event.evidence.map((entry) => entry.id)));
               const rejected = JSON.parse(extractJsonObjectText(review.text))?.rejected;

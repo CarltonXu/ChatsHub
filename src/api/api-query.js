@@ -96,7 +96,16 @@ function mountQueryRoutes(app,{registry,publicMessage}) {
   post('/radar', async (body, res) => {
     if (body && (typeof body !== 'object' || Array.isArray(body))) throw fail('invalid_query');
     const input = body || {};
-    if (Object.keys(input).some((k) => !['days', 'since', 'category'].includes(k))) throw fail('unknown_parameter');
+    const mode = input.mode ?? 'signals';
+    if (!['signals', 'workbench'].includes(mode)) throw fail('invalid_query');
+    if (mode === 'workbench') {
+      if (Object.keys(input).some((key) => !['mode', 'status', 'limit', 'offset'].includes(key))) throw fail('unknown_parameter');
+      const { status = 'active', limit = 30, offset = 0 } = input;
+      if (!['all', 'active', 'pending', 'progressing', 'approved', 'auto_executed', 'auto_resolved', 'dismissed'].includes(status)
+        || !integer(limit, 1, 100) || !integer(offset, 0, 100000)) throw fail('invalid_query');
+      return json(res, await registry.workbenchRadar({ status, limit, offset }));
+    }
+    if (Object.keys(input).some((k) => !['mode', 'days', 'since', 'category'].includes(k))) throw fail('unknown_parameter');
     const days = input.days ?? 3;
     const since = input.since ?? 0;
     const category = input.category ?? 'all';
@@ -104,7 +113,7 @@ function mountQueryRoutes(app,{registry,publicMessage}) {
       throw fail('invalid_query');
     }
     const result = await registry.radar({ days, since, category });
-    return json(res, result);
+    return json(res, { ...result, mode: 'signals' });
   });
   post('/query/message-context',async(body,res)=>{
     const opts = options(body,['messageId','before','after','timestamp']);

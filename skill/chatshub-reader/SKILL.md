@@ -1,8 +1,8 @@
 ---
 name: chatshub-reader
-description: 通过本机 ChatsHub 的只读 V2 API 查询已授权的聊天来源（例如 WhatsApp、微信），查找会话、检索消息、导出会话记录或依据已有记录做总结。用于聊天查找和核对；不发送消息、不下载文件附件、不管理账号。
+description: 通过 ChatsHub 的只读 V2 API 获取已汇总的待办事件，查询已授权的 WhatsApp 与微信会话、核对原文、搜索或导出记录。不发送消息、不下载文件附件、不管理账号。
 metadata:
-  version: "2.7.0"
+  version: "2.8.0"
 ---
 
 # ChatsHub Reader
@@ -25,7 +25,7 @@ metadata:
 
 ## 每项任务的读取顺序
 
-0. **每日简报 / 今日 @我 与待办速览（优先直达）**：如果用户问“最近谁找我 / 有什么待办 / 今天收到什么文件 / 跨会话简报”，优先调用 `POST /api/v2/radar`（或 MCP 工具 `get_radar_briefing`，可传 `days`、`since` 增量 Unix 秒与 `category`），1 次调用即可拿到聚合后的 `@我`、待办确认、文件附件与回复/撤回动态，无需逐群翻页。
+0. **待办优先直达**：用 `GET /api/v2/todos?status=open` 或 MCP `get_todos` 读取工作台已汇总的待办，不要再从聊天自行汇总。需要跟进中或已完成时用 `status=in_progress` / `done`，同步所有状态用 `all`。用稳定 `id` 去重，`GET /api/v2/todos/:id` 查详情；用 `days`（默认 7）、`provider` 和 `nextOffset` 控制范围。同步时保存已读取条目的 `updatedAt`（Unix 秒，可能带毫秒小数），完整翻页后再推进 `since`；不要用 `generatedAt` 代替。用 `sources` 的 `sourceId`、`chatId`（请求中写 `conversationId`）、`messageId` 与 `timestamp` 回查上下文。`coverage` 不完整时不要把空结果当成没有待办。仅在需要查看原始 @我、附件或回复等消息动态时，才用 `POST /api/v2/radar`（传 `mode:"signals"`）或 `get_radar_briefing`。
 1. **发现来源**：用 `GET /api/v2/sources` 取最新 `id`、`provider`、`mode`、`ready` 和 `capabilities`。按请求选择用户授权来源；不要根据平台名字推测能力，不要跨账号合并同名会话。微信只在用户主动开放给本机 API 后出现。看不到来源时先询问，不尝试读取其他来源。
 2. **确定范围与会话**：解释「今天」「昨天」「本周」时，先用 `GET /api/v2/time` 取时区。看最近活跃用 `GET /api/v2/conversations/recent`（默认 50 个，不传关键词；跨来源合并后排序）。按名称、备注或标识查会话用 `GET /api/v2/contacts?q=…`，只查群用 `GET /api/v2/groups?q=…`；各接口可选 `sourceId`，列表使用 `nextOffset`。要确认唯一会话用 `GET /api/v2/conversations/resolve?q=…`：`409 conversation_ambiguous` 时给出候选让用户确认；`503 conversation_lookup_incomplete` 时检查来源或限定已确认的 `sourceId`，不要猜。后续读取使用返回的 `sourceId` 和 `conversationId`（列表记录字段为 `id`）。会话目录只覆盖本机可见会话，不是完整通讯录，也不查消息正文。
 3. **按能力读取**：`POST /api/v2/query/messages` 可按时间、关键词、方向和消息类型读取。`timeRange.from` 含、`until` 不含，均为 Unix 秒。`nativeTimeRange=true` 说明范围在底层库生效；继续读取原响应的 `nextOffset`。空页且有下一页不能判断无结果。`identity=account` 时，来源 ID 在同一安装、账号和模式下可跨重连复用，但仍要确认 `ready`；`identity=connection` 则要重新发现。换账号不能混用。会话 ID 要与来源 ID 成对保存。微信 `identity.nativeId` 是原始会话 ID，`identity.md5` 是它的 UTF-8 MD5，与 TraceMemo 一致。二者都可传为微信请求的 `conversationId`，优先保存原始 `id`。MD5 不是账号指纹、加密或鉴权。WhatsApp 只提供原始 ID。
