@@ -593,6 +593,7 @@ async function askModelWithFallback({
   options = {},
   allowRemoteFailover = true,
   onFailover = null,
+  onModelAttempt = null,
 } = {}) {
   if (!primary) throw new Error('请先配置并测试默认模型。');
   const signal = options?.signal;
@@ -602,10 +603,25 @@ async function askModelWithFallback({
     && backup.id !== primary.id
     && (allowRemoteFailover || backup.type === 'ollama' || primary.type !== 'ollama')
   );
+  const notify = (event) => { try { onModelAttempt?.(event); } catch { /* Diagnostics must not affect model calls. */ } };
+  const attempt = async (record, role) => {
+    const started = performance.now();
+    const meta = { role, name: record.name, model: record.model, type: record.type, protocol: record.protocol, timeoutMs: options.timeoutMs };
+    notify({ ...meta, status: 'running' });
+    try {
+      const result = await askModel(record, getKey(record), instruction, data, options);
+      notify({ ...meta, status: 'ok', duration: Math.round(performance.now() - started) });
+      return result;
+    } catch (error) {
+      notify({ ...meta, status: signal?.aborted ? 'blocked' : 'error', duration: Math.round(performance.now() - started), error });
+      throw error;
+    }
+  };
 
   if (canBackup && isCircuitOpen(primary.id) && !signal?.aborted) {
+    notify({ role: 'primary', status: 'blocked', reason: '熔断已开启，先尝试备用模型。' });
     try {
-      const backupText = await askModel(backup, getKey(backup), instruction, data, options);
+      const backupText = await attempt(backup, 'backup');
       return { text: backupText, usedRecord: backup, failedOver: true, circuitSkippedPrimary: true };
     } catch {
       // Fall through to probe primary once in case backup also errored.
@@ -613,16 +629,22 @@ async function askModelWithFallback({
   }
 
   try {
-    const primaryText = await askModel(primary, getKey(primary), instruction, data, options);
+    const primaryText = await attempt(primary, 'primary');
     recordModelOutcome(primary.id, true);
     return { text: primaryText, usedRecord: primary, failedOver: false };
   } catch (err) {
     if (signal?.aborted) throw err;
-    if (!shouldFailoverError(err)) throw err;
+    if (!shouldFailoverError(err)) {
+      notify({ role: 'backup', status: 'blocked', reason: '主模型错误不满足自动切备条件。' });
+      throw err;
+    }
     recordModelOutcome(primary.id, false);
-    if (!canBackup) throw err;
+    if (!canBackup) {
+      notify({ role: 'backup', status: 'blocked', reason: '没有可用或获准的备用模型。' });
+      throw err;
+    }
     onFailover?.({ from: primary, to: backup, error: err });
-    const backupText = await askModel(backup, getKey(backup), instruction, data, options);
+    const backupText = await attempt(backup, 'backup');
     recordModelOutcome(backup.id, true);
     return { text: backupText, usedRecord: backup, failedOver: true, primaryError: err };
   }

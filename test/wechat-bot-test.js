@@ -65,7 +65,11 @@ test('bot uses the scanner identity, drops foreign and duplicate messages, and p
     assert.ok(logs.entries.some((entry) => entry.source === 'connection' && /在线/.test(entry.message)));
     assert.ok(logs.entries.some((entry) => entry.source === 'access' && /扫码账号/.test(entry.message)));
     assert.ok(logs.entries.some((entry) => entry.source === 'message' && /微信平台接受/.test(entry.message)));
-    for (const secret of [persisted.account.token, 'context-owner', '我的待办', '授权回答']) assert.ok(!JSON.stringify(logs).includes(secret));
+    for (const secret of [persisted.account.token, 'context-owner', '我的待办', '授权回答']) assert.ok(!JSON.stringify(logs.entries).includes(secret));
+    assert.equal(logs.requests[0].question, '我的待办');
+    assert.equal(logs.requests[0].reply, '授权回答');
+    assert.equal(logs.requests[0].steps.at(-1).stage, 'delivery');
+    assert.doesNotMatch(JSON.stringify(logs.requests), /context-owner|stranger/);
     const todo = { id: 'todo', allowed: true, kind: 'reminder_todo', confidence: 0.95, status: 'pending', title: '授权待办', summary: '不得发送原文' };
     bot.onInserted([todo], { diagnostic: true });
     bot.onInserted([todo, { ...todo, id: 'private', allowed: false }]);
@@ -76,6 +80,10 @@ test('bot uses the scanner identity, drops foreign and duplicate messages, and p
     assert.deepEqual(persisted.notified, ['todo']);
     assert.ok(bot.logs().entries.some((entry) => entry.source === 'push' && /手动诊断/.test(entry.message)));
     assert.ok(bot.logs().entries.some((entry) => entry.source === 'push' && /来源未授权/.test(entry.message)));
+    const push = bot.logs().flows.find((flow) => flow.source === 'push' && flow.status === 'ok');
+    assert.ok(push.steps.some((entry) => entry.stage === 'delivery' && entry.status === 'ok'));
+    assert.ok(push.steps.some((entry) => entry.facts?.some(([label, value]) => label === '来源未授权或已断开' && value === '1 项')));
+    assert.doesNotMatch(JSON.stringify(push), /授权待办|不得发送原文/);
     let finish;
     holdAnswer = new Promise((resolve) => { finish = resolve; });
     clock += 5000;
@@ -86,6 +94,7 @@ test('bot uses the scanner identity, drops foreign and duplicate messages, and p
     await wait(30);
     assert.equal(sent.length, 2);
     assert.deepEqual(bot.conversation().messages, []);
+    assert.deepEqual(bot.logs().requests, []);
     holdAnswer = null;
     await bot.configure({ chat: true, scopes: [] });
     const chat = async (id, prompt, total) => {
@@ -226,6 +235,49 @@ test('free conversation never loads sources and still checks permissions for dat
   assert.equal(seen[0].evidence, undefined);
   assert.match((await queries.answer('看看我的待办', settings, null, signal)).text, /尚未开启工作台查询/);
   assert.match((await queries.answer('查查项目群', settings, null, signal)).text, /尚未开启聊天历史问答/);
+});
+
+test('explicit todo requests bypass the model, page active items and report redacted authorization reasons', async () => {
+  const offsets = [], reports = [];
+  let readFailed = false;
+  const sourceFor = () => ({ account: 'account', connection: 'current', list: async () => [{ id: 'allowed', name: '授权群' }] });
+  const workItem = (id, chatId, connection, title) => ({ id, kind: 'reminder_todo', status: 'pending', title,
+    evidence: [{ provider: 'wechat', chatId, connection }] });
+  const queries = createBotQueries({ sourceFor,
+    modelFor: () => assert.fail('explicit todo lookup must not consult the model'),
+    listProposals: async ({ status, limit, offset }) => {
+      assert.equal(status, 'active'); offsets.push(offset);
+      if (readFailed) throw new Error('private error detail');
+      return offset === 0 ? Array.from({ length: limit }, (_, index) => workItem(`hidden-${index}`, 'private', 'current', '私有标题'))
+        : [workItem('stale', 'allowed', 'old', '旧连接标题'), workItem('visible', 'allowed', 'current', '应显示的待办')];
+    },
+  });
+  const scopes = (await queries.candidates()).filter((scope) => scope.provider === 'wechat');
+  const signal = new AbortController().signal;
+  const ask = (question, settings = { workbench: true, chat: true, scopes }) => queries.answer(question, settings, null, signal, [], (entry) => reports.push(entry));
+  for (const question of ['帮我查询下目前都有哪些代办任务', '我今天有哪些代办']) {
+    const result = await ask(question);
+    assert.match(result.text, /应显示的待办/);
+    assert.doesNotMatch(result.text, /私有标题|旧连接标题/);
+  }
+  assert.deepEqual(offsets, [0, 120, 0, 120]);
+  assert.ok(reports.some((entry) => /会话未获授权 120 项；来源连接已变化 1 项/.test(entry)));
+  assert.doesNotMatch(reports.join('\n'), /私有标题|旧连接标题/);
+  assert.match((await ask('我的待办', { workbench: true })).text, /还没有授权会话/);
+  readFailed = true;
+  const result = await ask('我的待办');
+  assert.match(result.explanation, /读取本机工作台/);
+  assert.doesNotMatch(result.text, /private error detail/);
+});
+
+test('model timeout is emitted as a failed routing step without raw error details', async () => {
+  const reports = [];
+  const queries = createBotQueries({ modelFor: () => ({ primary: {} }), infer: async () => { throw new Error('模型响应超时：private endpoint'); } });
+  await assert.rejects(queries.answer('你好', { chat: true }, null, new AbortController().signal, [],
+    (message, detail) => reports.push({ message, ...detail })), /超时/);
+  assert.deepEqual(reports.map(({ stage, status }) => [stage, status]), [['route', 'running'], ['route', 'error']]);
+  assert.equal(reports[1].message, '模型请求超时');
+  assert.doesNotMatch(JSON.stringify(reports), /private endpoint/);
 });
 
 test('bot transport never redirects or sends tokens to a foreign origin', async () => {

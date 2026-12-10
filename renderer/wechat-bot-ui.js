@@ -5,14 +5,23 @@
   const phases = { disconnected: '尚未连接', connecting: '正在连接', scan: '等待扫码', confirm: '等待手机确认', online: '已连接', reconnecting: '正在重连', error: '连接异常' };
   const options = { Push: 'push', Chat: 'chat', Workbench: 'workbench', History: 'history', Cloud: 'allowCloud' };
   const logSources = { connection: '微信连接', access: '接收人与权限', message: '消息处理', push: '待办推送' };
+  const stages = { inbound: '接收与排队', route: '识别意图', access: '权限', workbench: '工作台', plan: '查询计划', lookup: '检索', model: '模型生成', result: '结果', delivery: '投递', connection: '微信连接', push: '待办推送' };
+  const outcomes = { queued: '排队', running: '处理中', ok: '成功', empty: '无结果', blocked: '已跳过', error: '失败', unknown: '状态未知', partial: '部分完成' };
   const deliveryLabels = { queued: '通知排队中', accepted: '平台已接受', failed: '发送失败', unknown: '结果未知' };
   const PAGE_SIZE = 30;
   const MAX_SCOPES = 500;
   const kinds = { group: '群聊', contact: '联系人', channel: '频道', other: '其他' };
   let latest, busy = false, refreshing = false, choices = [], selected = new Set(), lastSettings, revision = 0, scopesLoaded = false;
   let liveRevision = -1, liveMessages = [], logRevision = -1, logEntries = [], scopePage = 0, scopeOnly = false;
+  let requestEntries = [], flowEntries = [];
+  const expandedRequests = new Set();
+  const expandedFlows = new Set();
+  const expandedSteps = new Set();
   const clock = (at) => new Date(at).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
   const normal = (value) => String(value || '').normalize('NFKC').trim().toLocaleLowerCase();
+  function tag(label, tone) {
+    const badge = document.createElement('span'); badge.className = 'bot-tag'; badge.dataset.tone = tone; badge.textContent = label; return badge;
+  }
   const fuzzy = (query, value) => {
     if (!query || value.includes(query)) return true;
     let offset = 0;
@@ -52,10 +61,87 @@
   function renderLogs() {
     const list = element('Logs'), filter = element('LogFilter').value || 'all';
     const follow = list.scrollHeight - list.scrollTop - list.clientHeight < 50;
-    const entries = logEntries.filter((entry) => filter === 'all' || entry.source === filter); list.replaceChildren();
-    if (!entries.length) { const empty = document.createElement('li'); empty.className = 'hint'; empty.textContent = '暂无运行日志。'; list.append(empty); return; }
-    for (const entry of entries) { const row = document.createElement('li'); row.className = 'bot-log-row'; row.dataset.level = entry.level; const time = document.createElement('time'); time.textContent = clock(entry.at); const source = document.createElement('span'); source.className = 'hint'; source.textContent = logSources[entry.source] || '机器人'; const message = document.createElement('span'); message.textContent = entry.message; row.append(time, source, message); list.append(row); }
+    const flows = flowEntries.filter((entry) => filter === 'all' || entry.source === filter);
+    const grouped = new Set(flowEntries.map((entry) => entry.id));
+    const entries = logEntries.filter((entry) => !grouped.has(entry.flowId) && (filter === 'all' || entry.source === filter));
+    list.replaceChildren();
+    if (!entries.length && !flows.length) { const empty = document.createElement('li'); empty.className = 'hint'; empty.textContent = '暂无运行日志。'; list.append(empty); return; }
+    const timeline = [...entries, ...flows].sort((left, right) => left.at - right.at);
+    for (const entry of timeline) {
+      if (entry.steps) {
+        const item = document.createElement('li'); item.className = 'bot-request';
+        const details = expandable(entry.id, expandedFlows);
+        const summary = document.createElement('summary');
+        const time = document.createElement('time'); time.textContent = clock(entry.at);
+        const title = document.createElement('span'); title.textContent = entry.title;
+        summary.append(time, tag(logSources[entry.source], entry.source), tag(outcomes[entry.status], entry.status), title);
+        appendDuration(summary, entry.duration);
+        const content = document.createElement('div'); content.className = 'bot-request-content';
+        content.append(renderSteps(entry)); details.append(summary, content); item.append(details); list.append(item); continue;
+      }
+      const row = document.createElement('li'); row.className = 'bot-log-row'; row.dataset.level = entry.level;
+      const time = document.createElement('time'); time.textContent = clock(entry.at);
+      const message = document.createElement('span'); message.textContent = entry.message;
+      row.append(time, tag(logSources[entry.source] || '机器人', entry.source), message);
+      if (entry.level !== 'info') row.append(tag(entry.level === 'warn' ? '警告' : '错误', entry.level));
+      list.append(row);
+    }
     if (follow) list.scrollTop = list.scrollHeight;
+  }
+  function expandable(id, set) {
+    const details = document.createElement('details'); details.open = set.has(id);
+    details.addEventListener('toggle', () => { if (details.open) set.add(id); else set.delete(id); });
+    return details;
+  }
+  function appendDuration(parent, duration) {
+    if (duration == null) return;
+    const label = document.createElement('small'); label.className = 'hint'; label.textContent = ` · ${duration} ms`; parent.append(label);
+  }
+  function renderSteps(request) {
+    const list = document.createElement('ol'); list.className = 'bot-request-steps';
+    for (const [index, step] of request.steps.entries()) {
+      const line = document.createElement('li');
+      const branch = document.createElement(step.facts?.length ? 'summary' : 'div');
+      const message = document.createElement('span'); message.textContent = `${step.message}${step.duration == null ? '' : ` · ${step.duration} ms`}`;
+      branch.append(tag(stages[step.stage] || '处理', step.stage), tag(outcomes[step.status] || '待核对', step.status), message);
+      if (step.facts?.length) {
+        const details = expandable(`${request.id}:${index}:${step.at}`, expandedSteps);
+        const facts = document.createElement('dl'); facts.className = 'bot-step-facts';
+        for (const [label, value] of step.facts) {
+          const term = document.createElement('dt'); term.textContent = label;
+          const desc = document.createElement('dd'); desc.textContent = value; facts.append(term, desc);
+        }
+        details.append(branch, facts); line.append(details);
+      } else line.append(...(branch.childNodes || branch.children));
+      list.append(line);
+    }
+    return list;
+  }
+  function renderRequests() {
+    const list = element('Requests');
+    const ids = new Set(requestEntries.map((item) => item.id));
+    for (const id of expandedRequests) if (!ids.has(id)) expandedRequests.delete(id);
+    const position = list.scrollTop;
+    list.replaceChildren();
+    if (!requestEntries.length) {
+      const empty = document.createElement('li'); empty.className = 'hint';
+      empty.textContent = '收到微信消息后，可在这里查看每次请求的处理步骤。'; list.append(empty); return;
+    }
+    for (const request of [...requestEntries].reverse()) {
+      const item = document.createElement('li'); item.className = 'bot-request';
+      const details = expandable(request.id, expandedRequests);
+      const summary = document.createElement('summary');
+      const time = document.createElement('time'); time.textContent = clock(request.at);
+      const preview = document.createElement('span'); preview.textContent = request.question.length > 46 ? `${request.question.slice(0, 46)}…` : request.question;
+      summary.append(time, tag(outcomes[request.status] || '待核对', request.status), preview);
+      appendDuration(summary, request.duration);
+      const content = document.createElement('div'); content.className = 'bot-request-content';
+      const question = document.createElement('p'); question.textContent = `问题：${request.question}`;
+      content.append(question, renderSteps(request));
+      if (request.reply) { const reply = document.createElement('p'); reply.textContent = `回复内容：${request.reply}`; content.append(reply); }
+      details.append(summary, content); item.append(details); list.append(item);
+    }
+    list.scrollTop = position;
   }
   function drawScopes() {
     const list = element('Scopes'), search = normal(element('Search').value), source = element('ScopeSource').value, kind = element('ScopeKind').value;
@@ -111,7 +197,11 @@
     const delivery = result.lastDelivery; element('Delivery').textContent = delivery ? deliveryLabels[delivery.status] + (delivery.error ? ` · ${delivery.error}` : '') : '';
   }
   async function refreshTranscript() { if (!latest || latest.transcriptRevision === liveRevision) return; const stamp = revision; const result = await invoke('conversation'); if (!result?.ok || stamp !== revision || result.revision < liveRevision) return; liveRevision = result.revision; liveMessages = result.messages; renderTranscript(); }
-  async function refreshLogs() { if (!latest || latest.logRevision === logRevision) return; const stamp = revision; const result = await invoke('logs'); if (!result?.ok || stamp !== revision || result.revision < logRevision) return; logRevision = result.revision; logEntries = result.entries; renderLogs(); }
+  async function refreshLogs() { if (!latest || latest.logRevision === logRevision) return; const stamp = revision; const result = await invoke('logs'); if (!result?.ok || stamp !== revision || result.revision < logRevision) return; logRevision = result.revision; logEntries = result.entries; requestEntries = result.requests || []; flowEntries = result.flows || [];
+    const active = new Set([...requestEntries, ...flowEntries].map(({ id }) => id));
+    for (const id of expandedSteps) if (!active.has(id.split(':')[0])) expandedSteps.delete(id);
+    for (const id of expandedFlows) if (!active.has(id)) expandedFlows.delete(id);
+    renderLogs(); renderRequests(); }
   document.addEventListener('DOMContentLoaded', () => {
     if (!element('Card') || !window.bridge?.wechatBot) return;
     async function act(action, data) {
@@ -143,6 +233,13 @@
     };
     element('Test').onclick = () => act('test');
     element('LogFilter').onchange = renderLogs;
+    function monitorMode(events) {
+      element('RequestsMode').setAttribute('aria-pressed', String(!events));
+      element('EventsMode').setAttribute('aria-pressed', String(events));
+      element('Requests').hidden = events; element('Events').hidden = !events; element('LogFilterWrap').hidden = !events;
+    }
+    element('RequestsMode').onclick = () => monitorMode(false);
+    element('EventsMode').onclick = () => monitorMode(true);
     element('LoadScopes').onclick = () => act('scopes');
     const resetPage = () => { scopePage = 0; drawScopes(); };
     element('Search').oninput = element('ScopeSource').onchange = element('ScopeKind').onchange = resetPage;

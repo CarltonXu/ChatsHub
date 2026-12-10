@@ -1140,7 +1140,7 @@ function registerIpc() {
         list: async () => (await current.readChats('all', undefined, { preferCache: true, metadataOnly: true })).chats || [],
         read: (id, range) => current.readMessages(id, 100, { apiPage: true, recentOnly: true, range }) };
     },
-    listProposals: async () => (await ensureAssistant()).assistantStore.listProposals({ limit: 120 }),
+    listProposals: async (options) => (await ensureAssistant()).assistantStore.listProposals(options),
     modelFor(settings) {
       try {
         const { primary, backup } = store.resolveScene('assistant');
@@ -1149,7 +1149,7 @@ function registerIpc() {
         return { primary: supported(primary) ? primary : null, backup: supported(backup) ? backup : null };
       } catch { return { primary: null, backup: null }; }
     },
-    infer: async (models, instruction, data, signal) => (await askModelWithFallback({ ...models, instruction, data,
+    infer: async (models, instruction, data, signal, onModelAttempt) => (await askModelWithFallback({ ...models, instruction, data, onModelAttempt,
       getKey: (record) => store.credentials(record), options: { signal, instructionOnly: true, timeoutMs: 35_000 } })).text,
   });
   wechatBot = createWechatBot({ ...botQueries, transport: createWechatBotTransport(),

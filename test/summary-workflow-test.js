@@ -241,6 +241,7 @@ async function main() {
       const backupFull = fStore.get(bRec.id);
       const hitUrls = [];
       let failoverNotice = null;
+      const modelAttempts = [];
       const foFetch = async (url) => {
         hitUrls.push(url);
         if (url.includes('backup.test')) {
@@ -254,12 +255,18 @@ async function main() {
         getKey: (r) => fStore.credentials(r),
         instruction: 'test',
         data: [],
-        options: { fetcher: foFetch, instructionOnly: true },
+        options: { fetcher: foFetch, instructionOnly: true, timeoutMs: 35000 },
         onFailover: ({ to }) => { failoverNotice = to.id; },
+        onModelAttempt: (event) => modelAttempts.push(event),
       });
       assert.equal(fo1.failedOver, true);
       assert.equal(fo1.usedRecord.id, backupFull.id);
       assert.equal(failoverNotice, backupFull.id);
+      assert.deepEqual(modelAttempts.map(({ role, status }) => [role, status]), [['primary', 'running'], ['primary', 'error'], ['backup', 'running'], ['backup', 'ok']]);
+      assert.equal(modelAttempts[1].model, primaryFull.model);
+      assert.equal(modelAttempts[3].model, backupFull.model);
+      assert.ok(modelAttempts[3].duration >= 0);
+      assert.equal(modelAttempts[3].timeoutMs, 35000);
       // 2nd failure opens the circuit breaker; 3rd skips primary directly
       await askModelWithFallback({ primary: primaryFull, backup: backupFull, getKey: (r) => fStore.credentials(r), instruction: 'test', data: [], options: { fetcher: foFetch, instructionOnly: true } });
       hitUrls.length = 0;

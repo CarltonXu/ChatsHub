@@ -19,6 +19,31 @@
 .bot-log-row time { font-family:var(--mono); font-size:12px; }
 .bot-log-row[data-level='warn'] > :last-child { color:var(--amber); }
 .bot-log-row[data-level='error'] > :last-child { color:var(--red); }
+.bot-monitor-bar,.bot-monitor-tabs { display:flex; align-items:center; flex-wrap:wrap; gap:6px; }
+.bot-monitor-bar { justify-content:space-between; padding:8px 12px; }
+.bot-monitor-tabs button { min-height:28px; padding:3px 8px; font-size:12px; }
+.bot-monitor-tabs [aria-pressed='true'] { color:var(--ui-accent-ink); background:var(--ui-accent-wash); }
+.bot-requests { margin:0; padding:0 12px 10px; max-height:490px; overflow:auto; list-style:none; }
+.bot-request { border:1px solid var(--line); border-radius:8px; }
+.bot-request+.bot-request { margin-top:7px; }
+.bot-request summary { padding:8px; overflow-wrap:anywhere; }
+.bot-request summary > :is(time,.bot-tag) { margin-inline-end:6px; }
+.bot-request-content { display:grid; gap:8px; border-top:1px solid var(--line); padding:8px; font-size:12px; }
+.bot-request-content p { white-space:pre-wrap; overflow-wrap:anywhere; }
+.bot-request-steps { display:grid; gap:5px; padding-left:12px; margin:0; list-style:none; border-inline-start:1px solid var(--line); }
+.bot-request-steps li { position:relative; padding-block:2px; }
+.bot-request-steps li::before { content:''; position:absolute; width:8px; inset-inline-start:-12px; inset-block-start:11px; border-top:1px solid var(--line); }
+.bot-request-steps summary { padding:0; }
+.bot-step-facts { display:grid; grid-template-columns:minmax(65px,auto) minmax(0,1fr); gap:3px 9px; margin:5px 0 3px 10px; padding-left:8px; border-inline-start:1px solid var(--line); }
+.bot-step-facts dt { color:var(--ink-soft); }
+.bot-step-facts dd { margin:0; overflow-wrap:anywhere; }
+.bot-request-steps .bot-tag { margin-inline-end:4px; }
+.bot-tag { display:inline-block; border-radius:12px; background:var(--raised); color:var(--ink-soft); padding:1px 6px; font-size:11px; white-space:nowrap; }
+.bot-tag[data-tone='ok'] { background:var(--ui-accent-wash); color:var(--ui-accent-ink); }
+.bot-tag[data-tone='running'],.bot-tag[data-tone='connection'],.bot-tag[data-tone='route'] { background:light-dark(#e9effb,#283956); color:light-dark(#284c89,#bdd3ff); }
+.bot-tag[data-tone='error'] { background:var(--red-wash); color:var(--red); }
+.bot-tag[data-tone='blocked'],.bot-tag[data-tone='unknown'],.bot-tag[data-tone='push'],.bot-tag[data-tone='warn'],.bot-tag[data-tone='partial'] { background:var(--amber-wash); color:var(--amber); }
+.bot-tag[data-tone='access'],.bot-tag[data-tone='model'] { background:light-dark(#f1eafb,#3d3050); color:light-dark(#643c90,#dcc5f7); }
 .bot-transcript { display:flex; flex-direction:column; gap:13px; min-height:120px; max-height:380px; overflow:auto; padding:15px 16px; background:var(--preview-surface,var(--paper)); border-radius:0 0 11px 11px; }
 .bot-message { display:flex; gap:9px; align-self:flex-start; max-width:92%; min-width:0; }
 .bot-message.is-owner { align-self:flex-end; flex-direction:row-reverse; }

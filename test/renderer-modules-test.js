@@ -161,7 +161,8 @@ test('robot workspace shows read-only records and paginates the full permission 
     if (action === 'scopes') return { ok: true, scopes: Array.from({ length: 97 }, (_, index) => ({
       key: String(index), id: `chat-${index}`, provider: index === 96 ? 'whatsapp' : 'wechat', kind: 'group', name: `项目 ${index}`,
     })) };
-    if (action === 'logs') return { ok: true, revision: 1, entries: [
+    if (action === 'logs') return { ok: true, revision: 1, requests: [{ id: 'request', at: 200, status: 'error', question: '我的待办', reply: '超时提示',
+      steps: [{ stage: 'route', status: 'error', message: '模型请求超时', duration: 35000, facts: [['模型 ID', 'fixture-model']] }, { stage: 'delivery', status: 'ok', message: '平台已接受提示' }] }], entries: [
       { source: 'connection', level: 'info', at: 100, message: '消息通道在线' },
       { source: 'message', level: 'warn', at: 200, message: '发送结果未知' },
     ] };
@@ -176,6 +177,15 @@ test('robot workspace shows read-only records and paginates the full permission 
   assert.equal($('wechatBotWorkbench').checked, true);
   assert.equal($('wechatBotTranscript').children[0].children[1].children[1].textContent, '从手机发来的问题');
   assert.equal($('wechatBotChat').checked, true);
+  const request = $('wechatBotRequests').children[0].children[0];
+  assert.equal(request.children[0].children[1].dataset.tone, 'error');
+  const step = request.children[1].children[1].children[0].children[0];
+  assert.equal(step.children[0].children[2].textContent, '模型请求超时 · 35000 ms');
+  assert.equal(step.children[1].children[1].textContent, 'fixture-model');
+  assert.equal(request.children[1].children[2].textContent, '回复内容：超时提示');
+  $('wechatBotEventsMode').onclick();
+  assert.equal($('wechatBotRequests').hidden, true);
+  assert.equal($('wechatBotEvents').hidden, false);
   assert.match($('wechatBotScopeCount').textContent, /97 项.*1\/4/);
   $('wechatBotScopes').children[0].onclick();
   for (let advance = 0; advance < 3; advance++) $('wechatBotScopeNext').onclick();
