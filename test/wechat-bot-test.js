@@ -39,8 +39,7 @@ test('bot connects, pairs explicitly, drops foreign and duplicate messages, and 
   const message = (id, sender, text, extra = {}) => ({ message_id: id, from_user_id: sender, to_user_id: 'bot-a',
     context_token: `context-${sender}`, message_type: 1, create_time_ms: clock, item_list: [{ type: 1, text_item: { text } }], ...extra });
   try {
-    assert.equal((await bot.connect('')).ok, false);
-    assert.equal((await bot.connect('fixture-app')).ok, true);
+    assert.equal((await bot.connect()).ok, true);
     await until(() => persisted?.account);
     queued.push(message('unbound', 'stranger', '我的待办'));
     await until(() => bot.status().phase === 'online');
@@ -118,6 +117,16 @@ test('bot transport never redirects or sends tokens to a foreign origin', async 
   const transport = createWechatBotTransport({ fetcher: async (url, options) => { seen.push({ url, options }); return new Response('{"ret":0}'); } });
   await assert.rejects(transport.poll({ appId: 'app', origin: 'https://unexpected.test', token: 'fixture' }, ''), /bot_host_unsupported/);
   assert.equal(seen.length, 0);
+  await transport.start();
+  await transport.login('ticket');
+  for (const request of seen) {
+    assert.equal(request.options.headers['iLink-App-Id'], 'bot');
+    assert.equal(request.options.headers.Authorization, undefined);
+    assert.equal(request.options.headers.AuthorizationType, undefined);
+  }
+  assert.deepEqual(JSON.parse(seen[0].options.body), { local_token_list: [] });
+  assert.match(seen[1].url, /get_qrcode_status\?qrcode=ticket$/);
+  seen.length = 0;
   await transport.send({ appId: 'assigned-app', token: 'fixture' }, 'owner', 'context', 'hello');
   assert.equal(seen[0].options.redirect, 'error');
   assert.equal(seen[0].options.headers['iLink-App-Id'], 'assigned-app');

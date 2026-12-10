@@ -54,29 +54,29 @@ function createWechatBot({ transport, storage, qrEncode, candidates, authorize, 
   function status() {
     if (pairing?.expires <= now()) pairing = undefined;
     const settings = state?.settings || {};
-    return { ok: true, phase, error, qr, connected: !!state?.account, bound: !!state?.recipient,
+    return { ok: true, phase, error, qr, loginPending: !!login, connected: !!state?.account, bound: !!state?.recipient,
       settings, modelReady: !!modelFor?.(settings)?.primary, pairing: pairing ? { code: pairing.code, pending: !!pairing.candidate } : null,
       lastDelivery };
   }
-  async function connect(appId) {
-    if (!/^[\w.-]{1,80}$/.test(appId || '')) return { ok: false, error: '请输入平台为此应用分配的 iLink App ID。' };
+  async function connect() {
+    if (login) return status();
     stop(); error = ''; phase = 'connecting';
     const controller = new AbortController(); login = controller;
     const { signal } = controller;
     void (async () => {
-      const initial = await transport.start(appId, signal);
+      const initial = await transport.start(signal);
       if (!initial.qrcode || typeof initial.qrcode_img_content !== 'string' || initial.qrcode_img_content.length > 2048) throw new Error('bot_login_unsupported');
       const image = await qrEncode(initial.qrcode_img_content);
       signal.throwIfAborted(); qr = image; phase = 'scan';
       const expires = now() + 180_000;
       while (!signal.aborted && now() < expires) {
         let next;
-        try { next = await transport.login(appId, initial.qrcode, signal); }
+        try { next = await transport.login(initial.qrcode, signal); }
         catch (failure) { if (failure.message !== 'bot_timeout') throw failure; continue; }
         signal.throwIfAborted();
         if (next.status === 'confirmed') {
           if (!safeId(next.ilink_bot_id) || typeof next.bot_token !== 'string' || !/^[\x21-\x7e]{1,4096}$/.test(next.bot_token)) throw new Error('bot_login_unsupported');
-          save({ account: { appId, id: next.ilink_bot_id, token: next.bot_token, origin: botOrigin(next.baseurl) }, cursor: '', seen: [], settings: {} });
+          save({ account: { id: next.ilink_bot_id, token: next.bot_token, origin: botOrigin(next.baseurl) }, cursor: '', seen: [], settings: {} });
           login = undefined; qr = ''; lastDelivery = undefined; listen(); return;
         }
         if (next.status === 'expired') break;

@@ -13,8 +13,10 @@
     element('Status').textContent = [phases[result.phase], result.bound ? '接收人已绑定' : '未绑定接收人',
       result.settings?.history ? (result.modelReady ? '问答模型可用' : '暂无获准的问答模型') : '', result.error].filter(Boolean).join(' · ');
     element('Disconnect').hidden = !result.connected && result.phase === 'disconnected';
+    element('Connect').textContent = result.connected ? '重新扫码' : '扫码连接';
+    element('Connect').disabled = ['connecting', 'scan', 'confirm'].includes(result.phase);
     element('Resume').hidden = !result.connected || !['error', 'disconnected'].includes(result.phase);
-    element('Cancel').hidden = !['connecting', 'scan', 'confirm'].includes(result.phase);
+    element('Cancel').hidden = !result.loginPending;
     element('Qr').hidden = !result.qr;
     if (result.qr) { if (element('Qr').getAttribute('src') !== result.qr) element('Qr').src = result.qr; }
     else element('Qr').removeAttribute('src');
@@ -74,7 +76,7 @@
       } catch { element('Feedback').textContent = '操作未完成，请重试。'; }
       finally { busy = false; }
     }
-    element('Connect').onclick = () => act('connect', { appId: element('AppId').value.trim() });
+    element('Connect').onclick = () => act('connect');
     element('Cancel').onclick = () => act('cancel');
     element('Resume').onclick = () => act('resume');
     element('Disconnect').onclick = async () => {

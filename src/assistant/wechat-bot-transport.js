@@ -2,6 +2,9 @@
 
 const { randomBytes, randomUUID } = require('node:crypto');
 const BASE = 'https://ilinkai.weixin.qq.com';
+const BOT_APP_ID = 'bot';
+const CHANNEL_VERSION = '2.4.6';
+const CLIENT_VERSION = String((2 << 16) | (4 << 8) | 6);
 
 function botOrigin(value) {
   const url = new URL(value || BASE);
@@ -21,12 +24,12 @@ function createWechatBotTransport({ fetcher = fetch } = {}) {
       const response = await fetcher(`${botOrigin(account.origin)}/ilink/bot/${endpoint}`, {
         method: body ? 'POST' : 'GET', redirect: 'error', signal: controller.signal,
         headers: {
-          'iLink-App-Id': account.appId, 'iLink-App-ClientVersion': '65536',
-          ...(body ? { 'Content-Type': 'application/json', AuthorizationType: 'ilink_bot_token',
+          'iLink-App-Id': account.appId || BOT_APP_ID, 'iLink-App-ClientVersion': CLIENT_VERSION,
+          ...(body ? { 'Content-Type': 'application/json' } : {}),
+          ...(account.token ? { Authorization: `Bearer ${account.token}`, AuthorizationType: 'ilink_bot_token',
             'X-WECHAT-UIN': Buffer.from(String(randomBytes(4).readUInt32BE())).toString('base64') } : {}),
-          ...(account.token ? { Authorization: `Bearer ${account.token}` } : {}),
         },
-        ...(body ? { body: JSON.stringify({ ...body, base_info: { channel_version: '1.0.0', bot_agent: 'ChatsHub/1.0.0' } }) } : {}),
+        ...(body ? { body: JSON.stringify(account.token ? { ...body, base_info: { channel_version: CHANNEL_VERSION, bot_agent: 'ChatsHub/1.0.0' } } : body) } : {}),
       });
       if (!response.ok) throw new Error(response.status === 401 || response.status === 403 ? 'bot_auth_failed' : 'bot_http_failed');
       let size = 0;
@@ -51,8 +54,8 @@ function createWechatBotTransport({ fetcher = fetch } = {}) {
     }
   }
   return {
-    start: (appId, signal) => request({ appId }, 'get_bot_qrcode?bot_type=3', { body: { local_token_list: [] }, signal, timeout: 12_000 }),
-    login: (appId, ticket, signal) => request({ appId }, `get_qrcode_status?qrcode=${encodeURIComponent(ticket)}`, { signal }),
+    start: (signal) => request({}, 'get_bot_qrcode?bot_type=3', { body: { local_token_list: [] }, signal, timeout: 20_000 }),
+    login: (ticket, signal) => request({}, `get_qrcode_status?qrcode=${encodeURIComponent(ticket)}`, { signal }),
     poll: (account, cursor, signal) => request(account, 'getupdates', { body: { get_updates_buf: cursor }, signal, timeout: 55_000 }),
     send: (account, recipient, context, text, signal) => request(account, 'sendmessage', { signal, timeout: 12_000, body: { msg: {
       from_user_id: '', to_user_id: recipient, client_id: randomUUID(), message_type: 2, message_state: 2,

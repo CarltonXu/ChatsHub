@@ -1179,7 +1179,7 @@ function registerIpc() {
   if (wechatBot.status().connected) wechatBot.listen();
 
   const botActions = new Map([
-    ['status', () => wechatBot.status()], ['connect', (data) => wechatBot.connect(data?.appId)],
+    ['status', () => wechatBot.status()], ['connect', () => wechatBot.connect()],
     ['cancel', () => wechatBot.cancelLogin()],
     ['resume', () => wechatBot.listen()], ['pair', () => wechatBot.startPairing()], ['confirm', () => wechatBot.confirmPairing()],
     ['scopes', async () => ({ ok: true, scopes: await wechatBot.candidates() })], ['configure', (data) => wechatBot.configure(data)],

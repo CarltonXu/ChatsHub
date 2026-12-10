@@ -1254,8 +1254,8 @@
               <details id="wechatBotSetup">
                 <summary>连接与接收人</summary>
                 <div class="bot-setup-fields">
-                  <label>iLink App ID <input id="wechatBotAppId" maxlength="80" autocomplete="off" spellcheck="false" placeholder="由微信平台分配"></label>
-                  <div class="actions"><button type="button" id="wechatBotConnect">连接 / 重新扫码</button><button type="button" id="wechatBotCancel" class="quiet" hidden>取消扫码</button><button type="button" id="wechatBotResume" hidden>恢复连接</button><button type="button" id="wechatBotDisconnect" class="quiet" hidden>断开并清除授权</button></div>
+                  <p class="hint">用微信扫一扫，再在手机上确认连接。无需填写 App ID。</p>
+                  <div class="actions"><button type="button" id="wechatBotConnect">扫码连接</button><button type="button" id="wechatBotCancel" class="quiet" hidden>取消扫码</button><button type="button" id="wechatBotResume" hidden>恢复连接</button><button type="button" id="wechatBotDisconnect" class="quiet" hidden>断开并清除授权</button></div>
                   <img id="wechatBotQr" width="240" height="240" alt="微信机器人连接二维码" hidden>
                   <div class="actions"><button type="button" id="wechatBotPair" hidden>生成接收人绑定码</button><button type="button" id="wechatBotConfirm" class="primary" hidden>确认手机接收人</button></div>
                   <p id="wechatBotPairNote" class="hint" role="status"></p>
