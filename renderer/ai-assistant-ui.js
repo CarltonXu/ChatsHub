@@ -9,6 +9,7 @@
   let sourceFilter = 'all';
   let kindFilter = 'all';
   let selectedProposalId = '';
+  let renderedProposalId = '';
   let updating = false;
   let initialized = false;
   let latestState = null;
@@ -330,12 +331,27 @@
     if (typeof notifyApp === 'function') notifyApp('未能保存已读状态，请重试。', 'error');
   }
 
+  function captureWorkbenchScroll(listEl) {
+    const shell = byId('assistantWorkspaceScroll');
+    const shellTop = shell?.scrollTop;
+    const listTop = listEl.scrollTop;
+    return (top = listTop) => {
+      if (shell) shell.scrollTop = shellTop;
+      listEl.scrollTop = top;
+    };
+  }
+
   function renderTriageList({ preserveScroll = false } = {}) {
     const listEl = byId('assistantProposalsList');
     const summaryEl = byId('proposalsSummary');
     if (!listEl) return;
-    const previousScroll = preserveScroll ? listEl.scrollTop : 0;
-    const focused = document.activeElement?.dataset;
+    const restoreScroll = captureWorkbenchScroll(listEl);
+    const activeElement = document.activeElement;
+    const focused = activeElement?.dataset;
+    const listBounds = preserveScroll && focused?.triageProposal ? listEl.getBoundingClientRect?.() : null;
+    const originalBounds = listBounds && activeElement.getBoundingClientRect();
+    const anchorTop = originalBounds && originalBounds.bottom > listBounds.top && originalBounds.top < listBounds.bottom
+      ? originalBounds.top - listBounds.top : null;
     let focusTarget = null;
     selectedCard = null;
 
@@ -390,6 +406,7 @@
       }
       listEl.replaceChildren(empty);
       renderInspector();
+      restoreScroll(0);
       return;
     }
 
@@ -446,6 +463,7 @@
         if (prop.id === selectedProposalId) selectedCard = btn;
         if (focused?.triageProposal === prop.id) focusTarget = btn;
         btn.onclick = () => {
+          const restoreSelectionScroll = captureWorkbenchScroll(listEl);
           selectedCard?.classList.toggle('is-selected', false);
           selectedCard?.setAttribute('aria-pressed', 'false');
           selectedProposalId = prop.id;
@@ -454,6 +472,7 @@
           btn.setAttribute('aria-pressed', 'true');
           void markCardSeen(prop, refreshBadges);
           renderInspector();
+          restoreSelectionScroll();
         };
 
         const top = document.createElement('div');
@@ -500,9 +519,12 @@
       }
     }
     listEl.replaceChildren(frag);
-    listEl.scrollTop = previousScroll;
-    focusTarget?.focus({ preventScroll: true });
     renderInspector();
+    focusTarget?.focus({ preventScroll: true });
+    restoreScroll(preserveScroll ? undefined : 0);
+    if (anchorTop !== null && focusTarget) {
+      listEl.scrollTop += focusTarget.getBoundingClientRect().top - listEl.getBoundingClientRect().top - anchorTop;
+    }
   }
 
   function renderInspector() {
@@ -510,6 +532,11 @@
     const matterPane = byId('assistantMatterInspector');
     const rows = filteredProposals();
     const prop = rows.find((p) => p.id === selectedProposalId) || null;
+    if (renderedProposalId !== (prop?.id || '')) {
+      renderedProposalId = prop?.id || '';
+      const inspectorScroll = byId('assistantInspectorScroll');
+      if (inspectorScroll) inspectorScroll.scrollTop = 0;
+    }
 
     if (emptyState) emptyState.hidden = !!prop;
     if (matterPane) matterPane.hidden = !prop;

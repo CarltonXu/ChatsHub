@@ -1385,7 +1385,7 @@
         </div>
       </header>
 
-      <div class="workspace-body assistant-shell" data-workspace-scroll>
+      <div class="workspace-body assistant-shell" id="assistantWorkspaceScroll" data-workspace-scroll>
         <section id="assistantShadowDrawer" class="shadow-drawer card" aria-label="运行影子诊断流水线" hidden>
           <div class="shadow-drawer-head">
             <div>
@@ -1460,7 +1460,7 @@
             </div>
           </section>
 
-          <section class="card assistant-inspector-pane" aria-labelledby="inspectorTitlePlaceholder">
+          <section class="card assistant-inspector-pane" id="assistantInspectorScroll" aria-labelledby="inspectorTitlePlaceholder">
             <div id="assistantEmptyInspector" class="inspector-empty-state">
               <strong id="inspectorTitlePlaceholder">选择左侧事件查看跨源研判与时间线</strong>
               <p class="hint">后台会自动监听微信与 WhatsApp 新消息，按你的规则过滤群内闲聊与黑名单会话，把关联消息聚合成清晰事件并持续更新结果。</p>

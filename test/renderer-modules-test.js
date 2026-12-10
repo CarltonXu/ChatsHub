@@ -375,6 +375,45 @@ test('workbench selects cards in place, acknowledges only displayed updates, and
   assert.equal($('assistantNavCount').hidden, true);
 });
 
+test('opening a workbench item preserves both scroll containers and resets only the detail pane', async () => {
+  const { $, document, make, byId } = createFakeDom(['page-assistant', 'assistantProposalsList', 'assistantWorkspaceScroll',
+    'assistantInspectorScroll', 'inspectorTitleInput']);
+  document.getElementById = (id) => byId.get(id) || null;
+  document.createDocumentFragment = () => make('fragment');
+  const list = $('assistantProposalsList'), shell = $('assistantWorkspaceScroll'), inspector = $('assistantInspectorScroll');
+  const now = Date.now();
+  const proposals = ['first', 'second'].map((id) => ({ id, status: 'pending', title: id, createdAt: now }));
+  const window = { bridge: { assistantState: async () => ({ ok: true, proposals }) } };
+  vm.runInContext(read('ai-assistant-ui.js'), vm.createContext({ document, window }));
+  window.refreshAssistantPage();
+  await flush();
+
+  let renderedTitle;
+  Object.defineProperty($('inspectorTitleInput'), 'value', { set(value) {
+    renderedTitle = value;
+    shell.scrollTop = 0;
+    list.scrollTop = 0;
+  } });
+  const [, group] = list.children[0].children;
+  const nextCard = group.children[1];
+  shell.scrollTop = 190;
+  list.scrollTop = 520;
+  inspector.scrollTop = 310;
+  nextCard.onclick();
+  assert.equal(renderedTitle, 'second');
+  assert.equal(shell.scrollTop, 190);
+  assert.equal(list.scrollTop, 520);
+  assert.equal(inspector.scrollTop, 0);
+
+  inspector.scrollTop = 75;
+  window.refreshAssistantPage();
+  await flush();
+  assert.equal(renderedTitle, 'second');
+  assert.equal(shell.scrollTop, 190);
+  assert.equal(list.scrollTop, 520);
+  assert.equal(inspector.scrollTop, 75);
+});
+
 test('confirmAction settles cleanly, cleans listeners, restores focus, and binds shortcuts', async () => {
   const { $, document } = createFakeDom(['confirmDialog', 'confirmTitle', 'confirmMessage', 'confirmDetail', 'confirmOk', 'confirmCancel', 'confirmClose', 'unifiedSearchDialog', 'wxWorkspace', 'messageSearch', 'chatSearch']);
   const opener = document.activeElement;

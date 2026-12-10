@@ -892,6 +892,116 @@ test('workbench follows delayed troubleshooting and screenshots without acceptin
   }
 });
 
+test('unquoted dialogue links clarification and answers to the original card without accepting topic changes', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chatshub-dialogue-'));
+  const originalFetch = global.fetch;
+  const store = await openAssistantStore(path.join(dir, 'assistant.db'));
+  try {
+    const now = Math.floor(Date.now() / 1000), chatId = 'handoff@chatroom';
+    const question = { id: 'question', body: '徐哥，今晚要搞 AnyBackup 的交付不？', senderName: '都乐', timestamp: now - 120 };
+    const clarification = { id: 'clarification', body: '什么意思乐哥', fromMe: true, timestamp: now - 110 };
+    const answer = { id: 'answer', body: '今晚只先看环境，明早再交', senderName: '都乐', timestamp: now - 100 };
+    const shift = { id: 'shift', body: '另外，客户账号登录不进去', senderName: '其他同事', timestamp: now - 90 };
+    const unrelated = { id: 'unrelated', body: '那我跟他们一起看看吧', fromMe: true, timestamp: now - 80 };
+    const messages = [question, clarification];
+    const { inserted: [proposal] } = await store.upsertProposals([{
+      dedupKey: 'delivery-dialogue', title: '确认今晚是否交付',
+      evidence: [{ id: question.id, provider: 'wechat', chatId, sender: question.senderName, timestamp: question.timestamp, text: question.body }],
+    }]);
+    await store.setWatermark('proactive_last_ts_v3', question.timestamp);
+    const engine = createProactiveEngine({ assistantStore: store, connectors: createConnectorManager(path.join(dir, 'connectors.json')),
+      modelStore: { list: () => ({ defaultId: 'dialogue-model' }), get: () => ({ id: 'dialogue-model', type: 'openai', tested: true, model: 'test', base: 'https://fixture.example/v1' }), credentials: () => 'fixture-key' },
+      getWechat: () => ({ account: 'fixture', readyAt: 'fixture', service: { ready: () => true,
+        conversations: async () => ({ chats: [{ id: chatId, isGroup: true }] }),
+        messages: async () => ({ ok: true, messages }),
+      } }),
+    });
+    global.fetch = async (_url, options) => {
+      const data = JSON.parse(JSON.parse(options.body).input[1].content);
+      const byId = new Map(data.newMessages.map((entry) => [entry.id, entry]));
+      const proof = (message, anchor, relation) => ({ ref: byId.get(message.id).ref, excerpt: message.body, contextId: anchor.id, contextExcerpt: anchor.body, relation });
+      const links = byId.has(clarification.id) ? [proof(clarification, question, 'clarification')]
+        : [proof(answer, clarification, 'answer'), proof(unrelated, answer, 'next_step')];
+      const body = data.reviewCandidates ? { decisions: links.map((link, index) => ({ candidate: index + 1, mergeIntoId: proposal.id, refs: [link.ref], links: [link], status: 'resolved', outcomeNote: '假设模型误判已经结束' })) }
+        : { events: links.map((link) => ({ kind: 'reminder_todo', mergeIntoId: proposal.id, title: '交付跟进', refs: [link.ref] })), droppedRefs: byId.has(shift.id) ? [byId.get(shift.id).ref] : [] };
+      return new Response(JSON.stringify({ output_text: JSON.stringify(body) }));
+    };
+    assert.equal((await engine.runCycle({ force: true })).evolvedCount, 1);
+    const withQuestion = await store.getProposal(proposal.id);
+    assert.equal(withQuestion.status, 'pending');
+    assert.equal(withQuestion.payload.resolutionNote, undefined);
+    assert.deepEqual(withQuestion.evidence.map((entry) => [entry.id, !!entry.localOnly]), [['question', false], ['clarification', true]]);
+
+    messages.push(answer, shift, unrelated);
+    const followup = await engine.runCycle({ force: true });
+    assert.equal(followup.insertedCount, 0);
+    assert.equal(followup.evolvedCount, 1);
+    const updated = await store.getProposal(proposal.id);
+    assert.equal(updated.status, 'progressing');
+    assert.doesNotMatch(updated.payload.resolutionNote, /已经结束/);
+    assert.deepEqual(updated.evidence.map((entry) => entry.id), ['question', 'clarification', 'answer']);
+  } finally {
+    global.fetch = originalFetch;
+    await store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a verified local action keeps its earlier context even when cross-chat review defers it', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chatshub-local-priority-'));
+  const originalFetch = global.fetch;
+  const store = await openAssistantStore(path.join(dir, 'assistant.db'));
+  try {
+    const now = Math.floor(Date.now() / 1000), chatId = 'support@chatroom';
+    const issue = '客户说高峰期使用时总是报错';
+    const action = '那就一起跟他们看看吧，看看是不是人为使用问题还是啥问题';
+    const { inserted: [other] } = await store.upsertProposals([{
+      dedupKey: 'other-investigation', title: '其他环境故障',
+      evidence: [{ id: 'other', provider: 'wechat', chatId: 'other-chat', sender: '同事', timestamp: now - 120, text: '另一个测试环境报告客户端错误' }],
+    }]);
+    await store.setWatermark('proactive_last_ts_v3', now - 70);
+    const connectors = createConnectorManager(path.join(dir, 'connectors.json'));
+    connectors.updatePreferences({ crossChatCloudAllowed: true });
+    const engine = createProactiveEngine({ assistantStore: store, connectors,
+      modelStore: { list: () => ({ defaultId: 'local-priority-model' }), get: () => ({ id: 'local-priority-model', type: 'openai', tested: true, model: 'test', base: 'https://fixture.example/v1' }), credentials: () => 'fixture-key' },
+      getWechat: () => ({ account: 'fixture', readyAt: 'fixture', service: { ready: () => true,
+        conversations: async () => ({ chats: [{ id: chatId, isGroup: true }] }),
+        messages: async () => ({ ok: true, messages: [
+          { id: 'issue', senderName: '都乐', timestamp: now - 80, body: issue },
+          { id: 'ack', senderName: '都乐', timestamp: now - 60, body: '嗯嗯' },
+          { id: 'action', fromMe: true, timestamp: now - 50, body: action },
+        ] }),
+      } }),
+    });
+    let crossCalls = 0;
+    global.fetch = async (_url, options) => {
+      const data = JSON.parse(JSON.parse(options.body).input[1].content);
+      let body;
+      if (data.crossChatReview) {
+        crossCalls++;
+        assert.equal(data.existingMatters[0].id, other.id);
+        body = { matches: [], deferredRefs: [data.messages.find((entry) => entry.text === action).ref] };
+      } else {
+        const ref = data.newMessages.find((entry) => entry.id === 'action').ref;
+        body = data.reviewCandidates ? { decisions: [{ candidate: 1, mergeIntoId: null, refs: [ref], status: 'pending',
+          links: [{ ref, excerpt: action, contextId: 'issue', contextExcerpt: issue, relation: 'next_step' }] }] }
+          : { events: [{ kind: 'reminder_todo', title: '跟客户一起排查高峰期报错', refs: [ref], dialogueContext: true }], droppedRefs: [data.newMessages.find((entry) => entry.id === 'ack').ref] };
+      }
+      return new Response(JSON.stringify({ output_text: JSON.stringify(body) }));
+    };
+    const result = await engine.runCycle({ force: true });
+    assert.equal(crossCalls, 1);
+    assert.equal(result.insertedCount, 1);
+    const saved = result.snapshot.proposals.find((entry) => entry.id !== other.id);
+    assert.deepEqual(saved.evidence.map((entry) => [entry.id, !!entry.localOnly]), [['issue', true], ['action', false]]);
+    assert.deepEqual((await store.getProposal(other.id)).evidence.map((entry) => entry.id), ['other']);
+  } finally {
+    global.fetch = originalFetch;
+    await store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('cross-chat review waits for corroboration, then appends only proved originals without syncing private details', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chatshub-cross-chat-'));
   const originalFetch = global.fetch;
