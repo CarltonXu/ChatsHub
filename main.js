@@ -1136,13 +1136,16 @@ function registerIpc() {
         const { service: current, account, readyAt } = wechat.current();
         if (!current?.rangeMessages) return null;
         return { account, connection: readyAt, list: async () => (await current.conversations('all', 0, { includeAvatars: false })).chats || [],
-          read: (id, range) => current.rangeMessages(id, 100, 0, range) };
+          read: (id, range, offset = 0) => current.rangeMessages(id, 100, offset, range) };
       }
       const current = service;
       if (!current || serviceState !== 'ready' || !liveInfo?.me?.wid || !liveInfo.readyAt) return null;
       return { account: JSON.stringify([liveInfo.source, liveInfo.me.wid]), connection: liveInfo.readyAt,
         list: async () => (await current.readChats('all', undefined, { preferCache: true, metadataOnly: true })).chats || [],
-        read: (id, range) => current.readMessages(id, 100, { apiPage: true, recentOnly: true, range }) };
+        read: async (id, range, offset = 0) => {
+          const page = await current.readQueryPage(id, 100, offset, { range, recentOnly: true });
+          return page.coverage === 'web_recent_window' ? { ...page, partial: true } : page;
+        } };
     },
     listProposals: async (options) => (await ensureAssistant()).assistantStore.listProposals(options),
     modelFor(settings) {

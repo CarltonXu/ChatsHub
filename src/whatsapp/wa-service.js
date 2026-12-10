@@ -921,6 +921,15 @@ async function startService(opts) {
   }
 
   const voiceRuntime=process.platform==='darwin'&&!!opts.voiceResources&&fs.existsSync(path.join(opts.voiceResources,'wechat-speech'));
+  async function readQueryPage(id, limit, offset = 0, { range, recentOnly = false } = {}) {
+    if (stopping || clientState !== 'ready') return { ok: false, error: 'whatsapp_not_ready' };
+    if (desktop) return desktop.getMessages(id, limit, { offset, range, apiPage: true });
+    if (offset >= MAX_WEB_PAGE_WINDOW) return { ok: true, messages: [], nextOffset: null, complete: false, coverage: 'web_recent_window' };
+    const size = Math.min(limit, MAX_WEB_PAGE_WINDOW - offset);
+    const page = await readMessages(id, size, { apiPage: true, historyOffset: offset, recentOnly });
+    if (!page.ok) return page;
+    return { ...page, coverage: 'web_recent_window', nextOffset: !page.complete && offset + size < MAX_WEB_PAGE_WINDOW ? offset + size : null };
+  }
   const webGroupMembers=createWebGroupReader({currentClient:()=>!stopping&&clientState==='ready'?client:null});
   let revokeSource, sourceAccount, sourceReady, sourceGeneration = 0, registeredGeneration;
   const sourceShared = () => opts.apiAccess?.() === true;
@@ -959,14 +968,7 @@ async function startService(opts) {
         return conversation ? {ok:true,conversation} : {ok:false,error:'chat_not_found'};
       },
       messagePagination:true,
-      messages:async(id,limit,offset=0)=>{
-        if(desktop)return desktop.getMessages(id,limit,{offset,apiPage:true});
-        if(offset>=MAX_WEB_PAGE_WINDOW)return {ok:true,messages:[],nextOffset:null,complete:false,coverage:'web_recent_window'};
-        const size=Math.min(limit,MAX_WEB_PAGE_WINDOW-offset);
-        const page=await readMessages(id,size,{apiPage:true,historyOffset:offset});
-        if(!page.ok)return page;
-        return {...page,coverage:'web_recent_window',nextOffset:!page.complete&&offset+size<MAX_WEB_PAGE_WINDOW?offset+size:null};
-      },
+      messages: (id, limit, offset) => readQueryPage(id, limit, offset),
       readerImage:async(id,chat)=>imageAsset(desktop?await readLocalAsset(await desktop.readerMediaFile(chat,id,'image'),MAX_IMAGE,'image_too_large'):
         decodeWebAsset(await readWebMedia(chat,id,'image'),MAX_IMAGE,'image_too_large')),
       readerVoice:createVoiceReader({resources:opts.voiceResources,available:()=>voiceRuntime,load:async(id,chat)=>desktop?
@@ -992,7 +994,7 @@ async function startService(opts) {
         }
         return {messages:page.ok?page.messages:[],scope:'web_recent_window',partial:true};
       },
-      rangeMessages:desktop?(id,limit,offset,range)=>desktop.getMessages(id,limit,{offset,range,apiPage:true}):undefined,
+      rangeMessages: desktop ? (id, limit, offset, range) => readQueryPage(id, limit, offset, { range }) : undefined,
       supports: method=>method==='groupMembers'?(!desktop||desktop.supportsGroupMembers()):method==='readerVoice'?voiceRuntime:true,
       async *readerSearch(q,{chatId,signal,range,pageSize}){
         const captured=cache;
@@ -1215,6 +1217,7 @@ async function startService(opts) {
     getInfo,
     readChats,
     readMessages,
+    readQueryPage,
     searchIndexSource(){
       if(stopping||clientState!=='ready'||!readyAt||(!desktop&&(!cache||!myInfo?.wid)))return null;
       const wid=myInfo?.wid||null,connection=readyAt,captured=cache;

@@ -164,8 +164,8 @@ test('history uses only permitted sources, validates evidence and scopes follow-
   const signal = new AbortController().signal;
   const result = await queries.answer('项目群讨论了什么？', settings, null, signal);
   assert.match(result.text, /周五交付/);
-  assert.equal(inference[0].chats.length, 1);
-  assert.equal(inference[1].evidence.length, 1);
+  assert.equal(inference.length, 1, 'named summary needs no model routing or planning');
+  assert.equal(inference[0].evidence.length, 1);
   assert.equal(reads[0].id, 'allowed');
   plan = { chat: 1, days: 7, followUp: true };
   await queries.answer('那什么时候交付？', settings, result.memory, signal);
@@ -255,12 +255,13 @@ test('explicit todo requests bypass the model, page active items and report reda
   const scopes = (await queries.candidates()).filter((scope) => scope.provider === 'wechat');
   const signal = new AbortController().signal;
   const ask = (question, settings = { workbench: true, chat: true, scopes }) => queries.answer(question, settings, null, signal, [], (entry) => reports.push(entry));
-  for (const question of ['帮我查询下目前都有哪些代办任务', '我今天有哪些代办']) {
+  const questions = ['帮我查询下目前都有哪些代办任务', '我今天有哪些代办', '今天有啥任务呀', '今天的任务'];
+  for (const question of questions) {
     const result = await ask(question);
     assert.match(result.text, /应显示的待办/);
     assert.doesNotMatch(result.text, /私有标题|旧连接标题/);
   }
-  assert.deepEqual(offsets, [0, 120, 0, 120]);
+  assert.deepEqual(offsets, questions.flatMap(() => [0, 120]));
   assert.ok(reports.some((entry) => /会话未获授权 120 项；来源连接已变化 1 项/.test(entry)));
   assert.doesNotMatch(reports.join('\n'), /私有标题|旧连接标题/);
   assert.match((await ask('我的待办', { workbench: true })).text, /还没有授权会话/);
@@ -268,6 +269,129 @@ test('explicit todo requests bypass the model, page active items and report reda
   const result = await ask('我的待办');
   assert.match(result.explanation, /读取本机工作台/);
   assert.doesNotMatch(result.text, /private error detail/);
+});
+
+test('group summary asks for the missing chat, then carries scope across a bare name and date follow-up', async () => {
+  const reads = [], modelCalls = [];
+  let connection = 'active';
+  const clock = new Date(2026, 11, 10, 17, 45).getTime();
+  const queries = createBotQueries({
+    now: () => clock,
+    sourceFor: (provider) => provider === 'wechat' ? { account: 'account', connection,
+      list: async () => [{ id: 'authorized@chatroom', name: '金融军团', isGroup: true }, { id: 'private@chatroom', name: '私密群' }],
+      read: async (id, range) => {
+        reads.push({ id, ...range });
+        return { ok: true, messages: [{ timestamp: range.from + 60, body: '回归验收安排在周五' }] };
+      },
+    } : null,
+    modelFor: () => ({ primary: {} }),
+    infer: async (_models, _instruction, data) => {
+      modelCalls.push(data);
+      assert.ok(data.evidence, 'only the evidence-based summary calls the model');
+      return JSON.stringify({ answer: '回归验收安排在周五。', refs: [1] });
+    },
+  });
+  const [scope] = await queries.candidates();
+  const settings = { chat: true, history: true, scopes: [scope] };
+  const signal = new AbortController().signal;
+  const ask = (question, memory, permissions = settings) => queries.answer(question, permissions, memory, signal);
+  const clarification = await ask('帮我汇总群消息');
+  assert.match(clarification.text, /直接回复群名/);
+  assert.equal(clarification.memory.awaiting, 'summaryChat');
+  assert.equal(modelCalls.length, 0);
+  const wrong = await ask('私密群', clarification.memory);
+  assert.match(wrong.text, /没有匹配到可读取的已授权会话/);
+  assert.equal(reads.length, 0);
+  const summary = await ask('金融军团', wrong.memory);
+  assert.match(summary.text, /回归验收安排在周五/);
+  const today = await ask('就今天的', summary.memory);
+  assert.match(today.text, /金融军团/);
+  const repeated = await ask('今天群里在聊什么，帮我汇总下', today.memory);
+  assert.match(repeated.text, /回归验收安排在周五/);
+  assert.deepEqual(reads.map((item) => item.id), Array(3).fill('authorized@chatroom'));
+  assert.equal(reads[1].from, Math.floor(new Date(2026, 11, 10).getTime() / 1000));
+  assert.match((await ask('帮我汇总群消息', null, { ...settings, history: false })).text, /尚未开启聊天历史问答/);
+  connection = 'new-connection';
+  assert.match((await ask('就今天的', repeated.memory)).text, /不再获准|断开/);
+  assert.equal(reads.length, 3);
+});
+
+test('query agent paginates authorized groups, validates evidence, and filters its last digest for todos', async () => {
+  const clock = new Date(2026, 11, 10, 17).getTime(), reads = [], calls = [];
+  let connection = 'original', excluded = false;
+  const queries = createBotQueries({ now: () => clock,
+    sourceFor: (provider) => provider === 'wechat' ? { account: 'account', connection,
+      list: async () => [{ id: 'one@chatroom', name: '交付群' }, { id: 'two@chatroom', name: '支持群' },
+        { id: 'private@chatroom', name: '未授权群' }, { id: 'friend', name: '联系人' }],
+      read: async (id, { from, until }, offset) => {
+        reads.push({ id, from, until, offset });
+        const body = id === 'two@chatroom' ? '已完成值班替换' : offset ? '明天安排复验' : '报价已确认';
+        return { ok: true, nextOffset: id === 'one@chatroom' && offset === 0 ? 100 : null,
+          partial: id === 'two@chatroom', messages: [
+            { id: `${id}-${offset}`, timestamp: from + 120 + offset, type: 'chat', body },
+            { id: 'outside', timestamp: from - 1, type: 'chat', body: '不在窗口' },
+          ] };
+      },
+    } : null,
+    isExcluded: (_provider, id) => excluded && id === 'one@chatroom',
+    modelFor: () => ({ primary: {} }),
+    infer: async (_models, _instruction, data) => {
+      calls.push(data);
+      if (!data.evidence) return JSON.stringify({ route: 'group_digest', days: 2, provider: 'wechat' });
+      const ref = (body) => data.evidence.find((entry) => entry.text === body).ref;
+      return JSON.stringify({ items: [
+        { kind: 'todo', text: '明天安排复验', refs: [ref('明天安排复验')] },
+        { kind: 'decision', text: '报价已确认', refs: [ref('报价已确认')] },
+        { kind: 'todo', text: '错误跨群引用', refs: [ref('报价已确认'), ref('已完成值班替换')] },
+        { kind: 'todo', text: '不存在的引用', refs: [999] },
+      ] });
+    },
+  });
+  const scopes = (await queries.candidates()).filter((row) => row.name !== '未授权群');
+  const settings = { history: true, chat: true, scopes };
+  const signal = new AbortController().signal;
+  const question = '帮我查下今天所有群消息的汇总信息。';
+  const answer = await queries.answer(question, settings, null, signal);
+  assert.match(answer.text, /明天安排复验（交付群）/);
+  assert.match(answer.text, /查到 2\/2 个授权群/);
+  assert.match(answer.text, /部分覆盖：1 个已读群未完整读取/);
+  assert.doesNotMatch(answer.text, /错误跨群引用|不存在的引用|未授权群/);
+  assert.deepEqual(reads.map(({ id, offset }) => [id, offset]), [['one@chatroom', 0], ['two@chatroom', 0], ['one@chatroom', 100]]);
+  assert.equal(calls.length, 1);
+  assert.doesNotMatch(JSON.stringify(calls), /不在窗口|未授权群|联系人/);
+  assert.equal(reads[0].from, Math.floor(new Date(2026, 11, 10).getTime() / 1000));
+  const followUp = await queries.answer('只看有待办的', settings, answer.memory, signal);
+  assert.match(followUp.text, /明天安排复验/);
+  assert.doesNotMatch(followUp.text, /报价已确认/);
+  assert.equal(reads.length, 3);
+  assert.equal(calls.length, 1);
+  const planned = await queries.answer('把几个小组的进度串一下', settings, null, signal);
+  assert.match(planned.text, /授权群聊汇总/);
+  assert.equal(reads[3].from, Math.floor(new Date(2026, 11, 9).getTime() / 1000));
+  excluded = true;
+  assert.equal(answer.current(), false);
+  assert.equal((await queries.answer('只看有待办的', settings, answer.memory, signal)).blocked, true);
+  excluded = false; connection = 'new';
+  assert.equal((await queries.answer('只看有待办的', settings, answer.memory, signal)).blocked, true);
+  assert.equal((await queries.answer(question, { ...settings, history: false }, null, signal)).blocked, true);
+  assert.equal(reads.length, 6);
+});
+
+test('cross-group query stops on revocation while pages are in flight', async () => {
+  const { createQueryAgent } = require('../src/assistant/query-agent');
+  let resolveRead, calls = 0;
+  const controller = new AbortController();
+  const row = { key: 'scope', provider: 'wechat', id: 'group', account: 'account', connection: 'original', kind: 'group' };
+  const agent = createQueryAgent({ stillCurrent: () => true, sourceFor: () => ({ account: row.account, connection: row.connection,
+    read: () => new Promise((resolve) => { resolveRead = resolve; }),
+  }) });
+  const pending = agent.summarizeGroups({ rows: [row], scope: new Set([row.key]), range: { from: 1000, until: 2000 },
+    modelStep: () => { calls++; }, report: () => {}, signal: controller.signal });
+  await until(() => !!resolveRead);
+  controller.abort();
+  await assert.rejects(pending, { name: 'AbortError' });
+  resolveRead({ ok: true, messages: [{ timestamp: 1500, body: '撤销后返回的旧记录' }], nextOffset: null });
+  assert.equal(calls, 0);
 });
 
 test('model timeout is emitted as a failed routing step without raw error details', async () => {
