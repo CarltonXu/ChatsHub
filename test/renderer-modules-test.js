@@ -149,7 +149,7 @@ test('WeChat image credentials use one editor with concealed AES and visible XOR
   assert.doesNotMatch(read('index.html'), /wxMediaSaved(?:AES|XOR)/);
 });
 
-test('robot workspace shows read-only records, filters runtime logs, and keeps pairing permissions', async () => {
+test('robot workspace shows read-only records and paginates the full permission catalog', async () => {
   const { $, document } = createFakeDom();
   $('wechatBotCard').getClientRects = () => [{}];
   $('wechatBotQr').removeAttribute = () => {};
@@ -158,36 +158,72 @@ test('robot workspace shows read-only records, filters runtime logs, and keeps p
   const window = { bridge: { wechatBot: async (action) => {
     calls.push(action);
     if (action === 'conversation') return { ok: true, revision: 1, messages: [{ direction: 'in', text: '从手机发来的问题' }] };
+    if (action === 'scopes') return { ok: true, scopes: Array.from({ length: 97 }, (_, index) => ({
+      key: String(index), id: `chat-${index}`, provider: index === 96 ? 'whatsapp' : 'wechat', kind: 'group', name: `项目 ${index}`,
+    })) };
     if (action === 'logs') return { ok: true, revision: 1, entries: [
       { source: 'connection', level: 'info', at: 100, message: '消息通道在线' },
       { source: 'message', level: 'warn', at: 200, message: '发送结果未知' },
     ] };
     return { ok: true, bound: true, connected: true, phase: 'online', settings: { workbench: true, chat: true }, transcriptRevision: 1, logRevision: 1 };
   } } };
-  const context = vm.createContext({ window, document, setInterval: () => {}, switchPage: (target) => page.push(target) });
+  const context = vm.createContext({ window, document, setInterval: () => {}, switchPage: (target, options) => page.push(`${target}:${options.accessTab}`) });
   vm.runInContext(read('wechat-bot-ui.js'), context);
   document.dispatch('DOMContentLoaded');
   await window.refreshWechatBot();
-  assert.deepEqual(calls, ['status', 'conversation', 'logs']);
+  assert.deepEqual(calls, ['status', 'conversation', 'logs', 'scopes']);
   assert.equal($('wechatBotPolicies').hidden, false);
   assert.equal($('wechatBotWorkbench').checked, true);
   assert.equal($('wechatBotTranscript').children[0].children[1].children[1].textContent, '从手机发来的问题');
   assert.equal($('wechatBotChat').checked, true);
+  assert.match($('wechatBotScopeCount').textContent, /97 项.*1\/4/);
+  $('wechatBotScopes').children[0].onclick();
+  for (let advance = 0; advance < 3; advance++) $('wechatBotScopeNext').onclick();
+  assert.equal($('wechatBotScopes').children.length, 7);
+  $('wechatBotScopes').children[6].onclick();
+  $('wechatBotScopeOnly').onclick();
+  assert.equal($('wechatBotScopes').children.length, 2);
+  $('wechatBotScopeSource').value = 'whatsapp'; $('wechatBotScopeSource').onchange();
+  $('wechatBotSearch').value = 'chat-96'; $('wechatBotSearch').oninput();
+  assert.equal($('wechatBotScopes').children.length, 1);
+  assert.match($('wechatBotScopeCount').textContent, /已选 2 项/);
   assert.equal($('wechatBotLogs').children.length, 2);
   $('wechatBotLogFilter').value = 'message';
   $('wechatBotLogFilter').onchange();
   assert.equal($('wechatBotLogs').children.length, 1);
   assert.equal($('wechatBotLogs').children[0].children[2].textContent, '发送结果未知');
   await window.refreshWechatBot();
-  assert.deepEqual(calls, ['status', 'conversation', 'logs', 'status']);
+  assert.deepEqual(calls, ['status', 'conversation', 'logs', 'scopes', 'status']);
   $('wechatBotOpenPage').onclick();
-  assert.deepEqual(page, ['wechat-bot']);
+  assert.deepEqual(page, ['api:bot']);
   const html = read('index.html');
-  assert.match(html, /data-page="wechat-bot"/);
+  assert.match(html, /aria-controls="accessBot"/);
   assert.doesNotMatch(html, /wechatBot(?:Compose|Prompt|Demo)|模拟发送/);
-  assert.ok(html.indexOf('id="wechatBotCard"') < html.indexOf('id="wechatBotLogs"'));
-  assert.ok(html.indexOf('id="wechatBotLogs"') < html.indexOf('id="wechatBotTranscript"'));
+  assert.ok(html.indexOf('id="wechatBotCard"') < html.indexOf('id="wechatBotTranscript"'));
+  assert.ok(html.indexOf('id="wechatBotTranscript"') < html.indexOf('id="wechatBotLogs"'));
   assert.equal([...html.matchAll(/id="wechatBotPolicies"/g)].length, 1);
+});
+
+test('access center restores its last tab and refreshes only the selected panel on entry', () => {
+  const { $ } = createFakeDom();
+  const calls = [];
+  const values = new Map();
+  const window = { localStorage: { getItem: (key) => values.get(key), setItem: (key, value) => values.set(key, value) },
+    refreshWechatBot: () => calls.push('bot') };
+  const source = read('renderer.js');
+  const code = source.slice(source.indexOf('const accessTabKey ='), source.indexOf('function switchPage('));
+  const makeContext = () => vm.createContext({ $, window, fmtUptime: () => '1m', refreshApiSources: () => calls.push('reader'),
+    readerSkill: null, initReaderSkill: () => calls.push('skill') });
+  const first = makeContext();
+  vm.runInContext(`${code}\nselectAccessTab(activeAccessTab);`, first);
+  assert.deepEqual(calls, ['reader', 'skill']);
+  assert.equal($('accessBot').hidden, true);
+  vm.runInContext("selectAccessTab('bot');", first);
+  assert.equal($('accessReader').hidden, true);
+  assert.equal($('accessTabBot').tabIndex, 0);
+  vm.runInContext(`${code}\nselectAccessTab(activeAccessTab);`, makeContext());
+  assert.deepEqual(calls, ['reader', 'skill', 'bot', 'bot']);
+  assert.equal($('accessBot').hidden, false);
 });
 
 test('conversation exclusions load on demand, find inactive chats, and support direct and batch exclusion', async () => {

@@ -27,10 +27,9 @@
     <nav aria-label="工作台导航">
       <button class="nav-item active" data-page="chats" aria-current="page" title="会话" aria-label="会话"><svg viewBox="0 0 24 24" aria-hidden="true"><g class="nav-outline"><path d="M21 11.2c0 4.1-4 7.3-9 7.3-1.1 0-2.1-.1-3.1-.4L4.4 21l1-4.4C3.9 15.2 3 13.3 3 11.2 3 7.2 7 4 12 4s9 3.2 9 7.2Z"/></g><path class="nav-solid" fill-rule="evenodd" d="M21.5 11.2c0 4.4-4.2 7.8-9.5 7.8-1 0-2-.1-2.9-.4l-4.6 2.8.9-4.5c-1.8-1.5-2.9-3.5-2.9-5.7C2.5 6.9 6.7 3.5 12 3.5s9.5 3.4 9.5 7.7Z"/></svg><span class="nav-badge" id="conversationNavCount" aria-hidden="true" hidden></span></button>
       <button class="nav-item" data-page="assistant" title="智能" aria-label="智能"><svg viewBox="0 0 24 24" aria-hidden="true"><g class="nav-outline"><path d="M11 3.5 13 8.5 18 10.5 13 12.5 11 17.5 9 12.5 4 10.5 9 8.5Z"/><path d="M18.5 15.5 19.4 17.6 21.5 18.5 19.4 19.4 18.5 21.5 17.6 19.4 15.5 18.5 17.6 17.6Z"/></g><path class="nav-solid" d="M11 3.2 13.2 8.3 18.3 10.5 13.2 12.7 11 17.8 8.8 12.7 3.7 10.5 8.8 8.3ZM18.5 15.1 19.6 17.4 21.9 18.5 19.6 19.6 18.5 21.9 17.4 19.6 15.1 18.5 17.4 17.4Z"/></svg><span class="nav-badge" id="assistantNavCount" aria-hidden="true" hidden></span></button>
-      <button class="nav-item" data-page="wechat-bot" title="微信机器人" aria-label="微信机器人"><svg viewBox="0 0 24 24" aria-hidden="true"><g class="nav-outline"><rect x="3.5" y="6" width="17" height="13" rx="4"/><path d="M12 3v3m-4 6h.1m7.8 0h.1M9 16h6"/></g><path class="nav-solid" fill-rule="evenodd" d="M11 5V3h2v2h3.5a5 5 0 0 1 5 5v5a5 5 0 0 1-5 5h-9a5 5 0 0 1-5-5v-5a5 5 0 0 1 5-5H11Zm-3 5.5a1.25 1.25 0 1 0 0 2.5 1.25 1.25 0 0 0 0-2.5Zm8 0a1.25 1.25 0 1 0 0 2.5 1.25 1.25 0 0 0 0-2.5ZM9 15.5V17h6v-1.5H9Z"/></svg></button>
       <button class="nav-item" data-page="storage" title="空间" aria-label="空间"><svg viewBox="0 0 24 24" aria-hidden="true"><g class="nav-outline"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M3 13h18m-5 3h2"/></g><path class="nav-solid" fill-rule="evenodd" d="M5.5 4.5h13a3 3 0 0 1 3 3v9a3 3 0 0 1-3 3h-13a3 3 0 0 1-3-3v-9a3 3 0 0 1 3-3ZM4 12.5v1.4h16v-1.4H4Zm11.2 3.1v1.4h3.3v-1.4h-3.3Z"/></svg></button>
       <button class="nav-item" data-page="tasks" title="任务" aria-label="任务"><svg viewBox="0 0 24 24" aria-hidden="true"><g class="nav-outline"><path d="M9 5H5v15h14V5h-4m-6 0a3 3 0 0 1 6 0v2H9zm-1 7 1.5 1.5L13 10m-5 7h8"/></g><path class="nav-solid" fill-rule="evenodd" d="M8.5 4a3.6 3.6 0 0 1 7 0H18a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Zm1.5 1.5v1h4v-1a2 2 0 0 0-4 0Zm-1 8.4 1.2 1.1 3.7-3.7-1.1-1.1-2.6 2.5-.9-.9-1.1 1.1zm-1 3.3v1.4h8v-1.4z"/></svg><span class="nav-badge" id="exportTaskBadge" hidden>0</span></button>
-      <button class="nav-item" data-page="api" title="API" aria-label="API"><svg viewBox="0 0 24 24" aria-hidden="true"><g class="nav-outline"><path d="M12 3v3"/><circle cx="12" cy="3" r="1"/><rect x="4" y="6.5" width="16" height="12.5" rx="4"/><path d="M9 12.5v1.5m6-1.5v1.5M2.5 11v3.5M21.5 11v3.5"/></g><path class="nav-solid" fill-rule="evenodd" d="M12 2a1.6 1.6 0 0 1 1 2.85V6h3a4.5 4.5 0 0 1 4.5 4.5v4A4.5 4.5 0 0 1 16 19H8a4.5 4.5 0 0 1-4.5-4.5v-4A4.5 4.5 0 0 1 8 6h3V4.85A1.6 1.6 0 0 1 12 2ZM9.25 11.4a1.15 1.15 0 0 0-1.15 1.15v1.2a1.15 1.15 0 1 0 2.3 0v-1.2a1.15 1.15 0 0 0-1.15-1.15Zm5.5 0a1.15 1.15 0 0 0-1.15 1.15v1.2a1.15 1.15 0 1 0 2.3 0v-1.2a1.15 1.15 0 0 0-1.15-1.15ZM2.7 10.5v4.5a.9.9 0 0 1-1.8 0v-4.5a.9.9 0 0 1 1.8 0Zm20.4 0v4.5a.9.9 0 0 1-1.8 0v-4.5a.9.9 0 0 1 1.8 0Z"/></svg></button>
+      <button class="nav-item" data-page="api" title="接入" aria-label="接入"><svg viewBox="0 0 24 24" aria-hidden="true"><g class="nav-outline"><path d="M12 3v3"/><circle cx="12" cy="3" r="1"/><rect x="4" y="6.5" width="16" height="12.5" rx="4"/><path d="M9 12.5v1.5m6-1.5v1.5M2.5 11v3.5M21.5 11v3.5"/></g><path class="nav-solid" fill-rule="evenodd" d="M12 2a1.6 1.6 0 0 1 1 2.85V6h3a4.5 4.5 0 0 1 4.5 4.5v4A4.5 4.5 0 0 1 16 19H8a4.5 4.5 0 0 1-4.5-4.5v-4A4.5 4.5 0 0 1 8 6h3V4.85A1.6 1.6 0 0 1 12 2ZM9.25 11.4a1.15 1.15 0 0 0-1.15 1.15v1.2a1.15 1.15 0 1 0 2.3 0v-1.2a1.15 1.15 0 0 0-1.15-1.15Zm5.5 0a1.15 1.15 0 0 0-1.15 1.15v1.2a1.15 1.15 0 1 0 2.3 0v-1.2a1.15 1.15 0 0 0-1.15-1.15ZM2.7 10.5v4.5a.9.9 0 0 1-1.8 0v-4.5a.9.9 0 0 1 1.8 0Zm20.4 0v4.5a.9.9 0 0 1-1.8 0v-4.5a.9.9 0 0 1 1.8 0Z"/></svg></button>
       <button class="nav-item" data-page="logs" title="日志" aria-label="日志"><svg viewBox="0 0 24 24" aria-hidden="true"><g class="nav-outline"><path d="M5 3h10l4 4v14H5Zm10 0v5h4M8 11h8m-8 4h8m-8 3h5"/></g><path class="nav-solid" fill-rule="evenodd" d="M6 2.5h9.6L20 7v13a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 20V4.5a2 2 0 0 1 2-2Zm8.5 2V8h3.4l-3.4-3.5ZM8 10.5v1.4h8v-1.4H8Zm0 3.5v1.4h8V14H8Zm0 3.5v1.4h5v-1.4H8Z"/></svg></button>
       <button class="nav-item" data-page="settings" title="设置" aria-label="设置"><svg viewBox="0 0 24 24" aria-hidden="true"><g class="nav-outline"><path d="M3 6h4m4 0h10M3 12h10m4 0h4M3 18h5m4 0h9M7 4h4v4H7zm6 6h4v4h-4zm-5 6h4v4H8z"/></g><path class="nav-solid" fill-rule="evenodd" d="M3 5.15h3V4a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v1.15h10v1.7H11V8a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V6.85H3Zm0 6h9V10a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v1.15h4v1.7h-4V14a1 1 0 0 1-1 1h-3a1 1 0 0 1-1-1v-1.15H3Zm0 6h4V16a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v1.15h9v1.7h-9V20a1 1 0 0 1-1 1H8a1 1 0 0 1-1-1v-1.15H3Z"/></svg></button>
     </nav>
@@ -401,11 +400,19 @@
     </section>
 
     <!-- API -->
-    <section class="page workspace-page" id="page-api">
+    <section class="page workspace-page" id="page-api" aria-labelledby="accessCenterTitle">
       <header class="workspace-header" data-window-drag>
-        <div><h2>ChatsHub Reader</h2><p class="page-lede">让本机或可信内网中的 Agent 查询已授权的微信与 WhatsApp 会话。</p></div>
-        <span class="api-page-scope">V2 / 只读</span>
+        <div><h2 id="accessCenterTitle">接入中心</h2><p class="page-lede">管理外部工具的只读访问，以及微信机器人的连接与授权。</p></div>
       </header>
+      <div class="access-tabs" id="accessTabs" role="tablist" aria-label="接入方式">
+        <button type="button" role="tab" id="accessTabReader" aria-selected="true" aria-controls="accessReader">Reader / API</button>
+        <button type="button" role="tab" id="accessTabBot" aria-selected="false" aria-controls="accessBot" tabindex="-1">微信机器人</button>
+      </div>
+      <section class="access-pane" id="accessReader" role="tabpanel" aria-labelledby="accessTabReader" tabindex="0">
+        <div class="access-reader-heading">
+          <div><h3>ChatsHub Reader</h3><p class="hint">让本机或可信内网中的 Agent 查询已授权的微信与 WhatsApp 会话。</p></div>
+          <span class="api-page-scope">V2 / 只读</span>
+        </div>
       <div class="workspace-body api-layout" data-workspace-scroll>
         <div class="api-main">
           <section class="agent-guide-card" aria-labelledby="apiReaderTitle">
@@ -612,6 +619,56 @@
           </section>
         </aside>
       </div>
+      </section>
+      <section class="access-pane bot-page" id="accessBot" role="tabpanel" aria-labelledby="accessTabBot" tabindex="0" hidden>
+        <header class="bot-page-heading">
+          <div><h2 id="wechatBotTitle">微信机器人助手</h2><p class="hint">管理微信机器人接入、权限和运行记录。对话请在微信中进行。</p></div>
+          <span class="bot-status" id="wechatBotStatus" role="status">尚未连接</span>
+        </header>
+        <div class="bot-workspace" data-workspace-scroll>
+          <div class="bot-main">
+            <section class="bot-panel bot-settings" id="wechatBotCard" aria-labelledby="wechatBotSetupTitle">
+              <h3 id="wechatBotSetupTitle">连接微信</h3>
+              <p class="hint" id="wechatBotConnectionState">用微信扫码并在手机上确认。</p>
+              <div class="actions"><button type="button" class="primary" id="wechatBotConnect">扫码登录微信机器人</button><button type="button" id="wechatBotResume" hidden>恢复连接</button><button type="button" id="wechatBotDisconnect" class="quiet" hidden>断开并清除授权</button></div>
+              <div class="bot-scan" id="wechatBotScan" hidden><img id="wechatBotQr" width="176" height="176" alt="微信机器人连接二维码" hidden><div><p>用微信扫一扫，在手机上确认。</p><button type="button" id="wechatBotCancel" class="quiet" hidden>取消扫码</button></div></div>
+              <div class="actions"><button type="button" id="wechatBotTest" hidden>发送测试通知</button></div>
+              <p id="wechatBotDelivery" class="hint" role="status"></p>
+            </section>
+            <section class="bot-panel" aria-labelledby="wechatBotRecordsTitle">
+              <div class="bot-panel-heading"><div><h3 id="wechatBotRecordsTitle">收发记录</h3><p class="hint">只读 · 本次运行 · 请从手机微信发送消息。</p></div></div>
+              <div class="bot-transcript" id="wechatBotTranscript" role="log" aria-label="机器人消息收发记录"><p class="hint">连接微信机器人后，收发记录会在这里显示。</p></div>
+            </section>
+            <section class="bot-panel" aria-labelledby="wechatBotLogsTitle">
+              <div class="bot-panel-heading"><div><h3 id="wechatBotLogsTitle">运行监控</h3><p class="hint">查看连接、权限和投递状态，不含凭据或消息正文。</p></div>
+                <label class="bot-log-filter">来源 <select id="wechatBotLogFilter"><option value="all">全部</option><option value="connection">微信连接</option><option value="access">接收人与权限</option><option value="message">消息处理</option><option value="push">待办推送</option></select></label></div>
+              <ol class="bot-logs" id="wechatBotLogs" aria-label="机器人运行日志"><li class="hint">暂无运行日志。</li></ol>
+            </section>
+          </div>
+          <aside class="bot-side" aria-label="能力与权限">
+            <section class="bot-panel bot-settings" aria-labelledby="wechatBotCapabilities"><h3 id="wechatBotCapabilities">机器人能力</h3><p class="hint">在微信私聊机器人，可自由对话、查询工作台待办，或总结已授权的聊天。符合条件的新待办也可主动推送。</p><p class="hint" id="wechatBotModelState" hidden></p></section>
+            <section class="bot-panel bot-settings" aria-labelledby="wechatBotPolicyTitle">
+              <h3 id="wechatBotPolicyTitle">权限与会话范围</h3>
+              <p id="wechatBotPolicyLocked" class="hint">绑定接收人后，可分别开启微信里的对话、通知与查询。</p>
+              <form class="bot-setup-fields" id="wechatBotPolicies" hidden>
+                <h4>允许机器人向此接收人提供</h4>
+                <label class="bot-policy-row"><span>自由对话<small class="hint">不自动开放本机数据</small></span><input type="checkbox" class="toggle-switch" role="switch" id="wechatBotChat"></label>
+                <label class="bot-policy-row"><span>推送新待办<small class="hint">仅标题和截止时间，不补发历史待办</small></span><input type="checkbox" class="toggle-switch" role="switch" id="wechatBotPush"></label>
+                <label class="bot-policy-row"><span>查询工作台待办</span><input type="checkbox" class="toggle-switch" role="switch" id="wechatBotWorkbench"></label>
+                <label class="bot-policy-row"><span>查询聊天历史</span><input type="checkbox" class="toggle-switch" role="switch" id="wechatBotHistory"></label>
+                <label class="bot-policy-row"><span>允许外部模型<small class="hint">仅向已配置的 HTTPS 模型提供必要片段</small></span><input type="checkbox" class="toggle-switch" role="switch" id="wechatBotCloud"></label>
+                <div class="section-heading bot-scope-heading"><div><strong>允许查询与披露的会话</strong><p class="hint">只显示并查询你选择的会话。</p></div><button type="button" id="wechatBotLoadScopes" class="quiet">刷新会话</button></div>
+                <div class="bot-scope-tools"><input type="search" id="wechatBotSearch" aria-label="搜索可授权会话" placeholder="搜索会话名称或 ID"><select id="wechatBotScopeSource" aria-label="筛选来源"><option value="all">全部来源</option><option value="wechat">微信</option><option value="whatsapp">WhatsApp</option></select><select id="wechatBotScopeKind" aria-label="筛选类型"><option value="all">全部类型</option><option value="group">群聊</option><option value="contact">联系人</option><option value="channel">频道</option></select><button type="button" id="wechatBotScopeOnly" aria-pressed="false">只看已选</button></div>
+                <div id="wechatBotScopeSelected" class="bot-scope-selected" aria-label="已选会话" hidden></div>
+                <div class="blacklist-results bot-scope-list" id="wechatBotScopes" role="group" aria-label="可授权会话"></div>
+                <div class="bot-scope-footer"><span id="wechatBotScopeCount" class="hint" role="status"></span><div class="actions"><button type="button" id="wechatBotScopePrev">上一页</button><button type="button" id="wechatBotScopeNext">下一页</button></div></div>
+                <div class="actions"><button type="submit" class="primary">保存机器人权限</button></div>
+              </form>
+              <p id="wechatBotFeedback" class="hint" role="status"></p>
+            </section>
+          </aside>
+        </div>
+      </section>
     </section>
 
     <!-- 日志 -->
@@ -720,53 +777,6 @@
     </section>
 
     <!-- 设置 -->
-    <section class="page workspace-page bot-page" id="page-wechat-bot" aria-labelledby="wechatBotTitle">
-      <header class="bot-page-heading" data-window-drag>
-        <div><h2 id="wechatBotTitle">微信机器人助手</h2><p class="hint">管理微信机器人接入、权限和运行记录。对话请在微信中进行。</p></div>
-        <span class="bot-status" id="wechatBotStatus" role="status">尚未连接</span>
-      </header>
-      <div class="bot-workspace" data-workspace-scroll>
-        <div class="bot-config" aria-label="连接和权限">
-          <section class="bot-panel bot-settings" id="wechatBotCard" aria-labelledby="wechatBotSetupTitle">
-            <h3 id="wechatBotSetupTitle">连接与接收人</h3>
-            <p class="hint" id="wechatBotConnectionState">扫码连接机器人，再绑定自己的微信。</p>
-            <div class="actions"><button type="button" class="primary" id="wechatBotConnect">扫码连接</button><button type="button" id="wechatBotCancel" class="quiet" hidden>取消扫码</button><button type="button" id="wechatBotResume" hidden>恢复连接</button><button type="button" id="wechatBotDisconnect" class="quiet" hidden>断开并清除授权</button></div>
-            <img id="wechatBotQr" width="240" height="240" alt="微信机器人连接二维码" hidden>
-            <div class="actions"><button type="button" id="wechatBotPair" hidden>生成接收人绑定码</button><button type="button" id="wechatBotConfirm" class="primary" hidden>确认手机接收人</button><button type="button" id="wechatBotTest" hidden>发送测试通知</button></div>
-            <p id="wechatBotPairNote" class="hint" role="status"></p>
-            <p id="wechatBotDelivery" class="hint" role="status"></p>
-          </section>
-          <section class="bot-panel bot-settings" aria-labelledby="wechatBotPolicyTitle">
-            <h3 id="wechatBotPolicyTitle">权限与会话范围</h3>
-            <p id="wechatBotPolicyLocked" class="hint">绑定接收人后，可分别开启微信里的对话、通知与查询。</p>
-            <form class="bot-setup-fields" id="wechatBotPolicies" hidden>
-              <h4>允许机器人向此接收人提供</h4>
-              <label><input type="checkbox" id="wechatBotChat"><span>自由对话 <small class="hint">可寒暄、讨论或帮你起草文字，不自动开放本机数据</small></span></label>
-              <label><input type="checkbox" id="wechatBotPush"><span>推送新待办 <small class="hint">仅标题和截止时间</small></span></label>
-              <label><input type="checkbox" id="wechatBotWorkbench"> 查询工作台待办</label>
-              <label><input type="checkbox" id="wechatBotHistory"> 自然语言查询聊天历史</label>
-              <label><input type="checkbox" id="wechatBotCloud"> 允许已配置的 HTTPS 模型及备用模型处理对话和获准查询的必要片段</label>
-              <div class="section-heading bot-scope-heading"><strong>允许查询与披露的会话</strong><button type="button" id="wechatBotLoadScopes" class="quiet">加载会话</button></div>
-              <p class="hint">未勾选的会话不会被查询。待办的全部来源证据均须获得授权。</p>
-              <input type="search" id="wechatBotSearch" aria-label="搜索可授权会话" placeholder="搜索会话名称" hidden>
-              <div class="blacklist-results bot-scope-list" id="wechatBotScopes" hidden></div>
-              <div class="actions"><button type="submit" class="primary">保存机器人权限</button></div>
-            </form>
-            <p id="wechatBotFeedback" class="hint" role="status"></p>
-          </section>
-        </div>
-        <section class="bot-panel" aria-labelledby="wechatBotLogsTitle">
-          <div class="bot-panel-heading"><div><h3 id="wechatBotLogsTitle">运行日志</h3><p class="hint">记录连接、授权和投递状态，不含凭据、绑定码或消息正文。</p></div>
-            <label class="bot-log-filter">来源 <select id="wechatBotLogFilter"><option value="all">全部</option><option value="connection">微信连接</option><option value="access">接收人与权限</option><option value="message">消息处理</option></select></label></div>
-          <ol class="bot-logs" id="wechatBotLogs" aria-label="机器人运行日志"><li class="hint">暂无运行日志。</li></ol>
-        </section>
-        <section class="bot-panel" aria-labelledby="wechatBotRecordsTitle">
-          <div class="bot-panel-heading"><div><h3 id="wechatBotRecordsTitle">收发记录</h3><p class="hint">仅显示本次运行的真实消息，不写入磁盘。请在微信私聊机器人。</p></div></div>
-          <div class="bot-transcript" id="wechatBotTranscript" role="log" aria-label="机器人消息收发记录"><p class="hint">绑定接收人后，收发记录会在这里显示。</p></div>
-        </section>
-      </div>
-    </section>
-
     <section class="page workspace-page" id="page-settings">
       <header class="workspace-header" data-window-drag><div><h2>设置</h2><p class="page-lede">管理外观、聊天连接、读取授权和 AI 模型</p></div></header>
       <div class="settings-shell" data-workspace-scroll>
@@ -1297,7 +1307,7 @@
               </section>
             </section>
 
-            <section class="settings-card integration-card"><div class="section-heading"><div><h3>微信机器人助手</h3><p class="hint">在独立页面管理连接、权限和运行记录。</p></div><button type="button" class="quiet" id="wechatBotOpenPage">打开助手</button></div></section>
+            <section class="settings-card integration-card"><div class="section-heading"><div><h3>微信机器人助手</h3><p class="hint">在接入中心管理连接、权限和运行记录。</p></div><button type="button" class="quiet" id="wechatBotOpenPage">打开微信机器人</button></div></section>
             <section class="settings-card integrations-shell-card" aria-labelledby="externalConnectorsTitle">
               <div class="section-heading">
                 <div><h3 id="externalConnectorsTitle">外部应用联动</h3><p class="hint">一次授权后，智能工作台可自动将研判后的真实事件写入对应应用，并在后续变更时自动补充进度备注。</p></div>

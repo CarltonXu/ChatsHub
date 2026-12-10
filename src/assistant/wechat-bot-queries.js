@@ -22,10 +22,12 @@ function createBotQueries({ sourceFor, listProposals, modelFor, infer, isExclude
       if (!source?.account || !source.connection) return [];
       const chats = await source.list().catch(() => []);
       return chats.filter((chat) => chat.id && !isExcluded(provider, chat.id)).map((chat) => ({ provider, account: source.account,
-        connection: source.connection, id: chat.id, name: chat.name || chat.id, key: scopeKey(provider, source.account, chat.id) }));
+        connection: source.connection, id: chat.id, name: chat.name || chat.id,
+        kind: chat.isGroup || /@(?:chatroom|g\.us)$/.test(chat.id) ? 'group' : /^gh_/.test(chat.id) || /@newsletter$/.test(chat.id) ? 'channel' : 'contact',
+        key: scopeKey(provider, source.account, chat.id) }));
     }));
     catalog = all.flat().filter(stillCurrent);
-    return catalog.map(({ key, name, provider }) => ({ key, name, provider }));
+    return catalog.map(({ key, name, provider, id, kind }) => ({ key, id, name, provider, kind }));
   }
   function authorize(proposal, settings) {
     const scopes = allowed(settings);
@@ -36,7 +38,7 @@ function createBotQueries({ sourceFor, listProposals, modelFor, infer, isExclude
         && !isExcluded(entry.provider, entry.chatId) && scopes.has(scopeKey(entry.provider, source.account, entry.chatId));
     });
   }
-  async function answer(question, settings, memory, signal, dialogue = []) {
+  async function answer(question, settings, memory, signal, dialogue = [], report = () => {}) {
     const guard = () => signal.throwIfAborted();
     guard();
     const prompt = normalized(question).trim();
@@ -57,7 +59,7 @@ function createBotQueries({ sourceFor, listProposals, modelFor, infer, isExclude
       let decision;
       try { decision = JSON.parse(raw); } catch {}
       route = decision?.route;
-      if (route === 'chat' && text(decision.answer, 1500)) return { text: text(decision.answer, 1500), conversational: true };
+      if (route === 'chat' && text(decision.answer, 1500)) { report('自由对话已生成回复，未读取本机会话。'); return { text: text(decision.answer, 1500), conversational: true }; }
       if (!['workbench', 'history'].includes(route)) return { text: '这次没能生成回复，能再说一次吗？' };
     }
     if (route === 'workbench' || /^(?:请问|帮我看看|我的|我还有哪些|我有哪些|我有什么|今天有哪些|有哪些|还有哪些|今天的|还有什么|有啥|还有|今天|最近的|未完成的|查看|列出|有什么|还需要)?\s*(?:未完成的)?(?:待办|待办事项|跟进事项|需要跟进的事项)[\s？?。！!]*$/u.test(question)) {
@@ -65,6 +67,7 @@ function createBotQueries({ sourceFor, listProposals, modelFor, infer, isExclude
       const proposals = await listProposals(); guard();
       const rows = proposals.filter((proposal) => TODO_KINDS.has(proposal.kind) && ['pending', 'progressing', 'approved', 'auto_executed'].includes(proposal.status)
         && authorize(proposal, settings)).slice(0, 10);
+      report(`工作台查询：返回 ${rows.length} 项获准待办。`);
       return { text: rows.length ? `授权范围内的未完成待办：\n${rows.map((item) => `• ${text(item.title, 130)}（${item.status === 'pending' ? '待确认' : '跟进中'}）`).join('\n')}`
         : '当前授权范围内没有找到可显示的未完成待办。', current: () => rows.every((row) => authorize(row, settings)) };
     }
@@ -127,10 +130,11 @@ function createBotQueries({ sourceFor, listProposals, modelFor, infer, isExclude
     guard();
     const current = () => pages.every(({ row }) => stillCurrent(row));
     if (!pages.length || !current()) return { text: '已授权会话暂时无法读取，请检查数据源连接后重试。' };
-    const evidence = pages.flatMap(({ row, messages }) => messages.filter((message) => message.timestamp >= from && message.timestamp < until
+    const matches = pages.flatMap(({ row, messages }) => messages.filter((message) => message.timestamp >= from && message.timestamp < until
       && typeof message.body === 'string' && message.body.trim() && (!keyword || normalized(message.body).includes(keyword)))
-      .slice(-24).map((message) => ({ row, timestamp: message.timestamp, text: text(message.body, 450) })))
-      .sort((left, right) => right.timestamp - left.timestamp).slice(0, 24);
+      .map((message) => ({ row, timestamp: message.timestamp, text: text(message.body, 450) })));
+    const evidence = matches.sort((left, right) => right.timestamp - left.timestamp).slice(0, 24);
+    report(`历史查询：尝试 ${targets.length} 个授权会话，成功读取 ${pages.length} 个，命中 ${matches.length} 条，送入模型 ${evidence.length} 条。`);
     const date = (seconds) => new Date(seconds * 1000).toLocaleDateString('zh-CN');
     const coverage = `范围：${target ? target.name : `已读取 ${pages.length} 个授权会话${eligible.length > targets.length ? `（最多查 ${TOPIC_SCOPE_LIMIT} 个）` : ''}`} · ${date(from)} 至 ${date(until - 1)}（本机样本，非完整历史）`;
     if (!evidence.length) return { text: `${keyword ? `在已读样本中未找到「${keyword}」相关消息。可换个关键词或指定会话再试。` : '此范围内没有读到可总结的文字消息。'}\n${coverage}`, current };
@@ -140,6 +144,7 @@ function createBotQueries({ sourceFor, listProposals, modelFor, infer, isExclude
     let result;
     try { result = JSON.parse(raw); } catch {}
     const refs = [...new Set(Array.isArray(result?.refs) ? result.refs : [])].filter((index) => Number.isInteger(index) && evidence[index - 1]).slice(0, 5);
+    report(`模型结果：引用 ${refs.length} 条有效证据。`);
     return { text: refs.length && text(result?.answer, 1050)
       ? `${text(result.answer, 1050)}\n\n依据：${[...new Set(refs.map((index) => `${evidence[index - 1].row.name} · ${date(evidence[index - 1].timestamp)}`))].join('、')}\n${coverage}`
       : `已读样本不足以给出有依据的回答。\n${coverage}`, current,

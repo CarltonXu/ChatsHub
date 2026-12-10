@@ -34,8 +34,8 @@ assert.match(css,/\.chat-workspace \{ grid-template-columns: minmax\(0,1fr\); \}
 
 const rail = html.match(/<nav aria-label="工作台导航">([\s\S]*?)<\/nav>/)[1];
 const railNames = [...rail.matchAll(/<button class="nav-item(?: active)?"[^>]*title="([^"]+)" aria-label="\1">/g)].map(([, name]) => name);
-assert.deepEqual(railNames,['会话','智能','微信机器人','空间','任务','API','日志','设置']);
-assert.doesNotMatch(rail,/<span>(?:会话|智能|空间|任务|API|日志|设置)<\/span>/);
+assert.deepEqual(railNames,['会话','智能','空间','任务','接入','日志','设置']);
+assert.doesNotMatch(rail,/<span>(?:会话|智能|空间|任务|接入|日志|设置)<\/span>/);
 assert.match(rail,/class="nav-badge" id="exportTaskBadge"/);
 assert.match(rail,/class="nav-badge" id="assistantNavCount"/);
 assert.match(rail,/class="nav-badge" id="conversationNavCount"/);
@@ -166,7 +166,11 @@ const wechatSettings = html.slice(html.indexOf('id="wxAdvanced"'), html.indexOf(
 for (const id of ['wxAccountSettingsTitle','wxDbKeySettingsTitle','wxMediaSettingsTitle']) assert.ok(wechatSettings.includes(`id="${id}"`));
 assert.match(html,/id="waAdvanced"[\s\S]+?id="chkWebCache"[\s\S]+?id="wxConfig"/);
 assert.match(html,/data-settings-panel="api" hidden[\s\S]+?id="btnSettingsWaShare"[\s\S]+?id="btnSettingsWxShare"[\s\S]+?id="apiHostSelect"/);
-assert.match(html,/id="page-api"[\s\S]+?<h2>ChatsHub Reader<\/h2><p class="page-lede">/);
+const accessPage = html.slice(html.indexOf('id="page-api"'), html.indexOf('id="page-logs"'));
+assert.match(accessPage, /<h2 id="accessCenterTitle">接入中心<\/h2>/);
+assert.match(accessPage, /id="accessReader" role="tabpanel"[\s\S]*<h3>ChatsHub Reader<\/h3>/);
+assert.match(accessPage, /id="accessBot" role="tabpanel"[^>]*hidden>[\s\S]*id="wechatBotCard"/);
+assert.doesNotMatch(rail, /data-page="wechat-bot"/);
 assert.doesNotMatch(html.slice(html.indexOf('id="page-api"'),html.indexOf('id="page-logs"')), /id="apiHostSelect"/);
 assert.match(html,/<input type="checkbox" id="chkAutoLaunch" class="toggle-switch" role="switch"[^>]*aria-describedby="autoLaunchDescription"/);
 assert.match(css,/input\.toggle-switch:checked/);

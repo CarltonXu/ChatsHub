@@ -264,7 +264,31 @@ function formatMessageText(text, mentions = []) {
 }
 
 // ---- 页面切换 ---------------------------------------------------------------
-function switchPage(page, { automatic = false } = {}) {
+const accessTabKey = 'chatshub.access.tab';
+const accessTabs = { reader: ['accessTabReader', 'accessReader'], bot: ['accessTabBot', 'accessBot'] };
+let activeAccessTab = 'reader';
+try { if (window.localStorage.getItem(accessTabKey) === 'bot') activeAccessTab = 'bot'; } catch { /* Use the default tab. */ }
+
+function selectAccessTab(tab, { focus = false } = {}) {
+  if (!Object.hasOwn(accessTabs, tab)) return;
+  activeAccessTab = tab;
+  try { window.localStorage.setItem(accessTabKey, tab); } catch { /* Keep the selection in this window. */ }
+  for (const [key, [buttonId, paneId]] of Object.entries(accessTabs)) {
+    const selected = key === tab;
+    $(buttonId).setAttribute('aria-selected', String(selected));
+    $(buttonId).tabIndex = selected ? 0 : -1;
+    $(paneId).hidden = !selected;
+  }
+  if (focus) $(accessTabs[tab][0]).focus();
+  if (tab === 'bot') void window.refreshWechatBot?.();
+  else {
+    $('apiUptime').textContent = fmtUptime();
+    void refreshApiSources();
+    if (!readerSkill) void initReaderSkill();
+  }
+}
+
+function switchPage(page, { automatic = false, accessTab } = {}) {
   if (!automatic) startupMode = 'done';
   if(page!=='chats')stopWechatVoice?.();
   if (page !== currentPage) {
@@ -290,9 +314,8 @@ function switchPage(page, { automatic = false } = {}) {
     p.classList.toggle('active', p.id === `page-${page}`);
   });
   if (page === 'assistant') void window.refreshAssistantPage?.();
-  if (page === 'wechat-bot') void window.refreshWechatBot?.();
   if (page === 'storage') void ensureWechatStorage?.();
-  if (page === 'api') { $('apiUptime').textContent = fmtUptime(); void refreshApiSources(); if (!readerSkill) void initReaderSkill(); }
+  if (page === 'api') selectAccessTab(Object.hasOwn(accessTabs, accessTab) ? accessTab : activeAccessTab);
   if (page === 'chats' && typeof ensureWechatConversations === 'function') ensureWechatConversations();
   if (page === 'chats') { queueMicrotask(() => openFirstWhatsAppChat()); updateThreadJumps(); pollWhatsAppWorkspace(); }
   if (page === 'tasks' && typeof window.refreshExportTasks === 'function') void window.refreshExportTasks();
@@ -2038,6 +2061,18 @@ function bindEvents() {
   document.querySelectorAll('.nav-item[data-page]').forEach((b) => {
     b.onclick = () => switchPage(b.dataset.page);
   });
+  const accessTabNames = Object.keys(accessTabs);
+  for (const [tab, [buttonId]] of Object.entries(accessTabs)) {
+    $(buttonId).onclick = () => selectAccessTab(tab);
+    $(buttonId).onkeydown = (event) => {
+      const index = accessTabNames.indexOf(tab);
+      const next = { ArrowLeft: (index + accessTabNames.length - 1) % accessTabNames.length,
+        ArrowRight: (index + 1) % accessTabNames.length, Home: 0, End: accessTabNames.length - 1 }[event.key];
+      if (!Number.isInteger(next)) return;
+      event.preventDefault();
+      selectAccessTab(accessTabNames[next], { focus: true });
+    };
+  }
   window.bindGlobalShortcuts?.({ getCurrentPage: () => currentPage, switchPage });
 
   let chatSearchTimer = null;
@@ -2340,7 +2375,7 @@ function bindEvents() {
     } catch { notifyApp('未能更新 WhatsApp API 权限，请重试', 'error'); }
     finally { waApiAccessPending = false; renderWaApiAccess(latestStatus); }
   };
-  $('btnSettingsApi').onclick = () => switchPage('api');
+  $('btnSettingsApi').onclick = () => switchPage('api', { accessTab: 'reader' });
   $('btnApiManageAccess').onclick = $('btnWaManageApi').onclick = $('btnWxManageApi').onclick = () => {
     switchPage('settings');
     const tab = document.querySelector('[data-setting="api"]');

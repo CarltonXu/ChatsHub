@@ -1,7 +1,7 @@
 'use strict';
 
 const fs = require('node:fs');
-const { randomInt, randomUUID } = require('node:crypto');
+const { randomUUID } = require('node:crypto');
 const { setTimeout: pause } = require('node:timers/promises');
 const { botOrigin } = require('./wechat-bot-transport');
 
@@ -37,7 +37,7 @@ function openBotStorage(file, storage) {
 }
 
 function createWechatBot({ transport, storage, qrEncode, candidates, authorize, answer, modelFor, now = Date.now, pushDelay = 2500 }) {
-  let state, phase = 'disconnected', error = '', qr = '', pairing, login, loop, grants = new AbortController(), memory;
+  let state, phase = 'disconnected', error = '', qr = '', login, loop, grants = new AbortController(), memory;
   let replies = [], notices = [], timer, sending = false, lastDelivery, lastQuestion = -Infinity;
   let transcript = [], transcriptRevision = 0, dialogue = [], dialogueUntil = 0;
   let events = [], logRevision = 0;
@@ -63,13 +63,12 @@ function createWechatBot({ transport, storage, qrEncode, candidates, authorize, 
   function stop() {
     login?.abort(); login = undefined;
     loop?.abort(); loop = undefined;
-    pairing = undefined; qr = ''; invalidate(); phase = 'disconnected';
+    qr = ''; invalidate(); phase = 'disconnected';
   }
   function status() {
-    if (pairing?.expires <= now()) pairing = undefined;
     const settings = state?.settings || {};
     return { ok: true, phase, error, qr, loginPending: !!login, connected: !!state?.account, bound: !!state?.recipient,
-      settings, modelReady: !!modelFor?.(settings)?.primary, pairing: pairing ? { code: pairing.code, pending: !!pairing.candidate } : null,
+      settings, modelReady: !!modelFor?.(settings)?.primary, recipientReady: !!state?.recipient?.context,
       lastDelivery, transcriptRevision, logRevision };
   }
   async function connect() {
@@ -92,8 +91,13 @@ function createWechatBot({ transport, storage, qrEncode, candidates, authorize, 
         signal.throwIfAborted();
         if (next.status === 'confirmed') {
           if (!safeId(next.ilink_bot_id) || typeof next.bot_token !== 'string' || !/^[\x21-\x7e]{1,4096}$/.test(next.bot_token)) throw new Error('bot_login_unsupported');
-          save({ account: { id: next.ilink_bot_id, token: next.bot_token, origin: botOrigin(next.baseurl) }, cursor: '', seen: [], settings: {} });
+          const owner = safeId(next.ilink_user_id) ? next.ilink_user_id : null;
+          const sameOwner = owner && state?.account?.id === next.ilink_bot_id && state.recipient?.id === owner;
+          save({ account: { id: next.ilink_bot_id, token: next.bot_token, origin: botOrigin(next.baseurl) },
+            recipient: owner ? { id: owner, context: '' } : undefined, cursor: sameOwner ? state.cursor : '',
+            seen: sameOwner ? state.seen : [], settings: sameOwner ? state.settings : {}, notified: sameOwner ? state.notified : [] });
           log('connection', 'info', '扫码确认成功，开始连接消息通道。');
+          log('access', owner ? 'info' : 'warn', owner ? '已使用平台返回的扫码账号，无需再绑定。' : '平台未返回可验证的扫码账号，已关闭问答和推送。');
           login = undefined; qr = ''; lastDelivery = undefined; clearTranscript(); listen(); return;
         }
         if (next.status === 'expired') break;
@@ -149,45 +153,35 @@ function createWechatBot({ transport, storage, qrEncode, candidates, authorize, 
     return status();
   }
 
-  function startPairing() {
-    if (phase !== 'online') return { ok: false, error: '请先连接机器人。' };
-    pairing = { code: String(randomInt(10000000, 100000000)), issued: now(), expires: now() + 120_000 };
-    log('access', 'info', '等待接收人发送绑定消息。');
-    return status();
-  }
   function receive(message) {
     const text = clean((Array.isArray(message.item_list) ? message.item_list : [])
       .filter((item) => item?.type === 1).map((item) => clean(item.text_item?.text, 1000)).join('\n'), 1000);
     const context = clean(message.context_token, 4096);
     const sender = message.from_user_id;
     if (!text || !context) return;
-    if (pairing && pairing.expires > now() && !pairing.candidate && text === `绑定 ${pairing.code}`
-      && Number(message.create_time_ms) >= pairing.issued - 5000) {
-      pairing.candidate = { id: sender, context }; log('access', 'info', '已收到绑定请求，等待桌面确认。'); return;
-    }
     if (/^绑定\s+\d{8}$/.test(text)) return;
-    if (sender !== state.recipient?.id) return;
-    if (context !== state.recipient.context) persist({ recipient: { id: sender, context } });
+    if (!state.recipient?.id || sender !== state.recipient.id) return;
+    if (context !== state.recipient.context) {
+      const first = !state.recipient.context;
+      persist({ recipient: { ...state.recipient, context } });
+      if (first) log('access', 'info', '已收到扫码账号消息，通知投递已就绪。');
+    }
     if ((!state.settings.chat && !state.settings.workbench && !state.settings.history && !isCapabilityQuestion(text)) || now() - lastQuestion < 2500 || replies.length >= 8) return;
     recordMessage('in', 'question', text);
     log('message', 'info', '已接收绑定接收人的消息，等待处理。');
     lastQuestion = now(); replies.push({ text, enqueued: now(), signal: grants.signal }); void drain();
   }
-  function confirmPairing() {
-    if (!pairing?.candidate || pairing.expires <= now()) return { ok: false, error: '请先用自己的微信发送当前绑定码。' };
-    persist({ recipient: pairing.candidate, settings: {} }); pairing = undefined; invalidate(); clearTranscript();
-    log('access', 'info', '已确认接收人，等待配置权限。'); return status();
-  }
   async function configure(input) {
-    if (!state?.recipient) return { ok: false, error: '请先绑定接收人。' };
+    if (!state?.recipient || login) return { ok: false, error: '请先完成扫码并确认接收账号。' };
     const before = state;
-    const requested = Array.isArray(input?.scopes) ? [...new Set(input.scopes)].slice(0, 30) : [];
+    const requested = Array.isArray(input?.scopes) ? [...new Set(input.scopes)] : [];
+    if (requested.length > 500) return { ok: false, error: '最多授权 500 个会话，请减少选择后再保存。' };
     const allowed = requested.length ? await candidates() : [];
     if (state !== before && (state?.recipient?.id !== before.recipient.id || state.settings !== before.settings)) return { ok: false, error: '配置已改变，请重试。' };
-    if (state?.account !== before.account) return { ok: false, error: '机器人已切换，请重试。' };
+    if (state?.account !== before.account || login) return { ok: false, error: '机器人连接正在切换，请重试。' };
     const available = new Map((before.settings.scopes || []).map((item) => [item.key, item]));
     for (const item of allowed) available.set(item.key, item);
-    const scopes = requested.map((key) => available.get(key)).filter(Boolean).map(({ key, name, provider }) => ({ key, name, provider }));
+    const scopes = requested.map((key) => available.get(key)).filter(Boolean).map(({ key, id, name, provider, kind }) => ({ key, id, name, provider, kind }));
     if (scopes.length !== requested.length || (input?.history === true && !scopes.length)) return { ok: false, error: '请选择仍可用的授权会话。' };
     persist({ settings: { push: input?.push === true, chat: input?.chat === true, workbench: input?.workbench === true, history: input?.history === true,
       allowCloud: input?.allowCloud === true, scopes } });
@@ -198,19 +192,20 @@ function createWechatBot({ transport, storage, qrEncode, candidates, authorize, 
     const { account, recipient } = state || {};
     if (signal.aborted || phase !== 'online' || !recipient?.context) return false;
     const label = kind === 'test' ? '测试通知' : kind === 'notification' ? '待办通知' : '机器人回复';
+    const source = kind === 'notification' ? 'push' : 'message';
     try {
       await transport.send(account, recipient.id, recipient.context, clean(text, 1700), signal);
       if (!signal.aborted) {
         lastDelivery = { status: 'accepted', at: now() };
         recordMessage('out', kind, text, lastDelivery.status);
-        log('message', 'info', `${label}已被微信平台接受。`);
+        log(source, 'info', `${label}已被微信平台接受。`);
       }
       return !signal.aborted;
     } catch (failure) {
       if (!signal.aborted) {
         lastDelivery = { status: ['bot_rejected', 'bot_auth_failed'].includes(failure.message) ? 'failed' : 'unknown', error: errorText(failure), at: now() };
         recordMessage('out', kind, '', lastDelivery.status);
-        log('message', 'warn', `${label}：${lastDelivery.error}`);
+        log(source, 'warn', `${label}：${lastDelivery.error}`);
       }
       return false;
     }
@@ -226,12 +221,16 @@ function createWechatBot({ transport, storage, qrEncode, candidates, authorize, 
           if (request.signal.aborted || now() - request.enqueued > 120_000 || phase !== 'online') continue;
           let result;
           const recent = dialogueUntil > now() ? dialogue : [];
-          try { result = await answer(request.text, settings, memory, signal, recent); }
+          const started = now();
+          try { result = await answer(request.text, settings, memory, signal, recent, (message) => {
+            if (!signal.aborted) log('message', 'info', message);
+          }); }
           catch {
             if (!signal.aborted) log('message', 'warn', '未能生成回复，将尝试返回失败提示。');
             result = { text: '刚才没能完成回复，请稍后再试。' };
           }
           if (!signal.aborted && result?.text && (!result.current || result.current())) {
+            log('message', 'info', `回复处理完成，用时 ${Math.max(0, now() - started)} 毫秒。`);
             if (await deliver(result.text, signal, 'reply') && !signal.aborted) {
               if (result.conversational) {
                 dialogue = [...recent, { role: 'user', text: clean(request.text, 600) }, { role: 'assistant', text: clean(result.text, 800) }].slice(-8);
@@ -240,7 +239,10 @@ function createWechatBot({ transport, storage, qrEncode, candidates, authorize, 
             }
           }
         } else {
-          const batch = notices.splice(0, 8).filter(({ proposal, at }) => now() - at < 60_000 && authorize(proposal, state.settings));
+          const pending = notices.splice(0, 8);
+          const batch = pending.filter(({ proposal, at }) => phase === 'online' && now() - at < 60_000 && authorize(proposal, state.settings));
+          if (batch.length !== pending.length) log('push', 'warn', `投递前跳过 ${pending.length - batch.length} 项：已离线、过期或授权已变更。`);
+          if (batch.length) log('push', 'info', `将 ${batch.length} 项待办合并为一条通知。`);
           if (batch.length) await deliver(`ChatsHub · 新待办 ${batch.length} 项\n${batch.map(({ proposal }) => {
             const due = Date.parse(proposal.payload?.dueIso || '');
             return `• ${clean(proposal.title, 130)}${Number.isFinite(due) ? `（截止 ${new Date(due).toLocaleString('zh-CN')}）` : ''}`;
@@ -249,27 +251,43 @@ function createWechatBot({ transport, storage, qrEncode, candidates, authorize, 
       }
     } finally { sending = false; }
   }
-  function onInserted(items) {
-    if (!state?.settings.push || phase !== 'online' || !state.recipient?.context) return;
+  function onInserted(items, { diagnostic = false, backfill = false, bootstrap = false } = {}) {
+    if (!state?.settings.push) return;
+    if (diagnostic || backfill || bootstrap || phase !== 'online' || !state.recipient?.context) {
+      const reason = diagnostic ? '手动诊断' : backfill ? '补扫' : bootstrap ? '首次扫描' : phase !== 'online' ? '机器人未在线' : '扫码账号尚未发来消息';
+      log('push', 'info', `新增 ${items.length} 项，未推送：${reason}。`); return;
+    }
     const notified = new Set(state.notified || []);
-    const fresh = items.filter((item) => safeId(item.id) && !notified.has(item.id) && item.status === 'pending'
-      && TODO_KINDS.has(item.kind) && item.confidence >= 0.85 && authorize(item, state.settings)).slice(0, Math.max(0, 40 - notices.length));
+    const fresh = [], skipped = new Map();
+    for (const item of items) {
+      const reason = !safeId(item.id) || notified.has(item.id) ? '重复或无效' : item.status !== 'pending' || !TODO_KINDS.has(item.kind) ? '不是待确认待办'
+        : !(item.confidence >= 0.85) ? '低于置信度门槛' : !authorize(item, state.settings) ? '来源未授权或已断开'
+          : fresh.length + notices.length >= 40 ? '队列已满' : '';
+      if (reason) skipped.set(reason, (skipped.get(reason) || 0) + 1);
+      else { fresh.push(item); notified.add(item.id); }
+    }
+    const detail = [...skipped].map(([reason, count]) => `${reason} ${count} 项`).join('；');
+    if (detail) log('push', 'info', `新增 ${items.length} 项，跳过：${detail}。`);
     if (!fresh.length) return;
-    for (const item of fresh) notified.add(item.id);
     persist({ notified: [...notified].slice(-1000) });
     notices.push(...fresh.map((proposal) => ({ proposal, at: now() })));
+    log('push', 'info', `${fresh.length} 项新待办已排队。`);
     if (!timer) {
       lastDelivery = { status: 'queued', at: now() };
-      log('message', 'info', '新待办通知已排队。');
       timer = setTimeout(() => { timer = undefined; void drain(); }, pushDelay);
       timer.unref?.();
     }
   }
-  return { status, connect, listen, stop, startPairing, confirmPairing, configure, candidates, onInserted,
+  return { status, connect, listen, stop, configure, candidates, onInserted,
     conversation: () => ({ ok: true, revision: transcriptRevision, messages: transcript }),
     logs: () => ({ ok: true, revision: logRevision, entries: events.slice() }),
     cancelLogin() { if (login) { stop(); log('connection', 'info', '扫码已取消。'); } return status(); },
-    async test() { return await deliver('ChatsHub 测试通知 · 这条消息不包含聊天数据。', grants.signal, 'test') ? status() : { ok: false, error: lastDelivery?.error || '请先让机器人在线并绑定接收人。' }; },
+    async test() {
+      if (phase !== 'online') return { ok: false, error: '请先让机器人在线。' };
+      if (!state?.recipient?.context) return { ok: false, error: '请先用扫码账号给机器人发一条普通消息。' };
+      return await deliver('ChatsHub 测试通知 · 这条消息不包含聊天数据。', grants.signal, 'test') ? status()
+        : { ok: false, error: lastDelivery?.error || '此次通知未能确认投递。' };
+    },
     disconnect() { stop(); storage.forget(); state = undefined; error = ''; lastDelivery = undefined; clearTranscript(); log('connection', 'info', '机器人已断开，本机授权已清除。'); return status(); },
   };
 }

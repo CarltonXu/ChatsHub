@@ -12,16 +12,17 @@ async function until(predicate) {
   assert.fail('condition not reached');
 }
 
-test('bot connects, pairs explicitly, drops foreign and duplicate messages, and pushes only new authorized todos', async () => {
+test('bot uses the scanner identity, drops foreign and duplicate messages, and pushes only new authorized todos', async () => {
   let persisted, queued = [], calls = [], sent = [], cursor = 0, clock = Date.now();
   const dialogueInputs = [];
   let holdAnswer;
   const scope = { key: 'scope', name: '项目群', provider: 'wechat' };
+  const catalog = [scope, ...Array.from({ length: 35 }, (_, index) => ({ ...scope, key: `scope-${index}` }))];
   const bot = createWechatBot({
     storage: { load: () => persisted, save: (value) => { persisted = value; }, forget: () => { persisted = null; } },
     transport: {
       start: async () => ({ qrcode: 'ticket', qrcode_img_content: 'qr-value' }),
-      login: async () => ({ status: 'confirmed', ilink_bot_id: 'bot-a', bot_token: 'fixture-token', baseurl: 'https://ilinkai.weixin.qq.com' }),
+      login: async () => ({ status: 'confirmed', ilink_bot_id: 'bot-a', ilink_user_id: 'owner', bot_token: 'fixture-token', baseurl: 'https://ilinkai.weixin.qq.com' }),
       poll: async (_account, _cursor, signal) => {
         while (!queued.length) await wait(10, undefined, { signal });
         return { msgs: queued.splice(0), get_updates_buf: String(++cursor) };
@@ -29,7 +30,7 @@ test('bot connects, pairs explicitly, drops foreign and duplicate messages, and 
       send: async (_account, recipient, context, text) => { sent.push({ recipient, context, text }); },
     },
     qrEncode: async () => 'data:image/png;base64,AAA=', now: () => clock, pushDelay: 10,
-    candidates: async () => [scope], authorize: (proposal, settings) => proposal.allowed && settings.scopes.some((row) => row.key === scope.key),
+    candidates: async () => catalog, authorize: (proposal, settings) => proposal.allowed && settings.scopes.some((row) => row.key === scope.key),
     answer: async (question, settings, _memory, signal, dialogue) => {
       calls.push(question);
       if (holdAnswer) await holdAnswer;
@@ -45,14 +46,13 @@ test('bot connects, pairs explicitly, drops foreign and duplicate messages, and 
     await until(() => persisted?.account);
     queued.push(message('unbound', 'stranger', '我的待办'));
     await until(() => bot.status().phase === 'online');
-    const { code } = bot.startPairing().pairing;
-    assert.equal(bot.confirmPairing().ok, false);
-    queued.push(message('group', 'stranger', `绑定 ${code}`, { group_id: 'group-a' }), message('bind', 'owner', `绑定 ${code}`));
-    await until(() => bot.status().pairing?.pending);
-    assert.equal(bot.confirmPairing().bound, true);
+    assert.equal(bot.status().bound, true);
+    assert.equal(bot.status().recipientReady, false);
+    assert.equal((await bot.test()).ok, false);
     assert.equal(persisted.recipient.id, 'owner');
     assert.equal((await bot.configure({ history: true, scopes: [] })).ok, false);
-    await bot.configure({ workbench: true, push: true, scopes: [scope.key] });
+    await bot.configure({ workbench: true, push: true, scopes: catalog.map((item) => item.key) });
+    assert.equal(persisted.settings.scopes.length, catalog.length);
     assert.equal(JSON.stringify(bot.status()).includes(persisted.account.token), false);
     queued.push(message('foreign', 'stranger', '我的待办'), message('question', 'owner', '我的待办'), message('question', 'owner', '我的待办'));
     await until(() => sent.length === 1);
@@ -63,16 +63,19 @@ test('bot connects, pairs explicitly, drops foreign and duplicate messages, and 
     assert.doesNotMatch(JSON.stringify(conversation), /context-owner|stranger|绑定/);
     const logs = bot.logs();
     assert.ok(logs.entries.some((entry) => entry.source === 'connection' && /在线/.test(entry.message)));
-    assert.ok(logs.entries.some((entry) => entry.source === 'access' && /确认接收人/.test(entry.message)));
+    assert.ok(logs.entries.some((entry) => entry.source === 'access' && /扫码账号/.test(entry.message)));
     assert.ok(logs.entries.some((entry) => entry.source === 'message' && /微信平台接受/.test(entry.message)));
-    for (const secret of [code, persisted.account.token, 'context-owner', '我的待办', '授权回答']) assert.ok(!JSON.stringify(logs).includes(secret));
+    for (const secret of [persisted.account.token, 'context-owner', '我的待办', '授权回答']) assert.ok(!JSON.stringify(logs).includes(secret));
     const todo = { id: 'todo', allowed: true, kind: 'reminder_todo', confidence: 0.95, status: 'pending', title: '授权待办', summary: '不得发送原文' };
+    bot.onInserted([todo], { diagnostic: true });
     bot.onInserted([todo, { ...todo, id: 'private', allowed: false }]);
     bot.onInserted([todo]);
     await until(() => sent.length === 2);
     assert.match(sent[1].text, /授权待办/);
     assert.doesNotMatch(sent[1].text, /不得发送原文/);
     assert.deepEqual(persisted.notified, ['todo']);
+    assert.ok(bot.logs().entries.some((entry) => entry.source === 'push' && /手动诊断/.test(entry.message)));
+    assert.ok(bot.logs().entries.some((entry) => entry.source === 'push' && /来源未授权/.test(entry.message)));
     let finish;
     holdAnswer = new Promise((resolve) => { finish = resolve; });
     clock += 5000;
@@ -98,6 +101,35 @@ test('bot connects, pairs explicitly, drops foreign and duplicate messages, and 
     assert.deepEqual(dialogueInputs.at(-1), []);
     assert.equal(bot.disconnect().connected, false);
     assert.equal(persisted, null);
+  } finally { bot.stop(); }
+});
+
+test('a QR login without a verified scanner identity never adopts the first sender', async () => {
+  let state, delivered = false, polled = false;
+  const bot = createWechatBot({
+    storage: { load: () => null, save: (value) => { state = value; } },
+    transport: {
+      start: async () => ({ qrcode: 'fixture', qrcode_img_content: 'fixture' }),
+      login: async () => ({ status: 'confirmed', ilink_bot_id: 'bare-bot', bot_token: 'fixture-token' }),
+      poll: async (_account, _cursor, signal) => {
+        if (polled) return wait(10_000, undefined, { signal });
+        polled = true;
+        return { msgs: [{ message_id: 'stranger-msg', from_user_id: 'stranger', message_type: 1,
+          context_token: 'foreign-context', item_list: [{ type: 1, text_item: { text: '帮助' } }] }] };
+      },
+      send: async () => { delivered = true; },
+    },
+    qrEncode: async () => 'data:image/png;base64,AAA=',
+    answer: () => assert.fail('a stranger cannot reach the query handler'),
+  });
+  try {
+    await bot.connect();
+    await until(() => bot.status().phase === 'online');
+    assert.equal(state.recipient, undefined);
+    assert.equal(bot.status().bound, false);
+    assert.equal((await bot.configure({ chat: true })).ok, false);
+    assert.equal((await bot.test()).ok, false);
+    assert.equal(delivered, false);
   } finally { bot.stop(); }
 });
 

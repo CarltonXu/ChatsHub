@@ -2157,8 +2157,8 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
         }
 
         const { inserted } = await assistantStore.upsertProposals(trulyNew);
-        if (!force && !backfill && !bootstrap && inserted.length) {
-          try { onInserted?.(inserted); } catch { /* Notification failure must not affect saved workbench items. */ }
+        if (inserted.length) {
+          try { onInserted?.(inserted, { diagnostic: force, backfill, bootstrap }); } catch { /* Notification failure must not affect saved workbench items. */ }
         }
         trace.counts.inserted = inserted.length;
         trace.resultIds = [...new Set([...inserted.map((proposal) => proposal.id), ...changedMatterIds])];

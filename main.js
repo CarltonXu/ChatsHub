@@ -1166,7 +1166,7 @@ function registerIpc() {
       getWechat: () => wechat.current(),
       getWhatsapp: () => serviceState === 'ready' ? { service, readyAt: liveInfo?.readyAt, pushname: liveInfo?.me?.pushname, account: liveInfo?.me?.wid } : null,
       notify: (ev) => push('bridge:assistant-updated', ev),
-      onInserted: (items) => wechatBot?.onInserted(items),
+      onInserted: (items, context) => wechatBot?.onInserted(items, context),
     });
     proactiveEngine.startAutopilot();
     const initialRun = setTimeout(() => {
@@ -1183,7 +1183,7 @@ function registerIpc() {
     ['conversation', () => wechatBot.conversation()],
     ['logs', () => wechatBot.logs()],
     ['cancel', () => wechatBot.cancelLogin()],
-    ['resume', () => wechatBot.listen()], ['pair', () => wechatBot.startPairing()], ['confirm', () => wechatBot.confirmPairing()],
+    ['resume', () => wechatBot.listen()],
     ['scopes', async () => ({ ok: true, scopes: await wechatBot.candidates() })], ['configure', (data) => wechatBot.configure(data)],
     ['test', () => wechatBot.test()], ['disconnect', () => wechatBot.disconnect()],
   ]);

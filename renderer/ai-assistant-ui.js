@@ -1413,7 +1413,7 @@
     }
 
     if (byId('btnOpenIntegrations')) byId('btnOpenIntegrations').onclick = () => window.openIntegrationsSettings?.();
-    if (byId('btnOpenAgentSync')) byId('btnOpenAgentSync').onclick = () => { if (typeof switchPage === 'function') switchPage('api'); };
+    if (byId('btnOpenAgentSync')) byId('btnOpenAgentSync').onclick = () => { if (typeof switchPage === 'function') switchPage('api', { accessTab: 'reader' }); };
 
     const toggleShadowDrawer = async (forceOpen = null) => {
       const drawer = byId('assistantShadowDrawer');
