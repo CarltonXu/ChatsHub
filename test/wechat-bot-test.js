@@ -14,6 +14,7 @@ async function until(predicate) {
 
 test('bot connects, pairs explicitly, drops foreign and duplicate messages, and pushes only new authorized todos', async () => {
   let persisted, queued = [], calls = [], sent = [], cursor = 0, clock = Date.now();
+  const dialogueInputs = [];
   let holdAnswer;
   const scope = { key: 'scope', name: '项目群', provider: 'wechat' };
   const bot = createWechatBot({
@@ -29,10 +30,11 @@ test('bot connects, pairs explicitly, drops foreign and duplicate messages, and 
     },
     qrEncode: async () => 'data:image/png;base64,AAA=', now: () => clock, pushDelay: 10,
     candidates: async () => [scope], authorize: (proposal, settings) => proposal.allowed && settings.scopes.some((row) => row.key === scope.key),
-    answer: async (question, _settings, _memory, signal) => {
+    answer: async (question, settings, _memory, signal, dialogue) => {
       calls.push(question);
       if (holdAnswer) await holdAnswer;
       signal.throwIfAborted();
+      if (settings.chat) { dialogueInputs.push(dialogue); return { text: '自由对话回复', conversational: true }; }
       return { text: '授权回答' };
     },
   });
@@ -56,6 +58,14 @@ test('bot connects, pairs explicitly, drops foreign and duplicate messages, and 
     await until(() => sent.length === 1);
     assert.deepEqual(calls, ['我的待办']);
     assert.equal(sent[0].recipient, 'owner');
+    const conversation = bot.conversation();
+    assert.deepEqual(conversation.messages.map(({ direction, text }) => [direction, text]), [['in', '我的待办'], ['out', '授权回答']]);
+    assert.doesNotMatch(JSON.stringify(conversation), /context-owner|stranger|绑定/);
+    const logs = bot.logs();
+    assert.ok(logs.entries.some((entry) => entry.source === 'connection' && /在线/.test(entry.message)));
+    assert.ok(logs.entries.some((entry) => entry.source === 'access' && /确认接收人/.test(entry.message)));
+    assert.ok(logs.entries.some((entry) => entry.source === 'message' && /微信平台接受/.test(entry.message)));
+    for (const secret of [code, persisted.account.token, 'context-owner', '我的待办', '授权回答']) assert.ok(!JSON.stringify(logs).includes(secret));
     const todo = { id: 'todo', allowed: true, kind: 'reminder_todo', confidence: 0.95, status: 'pending', title: '授权待办', summary: '不得发送原文' };
     bot.onInserted([todo, { ...todo, id: 'private', allowed: false }]);
     bot.onInserted([todo]);
@@ -72,6 +82,20 @@ test('bot connects, pairs explicitly, drops foreign and duplicate messages, and 
     finish();
     await wait(30);
     assert.equal(sent.length, 2);
+    assert.deepEqual(bot.conversation().messages, []);
+    holdAnswer = null;
+    await bot.configure({ chat: true, scopes: [] });
+    const chat = async (id, prompt, total) => {
+      clock += 5000;
+      queued.push(message(id, 'owner', prompt));
+      await until(() => sent.length === total);
+    };
+    await chat('casual', '帮我想一个标题', 3);
+    await chat('casual-next', '再短一点', 4);
+    assert.deepEqual(dialogueInputs, [[], [{ role: 'user', text: '帮我想一个标题' }, { role: 'assistant', text: '自由对话回复' }]]);
+    await bot.configure({ chat: true, scopes: [] });
+    await chat('casual-reset', '你好', 5);
+    assert.deepEqual(dialogueInputs.at(-1), []);
     assert.equal(bot.disconnect().connected, false);
     assert.equal(persisted, null);
   } finally { bot.stop(); }
@@ -110,6 +134,66 @@ test('history uses only permitted sources, validates evidence and scopes follow-
   assert.equal(queries.authorize({ evidence: [{ provider: 'wechat', connection, chatId: 'allowed' }, { provider: 'wechat', connection, chatId: 'private' }] }, settings), false);
   connection = 'conn-b';
   assert.equal(result.current(), false);
+});
+
+test('natural bot questions explain capabilities, search a topic, and resolve explicit chat names without trusting planner choice', async () => {
+  const reads = [], modelInputs = [];
+  const group = 'AGIOne-Overseas Project';
+  const clock = new Date(2026, 11, 10, 12).getTime();
+  const queries = createBotQueries({
+    now: () => clock,
+    sourceFor: (provider) => ({ account: provider, connection: `${provider}-connection`,
+      list: async () => provider === 'wechat'
+        ? [{ id: 'project', name: group }, { id: 'support', name: '支持工作' }, { id: 'private', name: '私密群' }]
+        : [{ id: 'namesake', name: group }],
+      read: async (id, { from }) => {
+        reads.push(id);
+        return { ok: true, messages: [{ timestamp: from + 10, body: id === 'support' ? '热线排队时间过长' : '交付排期已确认' }] };
+      },
+    }),
+    modelFor: () => ({ primary: {} }),
+    infer: async (_models, _instruction, data) => {
+      modelInputs.push(data);
+      return JSON.stringify(data.evidence ? { answer: data.evidence[0].text, refs: [1] } : { chat: 0, days: 2, keyword: '错误关键词' });
+    },
+  });
+  const scopes = (await queries.candidates()).filter((row) => row.name !== '私密群');
+  const settings = { history: true, workbench: true, scopes };
+  const signal = new AbortController().signal;
+  const ask = (question, permissions = settings) => queries.answer(question, permissions, null, signal);
+  assert.match((await ask('你能做什么？', {})).text, /聊天历史问答未开启/);
+  assert.equal(modelInputs.length, 0);
+  assert.match((await ask('热线有什么问题')).text, /热线排队时间过长/);
+  assert.deepEqual(reads.splice(0), ['project', 'support', 'namesake']);
+  assert.equal(modelInputs.at(-1).evidence.length, 1);
+  assert.doesNotMatch(JSON.stringify(modelInputs), /私密群/);
+  assert.match((await ask(`${group} 微信群消息帮我汇总下。`)).text, /交付排期已确认/);
+  assert.deepEqual(reads.splice(0), ['project']);
+  assert.match((await ask(`${group} 消息帮我汇总下。`)).text, /多个已授权会话/);
+  assert.match((await ask('私密群昨天讨论了什么')).text, /没有在当前可读的授权会话中匹配/);
+  assert.deepEqual(reads, []);
+});
+
+test('free conversation never loads sources and still checks permissions for data requests', async () => {
+  const seen = [];
+  const queries = createBotQueries({
+    sourceFor: () => assert.fail('ordinary chat must not open a data source'),
+    listProposals: () => assert.fail('workbench not enabled'),
+    modelFor: () => ({ primary: {} }),
+    infer: async (_models, _instruction, input) => {
+      seen.push(input);
+      return JSON.stringify(input.question === '看看我的待办' ? { route: 'workbench' }
+        : input.question === '查查项目群' ? { route: 'history' } : { route: 'chat', answer: '可以，试试「交付计划」。' });
+    },
+  });
+  const signal = new AbortController().signal;
+  const settings = { chat: true };
+  const dialogue = [{ role: 'user', text: '给我一个标题' }];
+  assert.deepEqual(await queries.answer('再短一点', settings, null, signal, dialogue), { text: '可以，试试「交付计划」。', conversational: true });
+  assert.deepEqual(seen[0].dialogue, dialogue);
+  assert.equal(seen[0].evidence, undefined);
+  assert.match((await queries.answer('看看我的待办', settings, null, signal)).text, /尚未开启工作台查询/);
+  assert.match((await queries.answer('查查项目群', settings, null, signal)).text, /尚未开启聊天历史问答/);
 });
 
 test('bot transport never redirects or sends tokens to a foreign origin', async () => {

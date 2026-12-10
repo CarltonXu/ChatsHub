@@ -149,6 +149,47 @@ test('WeChat image credentials use one editor with concealed AES and visible XOR
   assert.doesNotMatch(read('index.html'), /wxMediaSaved(?:AES|XOR)/);
 });
 
+test('robot workspace shows read-only records, filters runtime logs, and keeps pairing permissions', async () => {
+  const { $, document } = createFakeDom();
+  $('wechatBotCard').getClientRects = () => [{}];
+  $('wechatBotQr').removeAttribute = () => {};
+  const calls = [];
+  const page = [];
+  const window = { bridge: { wechatBot: async (action) => {
+    calls.push(action);
+    if (action === 'conversation') return { ok: true, revision: 1, messages: [{ direction: 'in', text: '从手机发来的问题' }] };
+    if (action === 'logs') return { ok: true, revision: 1, entries: [
+      { source: 'connection', level: 'info', at: 100, message: '消息通道在线' },
+      { source: 'message', level: 'warn', at: 200, message: '发送结果未知' },
+    ] };
+    return { ok: true, bound: true, connected: true, phase: 'online', settings: { workbench: true, chat: true }, transcriptRevision: 1, logRevision: 1 };
+  } } };
+  const context = vm.createContext({ window, document, setInterval: () => {}, switchPage: (target) => page.push(target) });
+  vm.runInContext(read('wechat-bot-ui.js'), context);
+  document.dispatch('DOMContentLoaded');
+  await window.refreshWechatBot();
+  assert.deepEqual(calls, ['status', 'conversation', 'logs']);
+  assert.equal($('wechatBotPolicies').hidden, false);
+  assert.equal($('wechatBotWorkbench').checked, true);
+  assert.equal($('wechatBotTranscript').children[0].children[1].children[1].textContent, '从手机发来的问题');
+  assert.equal($('wechatBotChat').checked, true);
+  assert.equal($('wechatBotLogs').children.length, 2);
+  $('wechatBotLogFilter').value = 'message';
+  $('wechatBotLogFilter').onchange();
+  assert.equal($('wechatBotLogs').children.length, 1);
+  assert.equal($('wechatBotLogs').children[0].children[2].textContent, '发送结果未知');
+  await window.refreshWechatBot();
+  assert.deepEqual(calls, ['status', 'conversation', 'logs', 'status']);
+  $('wechatBotOpenPage').onclick();
+  assert.deepEqual(page, ['wechat-bot']);
+  const html = read('index.html');
+  assert.match(html, /data-page="wechat-bot"/);
+  assert.doesNotMatch(html, /wechatBot(?:Compose|Prompt|Demo)|模拟发送/);
+  assert.ok(html.indexOf('id="wechatBotCard"') < html.indexOf('id="wechatBotLogs"'));
+  assert.ok(html.indexOf('id="wechatBotLogs"') < html.indexOf('id="wechatBotTranscript"'));
+  assert.equal([...html.matchAll(/id="wechatBotPolicies"/g)].length, 1);
+});
+
 test('conversation exclusions load on demand, find inactive chats, and support direct and batch exclusion', async () => {
   const { $, document, make } = createFakeDom();
   document.createDocumentFragment = () => make('fragment');

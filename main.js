@@ -1180,6 +1180,8 @@ function registerIpc() {
 
   const botActions = new Map([
     ['status', () => wechatBot.status()], ['connect', () => wechatBot.connect()],
+    ['conversation', () => wechatBot.conversation()],
+    ['logs', () => wechatBot.logs()],
     ['cancel', () => wechatBot.cancelLogin()],
     ['resume', () => wechatBot.listen()], ['pair', () => wechatBot.startPairing()], ['confirm', () => wechatBot.confirmPairing()],
     ['scopes', async () => ({ ok: true, scopes: await wechatBot.candidates() })], ['configure', (data) => wechatBot.configure(data)],

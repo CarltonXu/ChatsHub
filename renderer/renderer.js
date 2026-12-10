@@ -290,6 +290,7 @@ function switchPage(page, { automatic = false } = {}) {
     p.classList.toggle('active', p.id === `page-${page}`);
   });
   if (page === 'assistant') void window.refreshAssistantPage?.();
+  if (page === 'wechat-bot') void window.refreshWechatBot?.();
   if (page === 'storage') void ensureWechatStorage?.();
   if (page === 'api') { $('apiUptime').textContent = fmtUptime(); void refreshApiSources(); if (!readerSkill) void initReaderSkill(); }
   if (page === 'chats' && typeof ensureWechatConversations === 'function') ensureWechatConversations();
