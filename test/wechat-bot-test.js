@@ -301,6 +301,59 @@ test('explicit todo requests bypass the model, page active items and report reda
   assert.doesNotMatch(result.text, /private error detail/);
 });
 
+test('follow-up writes require a unique local match, permission, a current source and explicit confirmation', async () => {
+  let clock = 1000, excluded = false, account = 'owner', connection = 'old', writes = 0;
+  const rows = [{ id: 'imss', kind: 'reminder_todo', status: 'pending', updatedAt: 100, title: 'IMSS 希望拉会讨论 DeepSeek 模型问题',
+    evidence: [{ provider: 'wechat', chatId: 'allowed', connection, sourceId: 'stable-owner' }] }];
+  const queries = createBotQueries({ now: () => clock, isExcluded: () => excluded,
+    sourceFor: (provider) => provider === 'wechat' ? { account, connection, list: async () => [{ id: 'allowed', name: '项目群' }] } : null,
+    sourceIdForConnection: () => `stable-${account}`,
+    listProposals: async () => rows, getProposal: async (id) => rows.find((row) => row.id === id),
+    startFollowing: async (proposal, guard) => {
+      if (!guard()) return false;
+      writes++;
+      rows[rows.indexOf(proposal)] = { ...proposal, status: 'progressing', updatedAt: proposal.updatedAt + 1 };
+      return true;
+    }, modelFor: () => assert.fail('no model call for a recognized local action'),
+  });
+  const settings = { chat: true, workbench: true, workbenchWrite: true, scopes: await queries.candidates() };
+  const ask = (question, memory, permissions = settings) => queries.answer(question, permissions, memory, new AbortController().signal);
+  const command = '把我把imss的这个放到代办跟进中';
+  assert.match((await ask(command, null, { ...settings, workbenchWrite: false })).text, /未修改/);
+  assert.match((await ask('把 IMSS 标记为完成')).text, /未执行/);
+  const list = await ask('我的待办');
+  assert.match(list.text, /1\. IMSS/);
+  connection = 'reconnected';
+  const preview = await ask('把第 1 项移到跟进中', list.memory);
+  assert.match(preview.text, /从待确认移到跟进中/);
+  assert.equal(preview.current(), true);
+  const confirm = `确认跟进 ${preview.memory.code}`;
+  assert.match((await ask('确认跟进', preview.memory)).text, /没有匹配/);
+  assert.match((await ask('取消', preview.memory)).text, /已取消/);
+  excluded = true;
+  assert.match((await ask(confirm, preview.memory)).text, /未修改/);
+  excluded = false;
+  account = 'other';
+  assert.match((await ask(confirm, preview.memory)).text, /未修改/);
+  account = 'owner';
+  assert.match((await ask(confirm, preview.memory, { ...settings, workbenchWrite: false })).text, /未修改/);
+  clock += 120_000;
+  assert.match((await ask(confirm, preview.memory)).text, /没有匹配/);
+  rows.push({ ...rows[0], id: 'imss-second', title: 'IMSS 另一个事项' });
+  assert.match((await ask(command)).text, /多条待办匹配/);
+  rows.pop();
+  const named = await ask(command);
+  assert.match(named.text, /IMSS 希望拉会/);
+  assert.equal(writes, 0);
+  rows[0] = { ...rows[0], updatedAt: 101 };
+  assert.match((await ask(`确认跟进 ${named.memory.code}`, named.memory)).text, /已变化/);
+  const fresh = await ask(command);
+  assert.match((await ask(`确认跟进 ${fresh.memory.code}`, fresh.memory)).text, /已将.*移到跟进中/);
+  assert.equal(rows[0].status, 'progressing');
+  assert.match((await ask(`确认跟进 ${fresh.memory.code}`, fresh.memory)).text, /未修改/);
+  assert.equal(writes, 1);
+});
+
 test('group summary asks for the missing chat, then carries scope across a bare name and date follow-up', async () => {
   const reads = [], modelCalls = [];
   let connection = 'active';

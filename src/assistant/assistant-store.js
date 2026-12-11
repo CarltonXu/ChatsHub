@@ -164,8 +164,8 @@ async function openAssistantStore(file, { execute: customExecute } = {}) {
   if (!edgeColumns.has('receipts_ready')) await execute('ALTER TABLE scan_edges ADD COLUMN receipts_ready INTEGER NOT NULL DEFAULT 0;');
 
   let tail = Promise.resolve();
-  const write = (command) => {
-    const pending = tail.then(() => execute(`BEGIN IMMEDIATE;\n${command}\nCOMMIT;`));
+  const write = (command, canUpdate) => {
+    const pending = tail.then(() => canUpdate && !canUpdate() ? [] : execute(`BEGIN IMMEDIATE;\n${command}\nCOMMIT;`));
     tail = pending.catch(() => {});
     return pending;
   };
@@ -338,7 +338,7 @@ async function openAssistantStore(file, { execute: customExecute } = {}) {
     return true;
   }
 
-  async function updateProposal(id, patch = {}, { expected } = {}) {
+  async function updateProposal(id, patch = {}, { expected, canUpdate } = {}) {
     const current = await getProposal(id);
     if (!current) return null;
     const next = {
@@ -357,6 +357,7 @@ async function openAssistantStore(file, { execute: customExecute } = {}) {
       `UPDATE proposals SET status=${sql(next.status)}, title=${sql(next.title)}, summary=${sql(next.summary)}, `
       + `payload_json=${sql(JSON.stringify(next.payload))}, evidence_json=${sql(JSON.stringify(next.evidence))}, external_ref_json=${sql(JSON.stringify(next.externalRef))}, `
       + `message_update_count=message_update_count+${increment}, updated_at=MAX(updated_at+1, ${next.updatedAt}) WHERE id=${sql(current.id)}${guard} RETURNING *;`,
+      canUpdate,
     );
     return hydrateProposal(row);
   }

@@ -1131,6 +1131,7 @@ function registerIpc() {
   connectors = createConnectorManager(path.join(app.getPath('userData'), 'connectors.json'));
   const botQueries = createBotQueries({
     isExcluded: (provider, id) => connectors.isBlacklisted(provider, id),
+    sourceIdForConnection: (provider, connection) => sourceRegistry.sourceIdForConnection(provider, connection),
     sourceFor(provider) {
       if (provider === 'wechat') {
         const { service: current, account, readyAt } = wechat.current();
@@ -1148,6 +1149,13 @@ function registerIpc() {
         } };
     },
     listProposals: async (options) => (await ensureAssistant()).assistantStore.listProposals(options),
+    getProposal: async (id) => (await ensureAssistant()).assistantStore.getProposal(id),
+    startFollowing: async (proposal, canUpdate) => {
+      const { assistantStore: db } = await ensureAssistant();
+      const updated = await db.updateProposal(proposal.id, { status: 'progressing' }, { expected: proposal, canUpdate });
+      if (updated) push('bridge:assistant-updated', { type: 'proposal-updated', proposal: updated });
+      return !!updated;
+    },
     modelFor(settings) {
       try {
         const { primary, backup } = store.resolveScene('assistant');

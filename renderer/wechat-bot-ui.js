@@ -3,9 +3,9 @@
   const element = (id) => document.getElementById(`wechatBot${id}`);
   const invoke = (action, data) => window.bridge.wechatBot(action, data);
   const phases = { disconnected: '尚未连接', connecting: '正在连接', scan: '等待扫码', confirm: '等待手机确认', online: '已连接', reconnecting: '正在重连', error: '连接异常' };
-  const options = { Push: 'push', Chat: 'chat', Workbench: 'workbench', History: 'history', Cloud: 'allowCloud' };
+  const options = { Push: 'push', Chat: 'chat', Workbench: 'workbench', WorkbenchWrite: 'workbenchWrite', History: 'history', Cloud: 'allowCloud' };
   const logSources = { connection: '微信连接', access: '接收人与权限', message: '消息处理', push: '待办推送' };
-  const stages = { inbound: '接收与排队', route: '识别意图', access: '权限', workbench: '工作台', plan: '查询计划', lookup: '检索', model: '模型生成', result: '结果', delivery: '投递', connection: '微信连接', push: '待办推送' };
+  const stages = { inbound: '接收与排队', route: '识别意图', access: '权限', workbench: '工作台', action: '待办操作', plan: '查询计划', lookup: '检索', model: '模型生成', result: '结果', delivery: '投递', connection: '微信连接', push: '待办推送' };
   const outcomes = { queued: '排队', running: '处理中', ok: '成功', empty: '无结果', blocked: '已跳过', error: '失败', unknown: '状态未知', partial: '部分完成' };
   const deliveryLabels = { queued: '通知排队中', accepted: '平台已接受', failed: '发送失败', unknown: '结果未知' };
   const PAGE_SIZE = 30;
@@ -105,7 +105,8 @@
     const empty = request.steps.findLast((step) => step.stage !== 'result' && step.status === 'empty');
     const result = request.steps.findLast((step) => step.stage === 'result');
     const receipt = { ok: '微信平台已接受，不代表手机已送达', unknown: '微信投递未确认', error: '微信投递失败', blocked: '未发送', running: '正在提交给微信' }[delivery?.status];
-    const summary = request.status === 'queued' ? '等待处理' : workbench?.message
+    const action = request.steps.findLast((step) => step.stage === 'action')?.message;
+    const summary = request.status === 'queued' ? '等待处理' : action || workbench?.message
       || (request.status !== 'ok' && request.status !== 'running' && (issue?.message || empty?.message))
       || (result?.status === 'empty' ? '查询未返回结果' : result?.status === 'error' ? '处理失败' : request.reply ? '回复已生成' :
         request.status === 'running' ? '正在处理请求' : request.status === 'blocked' ? '请求已停止' : request.status === 'error' ? '处理失败' : '请求已完成');

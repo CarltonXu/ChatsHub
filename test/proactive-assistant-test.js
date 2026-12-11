@@ -960,7 +960,10 @@ test('workbench display IDs survive source reconnects and API scope filtering pr
       { dedupKey: 'mixed', evidence: [shared, { ...shared, sourceId: 'other-account' }] },
       { dedupKey: 'unknown', evidence: [{ ...shared, sourceId: null }] }]);
     assert.match(card.displayId, /^CH[A-F0-9]{32}$/);
+    assert.equal(await store.updateProposal(card.id, { status: 'progressing' }, { expected: card, canUpdate: () => false }), null);
+    assert.equal((await store.getProposal(card.id)).status, card.status);
     const updated = await store.updateProposal(card.id, { status: 'progressing', title: '更新标题' });
+    assert.equal(await store.updateProposal(card.id, { status: 'dismissed' }, { expected: card, canUpdate: () => true }), null);
     assert.equal(updated.displayId, card.displayId);
     const rows = await store.listProposals({ limit: 1, workspace: { sharedSources: [{ id: 'account-source', provider: 'wechat', connection: 'new-session' }] } });
     assert.deepEqual(rows.map(({ displayId }) => displayId), [card.displayId]);

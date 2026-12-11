@@ -6,7 +6,7 @@ const { setTimeout: pause } = require('node:timers/promises');
 const { botOrigin } = require('./wechat-bot-transport');
 
 const TODO_KINDS = new Set(['reminder_todo', 'open_loop']);
-const PERMISSIONS = ['push', 'chat', 'workbench', 'history', 'allowCloud'];
+const PERMISSIONS = ['push', 'chat', 'workbench', 'workbenchWrite', 'history', 'allowCloud'];
 function botFailure(error) {
   if (/超时|timed?\s*out|timeout/i.test(error?.message || '')) return '模型请求超时';
   if (error?.status === 429) return '模型服务限流或额度不足';
@@ -283,12 +283,16 @@ function createWechatBot({ transport, storage, qrEncode, candidates, authorize, 
           try {
             if (lastExplanation?.until > now() && /^(?:那)?(?:为什么|为啥|怎么)(?:没(?:有)?(?:成功|查到|结果|回复)|不成功|失败了?)[？?。！!\s]*$/.test(request.text.trim())) {
               result = { text: lastExplanation.text, explanation: lastExplanation.text, memory };
-            } else result = await answer(request.text, settings, memory, signal, recent, (message, detail = {}) => {
-              if (!signal.aborted) {
-                log('message', detail.status === 'error' ? 'warn' : 'info', message);
-                step(trace, detail.stage || 'result', detail.status || 'ok', message, detail.duration, detail.facts);
-              }
-            });
+            } else {
+              const previous = memory;
+              if (memory?.kind === 'todoConfirmation') memory = undefined;
+              result = await answer(request.text, settings, previous, signal, recent, (message, detail = {}) => {
+                if (!signal.aborted) {
+                  log('message', detail.status === 'error' ? 'warn' : 'info', message);
+                  step(trace, detail.stage || 'result', detail.status || 'ok', message, detail.duration, detail.facts);
+                }
+              });
+            }
           }
           catch (error) {
             if (signal.aborted) continue;
