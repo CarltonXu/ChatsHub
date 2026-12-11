@@ -98,6 +98,48 @@
     if (duration == null) return;
     const label = document.createElement('small'); label.className = 'hint'; label.textContent = ` · ${duration} ms`; parent.append(label);
   }
+  function requestOutcome(request) {
+    const delivery = request.steps.findLast((step) => step.stage === 'delivery');
+    const issue = request.steps.findLast((step) => !['delivery', 'result'].includes(step.stage) && ['blocked', 'error'].includes(step.status));
+    const workbench = request.steps.findLast((step) => step.stage === 'workbench' && ['ok', 'empty'].includes(step.status));
+    const empty = request.steps.findLast((step) => step.stage !== 'result' && step.status === 'empty');
+    const result = request.steps.findLast((step) => step.stage === 'result');
+    const receipt = { ok: '微信平台已接受，不代表手机已送达', unknown: '微信投递未确认', error: '微信投递失败', blocked: '未发送', running: '正在提交给微信' }[delivery?.status];
+    const summary = request.status === 'queued' ? '等待处理' : workbench?.message
+      || (request.status !== 'ok' && request.status !== 'running' && (issue?.message || empty?.message))
+      || (result?.status === 'empty' ? '查询未返回结果' : result?.status === 'error' ? '处理失败' : request.reply ? '回复已生成' :
+        request.status === 'running' ? '正在处理请求' : request.status === 'blocked' ? '请求已停止' : request.status === 'error' ? '处理失败' : '请求已完成');
+    return `${summary.replace(/[。；]$/, '')}${receipt ? `；${receipt}` : ''}。`;
+  }
+  function renderDiagnostics(request) {
+    const list = document.createElement('ul'); list.className = 'bot-request-diagnostics';
+    const seen = new Set();
+    for (const step of request.steps) {
+      const facts = (step.facts || []).filter(([label, value]) => label !== '实际分支' && (label !== '队列等待' || value !== '0 ms'));
+      if (step.stage === 'inbound' && step.status === 'ok' && !facts.length) continue;
+      if (step.status === 'running' && !facts.length) continue;
+      if (step.stage === 'result' && ['ok', 'empty', 'blocked'].includes(step.status)) continue;
+      const key = JSON.stringify([step.stage, step.status, step.message, facts]);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const row = document.createElement('li');
+      const label = document.createElement('strong'); label.textContent = stages[step.stage] || '处理';
+      const body = document.createElement('div');
+      const message = document.createElement('span'); message.textContent = step.message;
+      body.append(message);
+      if (step.duration > 0) appendDuration(body, step.duration);
+      if (facts.length) {
+        const metadata = document.createElement('dl'); metadata.className = 'bot-step-facts';
+        for (const [name, value] of facts) {
+          const term = document.createElement('dt'); term.textContent = name;
+          const desc = document.createElement('dd'); desc.textContent = value; metadata.append(term, desc);
+        }
+        body.append(metadata);
+      }
+      row.append(label, body); list.append(row);
+    }
+    return list;
+  }
   function renderSteps(request) {
     const list = document.createElement('ol'); list.className = 'bot-request-steps';
     for (const [index, step] of request.steps.entries()) {
@@ -129,18 +171,26 @@
       empty.textContent = '收到微信消息后，可在这里查看每次请求的处理步骤。'; list.append(empty); return;
     }
     for (const request of [...requestEntries].reverse()) {
-      const item = document.createElement('li'); item.className = 'bot-request';
-      const details = expandable(request.id, expandedRequests);
-      const summary = document.createElement('summary');
+      const item = document.createElement('li'); item.className = 'bot-request'; item.dataset.status = request.status || 'unknown';
+      const header = document.createElement('div'); header.className = 'bot-request-header';
       const time = document.createElement('time'); time.textContent = clock(request.at);
-      const preview = document.createElement('span'); preview.textContent = request.question.length > 46 ? `${request.question.slice(0, 46)}…` : request.question;
-      summary.append(time, tag(outcomes[request.status] || '待核对', request.status), preview);
-      appendDuration(summary, request.duration);
+      const preview = document.createElement('span'); preview.className = 'bot-request-question'; preview.textContent = request.question;
+      header.append(tag(outcomes[request.status] || '待核对', request.status), preview, time);
+      const outcome = document.createElement('p'); outcome.className = 'bot-request-outcome'; outcome.textContent = requestOutcome(request);
+      const details = expandable(request.id, expandedRequests); details.className = 'bot-request-details';
+      const detailSummary = document.createElement('summary'); detailSummary.textContent = '回复与诊断';
       const content = document.createElement('div'); content.className = 'bot-request-content';
-      const question = document.createElement('p'); question.textContent = `问题：${request.question}`;
-      content.append(question, renderSteps(request));
-      if (request.reply) { const reply = document.createElement('p'); reply.textContent = `生成的回复（投递情况见上方步骤）：${request.reply}`; content.append(reply); }
-      details.append(summary, content); item.append(details); list.append(item);
+      if (request.reply) {
+        const reply = document.createElement('div'); reply.className = 'bot-request-reply';
+        const label = document.createElement('strong'); label.textContent = '回复正文';
+        const message = document.createElement('p'); message.textContent = request.reply;
+        reply.append(label, message); content.append(reply);
+      }
+      const diagnostics = renderDiagnostics(request);
+      if (diagnostics.children.length) content.append(diagnostics);
+      item.append(header, outcome);
+      if (content.children.length) { details.append(detailSummary, content); item.append(details); }
+      list.append(item);
     }
     list.scrollTop = position;
   }
