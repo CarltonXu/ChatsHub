@@ -44,18 +44,21 @@ function createBotQueries({ sourceFor, listProposals, modelFor, infer, isExclude
     catalog = all.flat().filter(stillCurrent);
     return catalog.map(({ key, name, provider, id, kind, lastMessageTime }) => ({ key, id, name, provider, kind, lastMessageTime }));
   }
-  function authorizationIssue(proposal, scopes) {
+  function authorizationIssue(proposal, scopes, { revalidateCurrentSource = false } = {}) {
     if (!Array.isArray(proposal.evidence) || !proposal.evidence.length) return '无来源证据';
     for (const entry of proposal.evidence) {
       if (!providers.includes(entry?.provider) || !entry?.chatId) return '无可验证的来源';
       const source = sourceFor(entry.provider);
       if (!source?.account || !source.connection) return '数据源未连接';
-      if (entry.connection !== source.connection) return '来源连接已变化';
+      if (!revalidateCurrentSource && entry.connection !== source.connection) return '来源连接已变化';
       if (isExcluded(entry.provider, entry.chatId) || !scopes.has(scopeKey(entry.provider, source.account, entry.chatId))) return '会话未获授权';
     }
     return '';
   }
   function authorize(proposal, settings) { return !authorizationIssue(proposal, allowed(settings)); }
+  function authorizeWorkbench(proposal, settings) {
+    return !authorizationIssue(proposal, allowed(settings), { revalidateCurrentSource: true });
+  }
 
   async function workbench(settings, signal, report) {
     if (!settings.workbench) {
@@ -95,7 +98,7 @@ function createBotQueries({ sourceFor, listProposals, modelFor, infer, isExclude
         if (proposal.id) visited.add(proposal.id);
         if (!TODO_KINDS.has(proposal.kind) || !ACTIVE_STATUSES.has(proposal.status)) continue;
         total++;
-        const reason = authorizationIssue(proposal, scopes);
+        const reason = authorizationIssue(proposal, scopes, { revalidateCurrentSource: true });
         if (reason) reasons.set(reason, (reasons.get(reason) || 0) + 1);
         else { eligible++; if (rows.length < 10) rows.push(proposal); }
       }
@@ -111,7 +114,7 @@ function createBotQueries({ sourceFor, listProposals, modelFor, infer, isExclude
     return { text: rows.length ? `授权范围内的未完成待办（最多 10 项）：\n${rows.map((item) => `• ${text(item.title, 130)}（${item.status === 'pending' ? '待确认' : '跟进中'}）`).join('\n')}`
       : '这次没有查到可显示的未完成待办。若桌面工作台有待办，请到「接入 → 微信机器人」检查来源会话是否获准，并查看运行监控。',
     ...(rows.length ? {} : { empty: true, explanation: '上一条待办查询没有查到可披露的结果，这不等于桌面工作台没有待办。请查看桌面运行监控里的查询统计。' }),
-    current: () => rows.every((row) => authorize(row, settings)) };
+    current: () => rows.every((row) => authorizeWorkbench(row, settings)) };
   }
   async function answer(question, settings, memory, signal, dialogue = [], report = () => {}) {
     const guard = () => signal.throwIfAborted();

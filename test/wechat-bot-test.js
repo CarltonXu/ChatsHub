@@ -287,10 +287,12 @@ test('explicit todo requests bypass the model, page active items and report reda
   for (const question of questions) {
     const result = await ask(question);
     assert.match(result.text, /应显示的待办/);
-    assert.doesNotMatch(result.text, /私有标题|旧连接标题/);
+    assert.match(result.text, /旧连接标题/);
+    assert.doesNotMatch(result.text, /私有标题/);
   }
   assert.deepEqual(offsets, questions.flatMap(() => [0, 120]));
-  assert.ok(reports.some((entry) => /会话未获授权 120 项；来源连接已变化 1 项/.test(entry)));
+  assert.ok(reports.some((entry) => /会话未获授权 120 项/.test(entry)));
+  assert.doesNotMatch(reports.join('\n'), /来源连接已变化/);
   assert.doesNotMatch(reports.join('\n'), /私有标题|旧连接标题/);
   assert.match((await ask('我的待办', { workbench: true })).text, /还没有授权会话/);
   readFailed = true;
