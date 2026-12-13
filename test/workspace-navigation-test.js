@@ -168,7 +168,7 @@ assert.match(html,/id="waAdvanced"[\s\S]+?id="chkWebCache"[\s\S]+?id="wxConfig"/
 assert.match(html,/data-settings-panel="api" hidden[\s\S]+?id="btnSettingsWaShare"[\s\S]+?id="btnSettingsWxShare"[\s\S]+?id="apiHostSelect"/);
 const accessPage = html.slice(html.indexOf('id="page-api"'), html.indexOf('id="page-logs"'));
 assert.match(accessPage, /<h2 id="accessCenterTitle">接入中心<\/h2>/);
-assert.match(accessPage, /id="accessReader" role="tabpanel"[\s\S]*<h3>ChatsHub Reader<\/h3>/);
+assert.match(accessPage, /id="accessReader" role="tabpanel"[\s\S]*<h3[^>]*>ChatsHub Reader<\/h3>/);
 assert.match(accessPage, /id="accessBot" role="tabpanel"[^>]*hidden>[\s\S]*id="wechatBotCard"/);
 assert.doesNotMatch(rail, /data-page="wechat-bot"/);
 assert.doesNotMatch(html.slice(html.indexOf('id="page-api"'),html.indexOf('id="page-logs"')), /id="apiHostSelect"/);

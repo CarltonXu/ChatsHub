@@ -5,6 +5,7 @@ const { TODO_KINDS, isCapabilityQuestion, botFailure } = require('./wechat-bot')
 const { createQueryAgent } = require('./query-agent');
 const scopeKey = (provider, account, id) => createHash('sha256').update(JSON.stringify([provider, account, id])).digest('hex');
 const allowed = (settings) => new Set(settings.scopes?.map((scope) => scope.key) || []);
+const usesAllScopes = (settings) => settings?.scopeMode === 'all';
 const text = (value, limit) => typeof value === 'string' ? value.trim().slice(0, limit) : '';
 const normalized = (value) => value.normalize('NFKC').toLocaleLowerCase();
 const compact = (value) => normalized(value).replace(/[\p{P}\p{Z}\s]/gu, '');
@@ -49,20 +50,22 @@ function createBotQueries({ sourceFor, listProposals, getProposal, startFollowin
     catalog = all.flat().filter(stillCurrent);
     return catalog.map(({ key, name, provider, id, kind, lastMessageTime }) => ({ key, id, name, provider, kind, lastMessageTime }));
   }
-  function authorizationIssue(proposal, scopes, { revalidateCurrentSource = false } = {}) {
+  function authorizationIssue(proposal, scopes, { revalidateCurrentSource = false, allowAllConnected = false } = {}) {
     if (!Array.isArray(proposal?.evidence) || !proposal.evidence.length) return '无来源证据';
     for (const entry of proposal.evidence) {
       if (!providers.includes(entry?.provider) || !entry?.chatId) return '无可验证的来源';
       const source = sourceFor(entry.provider);
       if (!source?.account || !source.connection) return '数据源未连接';
       if (!revalidateCurrentSource && entry.connection !== source.connection) return '来源连接已变化';
-      if (isExcluded(entry.provider, entry.chatId) || !scopes.has(scopeKey(entry.provider, source.account, entry.chatId))) return '会话未获授权';
+      if (isExcluded(entry.provider, entry.chatId) || (!allowAllConnected && !scopes.has(scopeKey(entry.provider, source.account, entry.chatId)))) return '会话未获授权';
     }
     return '';
   }
-  function authorize(proposal, settings) { return !authorizationIssue(proposal, allowed(settings)); }
+  function authorize(proposal, settings) {
+    return !authorizationIssue(proposal, allowed(settings), { allowAllConnected: usesAllScopes(settings) });
+  }
   function authorizeWorkbench(proposal, settings) {
-    return !authorizationIssue(proposal, allowed(settings), { revalidateCurrentSource: true });
+    return !authorizationIssue(proposal, allowed(settings), { revalidateCurrentSource: true, allowAllConnected: usesAllScopes(settings) });
   }
   function writableTodo(proposal, settings) {
     return settings.workbench && settings.workbenchWrite && proposal?.status === 'pending' && TODO_KINDS.has(proposal.kind)
@@ -142,16 +145,17 @@ function createBotQueries({ sourceFor, listProposals, getProposal, startFollowin
       explanation: '上一条待办查询没有执行，因为机器人没有开启工作台查询权限。' };
     }
     const scopes = allowed(settings);
-    if (!scopes.size) {
+    const allowAll = usesAllScopes(settings);
+    if (!allowAll && !scopes.size) {
       report('工作台查询未执行：没有配置会话授权。', { stage: 'access', status: 'blocked' });
-      return { text: '工作台查询已开启，但还没有授权会话。请在「允许查询与披露的会话」选中待办来源并保存。',
+      return { text: '工作台查询已开启，但还没有授权会话。请在「权限与会话范围」切换为全部会话，或在指定会话中勾选来源并保存。',
         blocked: true, explanation: '上一条待办查询没有执行，因为还没有授权任何来源会话。' };
     }
     const rows = [], reasons = new Map(), visited = new Set();
     let total = 0, loaded = 0, eligible = 0, limited = false;
     const started = now(), pages = [];
     report('开始读取工作台未完成待办，逐条核对来源权限。', { stage: 'workbench', status: 'running', facts: [
-      ['范围', '未完成事项'], ['已授权会话', String(scopes.size)], ['读取上限', `${WORKBENCH_PAGE_LIMIT} 页，每页 ${WORKBENCH_PAGE_SIZE} 项`],
+      ['范围', '未完成事项'], ['会话授权', allowAll ? '全部已连接（排除敏感名单）' : `${scopes.size} 项`], ['读取上限', `${WORKBENCH_PAGE_LIMIT} 页，每页 ${WORKBENCH_PAGE_SIZE} 项`],
     ] });
     for (let page = 0; page < WORKBENCH_PAGE_LIMIT && rows.length < 10; page++) {
       signal.throwIfAborted();
@@ -172,7 +176,7 @@ function createBotQueries({ sourceFor, listProposals, getProposal, startFollowin
         if (proposal.id) visited.add(proposal.id);
         if (!TODO_KINDS.has(proposal.kind) || !ACTIVE_STATUSES.has(proposal.status)) continue;
         total++;
-        const reason = authorizationIssue(proposal, scopes, { revalidateCurrentSource: true });
+        const reason = authorizationIssue(proposal, scopes, { revalidateCurrentSource: true, allowAllConnected: allowAll });
         if (reason) reasons.set(reason, (reasons.get(reason) || 0) + 1);
         else { eligible++; if (rows.length < 10) rows.push(proposal); }
       }
@@ -238,8 +242,9 @@ function createBotQueries({ sourceFor, listProposals, getProposal, startFollowin
     const groupDigestFollowUp = recent?.kind === 'groupDigest' && DIGEST_TODOS.test(prompt);
     const groupDigest = ALL_GROUPS.test(prompt) && (/汇总|总结|概览|日报|聊了什么|讨论|进展|待办/.test(prompt));
     const scopes = allowed(settings);
+    const allowAll = usesAllScopes(settings);
     const namedSummary = /汇总|总结|概括|聊了什么|讨论了什么/.test(prompt)
-      && catalog.some((row) => scopes.has(row.key) && stillCurrent(row) && compact(row.name) && compact(prompt).includes(compact(row.name)));
+      && catalog.some((row) => (allowAll || scopes.has(row.key)) && stillCurrent(row) && compact(row.name) && compact(prompt).includes(compact(row.name)));
     const directHistory = groupDigest || groupDigestFollowUp || groupSummary || namedSummary || (!!recent?.key && !!dateOnly)
       || (!!pending && (!!dateOnly || /^[\p{L}\p{N}\s_.@-]{1,70}$/u.test(prompt)));
     const talkModels = settings.chat && !directHistory ? modelFor(settings) : null;
@@ -276,12 +281,13 @@ function createBotQueries({ sourceFor, listProposals, getProposal, startFollowin
       report('聊天历史查询权限未开启。', { stage: 'access', status: 'blocked' });
       return { text: '尚未开启聊天历史问答。已开启工作台查询时，可以发送「我的待办」。', blocked: true };
     }
-    const live = catalog.filter((row) => scopes.has(row.key) && stillCurrent(row));
-    if (live.length !== scopes.size) { await candidates(); guard(); }
-    const rows = catalog.filter((row) => scopes.has(row.key) && stillCurrent(row));
+    const live = catalog.filter((row) => (allowAll || scopes.has(row.key)) && stillCurrent(row));
+    if (allowAll ? !live.length : live.length !== scopes.size) { await candidates(); guard(); }
+    const rows = catalog.filter((row) => (allowAll || scopes.has(row.key)) && stillCurrent(row));
+    const effectiveScopes = allowAll ? new Set(rows.map((row) => row.key)) : scopes;
     if (groupDigestFollowUp) {
       report('承接上次跨群汇总，只筛选已生成的待办；不扩大读取范围。', { stage: 'route', status: 'ok' });
-      return queryAgent.display(recent, rows, scopes, true);
+      return queryAgent.display(recent, rows, effectiveScopes, true);
     }
     if (groupDigest || digestPlan) {
       const models = modelFor(settings);
@@ -299,7 +305,7 @@ function createBotQueries({ sourceFor, listProposals, getProposal, startFollowin
       const requestedProvider = /whatsapp/i.test(prompt) && !/微信/.test(prompt) ? 'whatsapp' : /微信/.test(prompt) && !/whatsapp/i.test(prompt) ? 'wechat'
         : providers.includes(digestPlan?.provider) ? digestPlan.provider : '';
       report('进入跨群只读汇总，不将“群消息”或“汇总”当成关键词。', { stage: 'route', status: 'ok' });
-      return queryAgent.summarizeGroups({ rows: rows.filter((row) => !requestedProvider || row.provider === requestedProvider), scope: scopes,
+      return queryAgent.summarizeGroups({ rows: rows.filter((row) => !requestedProvider || row.provider === requestedProvider), scope: effectiveScopes,
         range: { from: Math.floor(+start / 1000), until: yesterday ? Math.floor(+midnight / 1000) : Math.floor(asOf / 1000) + 1 },
         signal, report, modelStep: (stage, instruction, data, operationSignal) => modelStep(stage, models, instruction, { question, ...data }, operationSignal) });
     }
@@ -370,7 +376,7 @@ function createBotQueries({ sourceFor, listProposals, getProposal, startFollowin
     report(`开始读取 ${targets.length} 个已授权会话的样本。`, { stage: 'lookup', status: 'running' });
     for (const row of targets) {
       guard();
-      const page = await queryAgent.readPage(row, scopes, { from, until }, 0, signal);
+      const page = await queryAgent.readPage(row, effectiveScopes, { from, until }, 0, signal);
       if (page) pages.push({ row, messages: page.messages });
     }
     guard();

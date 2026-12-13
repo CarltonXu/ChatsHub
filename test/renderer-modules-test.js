@@ -227,6 +227,69 @@ test('robot workspace shows read-only records and paginates the full permission 
   assert.ok(html.indexOf('id="wechatBotCard"') < html.indexOf('id="wechatBotTranscript"'));
   assert.ok(html.indexOf('id="wechatBotTranscript"') < html.indexOf('id="wechatBotLogs"'));
   assert.equal([...html.matchAll(/id="wechatBotPolicies"/g)].length, 1);
+  assert.doesNotMatch(accessPageHtml(html), /class="access-reader-heading"|class="bot-page-heading"|id="apiPrivacyTitle"|class="guide-preview-stack"/);
+  assert.match(accessPageHtml(html), /<\/header>\s*<div class="access-tabs" id="accessTabs"/);
+  assert.match(accessPageHtml(html), /id="guidePreviewCard"[\s\S]*data-preview-tab="prompt"[\s\S]*data-preview-tab="mcp"[\s\S]*data-preview-tab="skill"/);
+  assert.match(accessPageHtml(html), /class="reader-route-details"[\s\S]*id="btnPauseReaderFlow"/);
+  assert.match(accessPageHtml(html), /id="btnApiHostSettings"/);
+  assert.match(accessPageHtml(html), /id="wechatBotScopeDrawer"/);
+});
+
+function accessPageHtml(html) {
+  return html.slice(html.indexOf('id="page-api"'), html.indexOf('id="page-logs"'));
+}
+
+test('robot transcript resolves real WeChat owner avatar via wxProfile and renders bot brand avatar', async () => {
+  const { $, document } = createFakeDom();
+  $('wechatBotCard').getClientRects = () => [{}];
+  $('wechatBotQr').removeAttribute = () => {};
+  const avatarCalls = [];
+  let currentHistory = false;
+  const window = {
+    setAvatar: (el, name, url, group, id) => { avatarCalls.push({ el, name, url, group, id }); },
+    bridge: {
+      wxStatus: async () => ({ connectionId: 'conn-wx-1' }),
+      wxProfile: async (connectionId) => ({ ok: true, name: '张三', avatarUrl: `https://example.com/${connectionId}.jpg` }),
+      wechatBot: async (action) => {
+        if (action === 'conversation') {
+          return {
+            ok: true,
+            revision: 1,
+            messages: [
+              { direction: 'in', text: '帮我看一下今天待办' },
+              { direction: 'out', text: '今天共有 2 项待办。', delivery: 'accepted' },
+            ],
+          };
+        }
+        if (action === 'logs') return { ok: true, revision: 1, requests: [], entries: [] };
+        if (action === 'scopes') return { ok: true, scopes: [] };
+        return { ok: true, bound: true, connected: true, phase: 'online', ownerId: 'wxid_owner_1', settings: { history: currentHistory }, transcriptRevision: 1, logRevision: 1 };
+      },
+    },
+  };
+  const context = vm.createContext({ window, document, setInterval: () => {} });
+  vm.runInContext(read('wechat-bot-ui.js'), context);
+  document.dispatch('DOMContentLoaded');
+  await window.refreshWechatBot();
+  await flush();
+  assert.equal($('wechatBotScopeDrawer').hidden, true);
+  assert.equal($('wechatBotScopeDrawer').dataset.enabled, 'false');
+  assert.equal($('wechatBotModelState').hidden, false);
+  assert.match($('wechatBotModelState').textContent, /尚未配置可用 AI 模型/);
+  $('wechatBotScopeModeSelected').onclick();
+  assert.equal($('wechatBotScopeDrawer').hidden, false);
+  assert.equal($('wechatBotScopeDrawer').open, true);
+  assert.equal($('wechatBotScopeDrawer').dataset.enabled, 'true');
+  assert.equal($('wechatBotOwner').hidden, false);
+  assert.equal($('wechatBotOwnerName').textContent, '张三');
+  assert.ok(avatarCalls.some((call) => call.name === '张三' && call.url === 'https://example.com/conn-wx-1.jpg' && call.id === 'wxid_owner_1'));
+  const [ownerRow, botRow] = $('wechatBotTranscript').children;
+  assert.equal(ownerRow.children[1].children[0].children[0].textContent, '张三');
+  assert.equal(ownerRow.children[1].children[1].textContent, '帮我看一下今天待办');
+  assert.equal(botRow.children[0].children[0].tagName, 'PICTURE');
+  assert.equal(botRow.children[0].children[0].children[1].src, 'logo.png');
+  assert.equal(botRow.children[1].children[0].children[0].textContent, '微信机器人');
+  assert.equal(botRow.children[1].children[1].textContent, '今天共有 2 项待办。');
 });
 
 test('access center restores its last tab and refreshes only the selected panel on entry', () => {

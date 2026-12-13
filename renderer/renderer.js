@@ -2201,6 +2201,24 @@ function bindEvents() {
       renderAgentGuide();
     };
   });
+  const previewSubtitles = {
+    prompt: '发送给选中 Agent 的提示词',
+    mcp: '支持 Cursor / Claude / Codex / Gemini 原生 MCP 接入',
+    skill: '通用只读协议说明 · 不含地址与 Token',
+  };
+  const selectPreviewTab = (target) => {
+    const panels = { prompt: $('guidePreviewPrompt'), mcp: $('guidePreviewMcp'), skill: $('guidePreviewSkill') };
+    document.querySelectorAll('.guide-preview-tab').forEach((tab) => {
+      const active = tab.dataset.previewTab === target;
+      tab.setAttribute('aria-selected', String(active));
+      tab.tabIndex = active ? 0 : -1;
+    });
+    for (const [key, panel] of Object.entries(panels)) if (panel) panel.hidden = key !== target;
+    if ($('guidePreviewSubtitle') && previewSubtitles[target]) $('guidePreviewSubtitle').textContent = previewSubtitles[target];
+  };
+  document.querySelectorAll('.guide-preview-tab').forEach((tab) => {
+    tab.onclick = () => selectPreviewTab(tab.dataset.previewTab);
+  });
   const copyAddress = (kind) => {
     const address = readerAddresses(latestStatus)[kind];
     if (address) return copyAgentText(address,'地址已复制。','apiConnectionFeedback');
@@ -2382,6 +2400,13 @@ function bindEvents() {
     tab.click();
     $('apiPermissionSettingsTitle').focus();
   };
+  if ($('btnApiHostSettings')) {
+    $('btnApiHostSettings').onclick = () => {
+      switchPage('settings');
+      document.querySelector('[data-setting="api"]')?.click();
+      $('apiHostSelect')?.focus();
+    };
+  }
   let apiHostBusy = false;
   const hostDraft = () => ({ host: $('apiHostSelect').value, port: $('apiPortInput').valueAsNumber });
   const updateHostButtons = () => {

@@ -7,6 +7,7 @@ const { botOrigin } = require('./wechat-bot-transport');
 
 const TODO_KINDS = new Set(['reminder_todo', 'open_loop']);
 const PERMISSIONS = ['push', 'chat', 'workbench', 'workbenchWrite', 'history', 'allowCloud'];
+const SCOPE_MODES = new Set(['all', 'selected']);
 function botFailure(error) {
   if (/超时|timed?\s*out|timeout/i.test(error?.message || '')) return '模型请求超时';
   if (error?.status === 429) return '模型服务限流或额度不足';
@@ -101,6 +102,7 @@ function createWechatBot({ transport, storage, qrEncode, candidates, authorize, 
   function status() {
     const settings = state?.settings || {};
     return { ok: true, phase, error, qr, loginPending: !!login, connected: !!state?.account, bound: !!state?.recipient,
+      ownerId: state?.recipient?.id || null,
       settings, modelReady: !!modelFor?.(settings)?.primary, recipientReady: !!state?.recipient?.context,
       lastDelivery, transcriptRevision, logRevision };
   }
@@ -208,7 +210,7 @@ function createWechatBot({ transport, storage, qrEncode, candidates, authorize, 
       persist({ recipient: { ...state.recipient, context } });
       if (first) log('access', 'info', '已收到扫码账号消息，通知投递已就绪。');
     }
-    if ((!state.settings.chat && !state.settings.workbench && !state.settings.history && !isCapabilityQuestion(text)) || now() - lastQuestion < 2500 || replies.length >= 8) return;
+    if (now() - lastQuestion < 2500 || replies.length >= 8) return;
     recordMessage('in', 'question', text);
     log('message', 'info', '已接收绑定接收人的消息，等待处理。');
     const trace = { id: randomUUID(), at: now(), question: clean(text, 600), status: 'queued', steps: [] };
@@ -220,16 +222,19 @@ function createWechatBot({ transport, storage, qrEncode, candidates, authorize, 
     if (!state?.recipient || login) return { ok: false, error: '请先完成扫码并确认接收账号。' };
     const before = state;
     if (!input || typeof input !== 'object' || PERMISSIONS.some((key) => Object.hasOwn(input, key) && typeof input[key] !== 'boolean')
+      || (Object.hasOwn(input, 'scopeMode') && !SCOPE_MODES.has(input.scopeMode))
       || (Object.hasOwn(input, 'scopes') && (!Array.isArray(input.scopes) || input.scopes.some((key) => typeof key !== 'string')))) {
       return { ok: false, error: '权限配置无效，原有授权未修改。' };
     }
     const existing = before.settings.scopes || [];
     const available = new Map(existing.map((item) => [item.key, item]));
+    const scopeMode = Object.hasOwn(input, 'scopeMode') ? input.scopeMode : (before.settings.scopeMode || 'selected');
     const requested = Object.hasOwn(input, 'scopes') ? [...new Set(input.scopes)] : [...available.keys()];
     if (requested.length > 500) return { ok: false, error: '最多授权 500 个会话，请减少选择后再保存。' };
     const settings = Object.fromEntries(PERMISSIONS.map((key) => [key, Object.hasOwn(input, key) ? input[key] : before.settings[key] === true]));
-    if (settings.history && !requested.length) return { ok: false, error: '请选择仍可用的授权会话。' };
-    const sameScopes = requested.length === available.size && requested.every((key) => available.has(key));
+    if (scopeMode !== 'all' && settings.history && !requested.length) return { ok: false, error: '请选择仍可用的授权会话。' };
+    const sameScopeMode = scopeMode === (before.settings.scopeMode || 'selected');
+    const sameScopes = sameScopeMode && requested.length === available.size && requested.every((key) => available.has(key));
     if (sameScopes && PERMISSIONS.every((key) => settings[key] === (before.settings[key] === true))) return status();
     const allowed = requested.some((key) => !available.has(key)) ? await candidates() : [];
     if (state !== before && (state?.recipient?.id !== before.recipient.id || state.settings !== before.settings)) return { ok: false, error: '配置已改变，请重试。' };
@@ -237,8 +242,8 @@ function createWechatBot({ transport, storage, qrEncode, candidates, authorize, 
     for (const item of allowed) available.set(item.key, item);
     const scopes = requested.map((key) => available.get(key)).filter(Boolean).map(({ key, id, name, provider, kind }) => ({ key, id, name, provider, kind }));
     if (scopes.length !== requested.length) return { ok: false, error: '请选择仍可用的授权会话。' };
-    persist({ settings: { ...settings, scopes } });
-    invalidate(); clearTranscript(); log('access', 'info', '机器人权限已保存。'); return status();
+    persist({ settings: { ...settings, scopeMode, scopes } });
+    invalidate(); log('access', 'info', '机器人权限已保存。'); return status();
   }
 
   async function deliver(text, signal, kind, replyContext) {
@@ -281,7 +286,13 @@ function createWechatBot({ transport, storage, qrEncode, candidates, authorize, 
           const started = now();
           trace.status = 'running'; step(trace, 'inbound', 'ok', '请求出队，开始处理。', undefined, [['队列等待', `${Math.max(0, started - request.enqueued)} ms`]]);
           try {
-            if (lastExplanation?.until > now() && /^(?:那)?(?:为什么|为啥|怎么)(?:没(?:有)?(?:成功|查到|结果|回复)|不成功|失败了?)[？?。！!\s]*$/.test(request.text.trim())) {
+            if (!settings.chat && !settings.workbench && !settings.history && !isCapabilityQuestion(request.text)) {
+              step(trace, 'access', 'blocked', '尚未开启机器人对话或查询权限，已返回配置指引。');
+              result = {
+                text: '已收到你的消息。目前桌面端尚未开启机器人回复与查询权限。\n请在 ChatsHub「接入中心 → 微信机器人」开启所需权限并保存；你也可以发送「帮助」查看支持的能力。',
+                blocked: true,
+              };
+            } else if (lastExplanation?.until > now() && /^(?:那)?(?:为什么|为啥|怎么)(?:没(?:有)?(?:成功|查到|结果|回复)|不成功|失败了?)[？?。！!\s]*$/.test(request.text.trim())) {
               result = { text: lastExplanation.text, explanation: lastExplanation.text, memory };
             } else {
               const previous = memory;

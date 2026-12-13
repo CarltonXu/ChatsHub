@@ -13,8 +13,9 @@
   const kinds = { group: '群聊', contact: '联系人', channel: '频道', other: '其他' };
   const activityDate = new Intl.DateTimeFormat('zh-CN', { year: 'numeric', month: 'numeric', day: 'numeric' });
   let latest, busy = false, refreshing = false, choices = [], selected = new Set(), lastSettings, revision = 0, scopesLoaded = false;
-  let liveRevision = -1, liveMessages = [], logRevision = -1, logEntries = [], scopePage = 0, scopeOnly = false;
+  let liveRevision = -1, liveMessages = [], logRevision = -1, logEntries = [], scopePage = 0, scopeOnly = false, scopeMode = 'all';
   let requestEntries = [], flowEntries = [];
+  let ownerProfile = { name: '', avatarUrl: null }, ownerFetchPromise = null, ownerFetchedKey = null;
   const expandedRequests = new Set();
   const expandedFlows = new Set();
   const expandedSteps = new Set();
@@ -29,11 +30,112 @@
     for (const char of query) { offset = value.indexOf(char, offset); if (offset < 0) return false; offset++; }
     return true;
   };
+  function syncOwnerIdentity() {
+    const wxAccount = typeof window.wechatSidebarAccount === 'function' ? window.wechatSidebarAccount() : null;
+    const sidebarProfile = wxAccount?.profile;
+    const contactAvatar = latest?.ownerId && typeof window.lookupWxChatAvatar === 'function' ? window.lookupWxChatAvatar(latest.ownerId) : null;
+    const nextName = sidebarProfile?.name || latest?.ownerName || ownerProfile.name || '';
+    const nextAvatar = sidebarProfile?.avatarUrl || contactAvatar || latest?.ownerAvatar || ownerProfile.avatarUrl || null;
+    const changed = nextName !== ownerProfile.name || nextAvatar !== ownerProfile.avatarUrl;
+    if (changed) ownerProfile = { name: nextName, avatarUrl: nextAvatar };
+    return ownerProfile;
+  }
+  function applyAvatarImage(target, name, avatarUrl, id) {
+    const label = String(name || '你').trim() || '你';
+    target.setAttribute('role', 'img');
+    target.setAttribute('aria-label', `${label}头像`);
+    if (typeof window.setAvatar === 'function' && target.classList) {
+      window.setAvatar(target, label, avatarUrl || null, false, id || label);
+      return;
+    }
+    const source = Array.isArray(avatarUrl) ? avatarUrl.find(Boolean) : avatarUrl;
+    if (source) {
+      target.textContent = '';
+      const photo = document.createElement('img');
+      photo.alt = '';
+      photo.src = source;
+      if (typeof photo.addEventListener === 'function') {
+        photo.addEventListener('error', () => {
+          photo.remove?.();
+          target.textContent = Array.from(label)[0] || '你';
+        }, { once: true });
+      }
+      target.append(photo);
+      return;
+    }
+    target.textContent = Array.from(label)[0] || '你';
+  }
+  function applyBotAvatar(target) {
+    target.setAttribute('role', 'img');
+    target.setAttribute('aria-label', '微信机器人头像');
+    target.textContent = '';
+    const picture = document.createElement('picture');
+    const darkSource = document.createElement('source');
+    darkSource.media = '(prefers-color-scheme: dark)';
+    darkSource.srcset = 'logo-dark.png';
+    const photo = document.createElement('img');
+    photo.alt = '';
+    photo.src = 'logo.png';
+    if (typeof photo.addEventListener === 'function') {
+      photo.addEventListener('error', () => {
+        picture.remove?.();
+        target.textContent = '机';
+      }, { once: true });
+    }
+    picture.append(darkSource, photo);
+    target.append(picture);
+  }
+  function renderOwnerBadge() {
+    const chip = element('Owner');
+    if (!chip) return;
+    const { name, avatarUrl } = syncOwnerIdentity();
+    const visible = !!latest?.bound && !latest?.loginPending && !!(name || avatarUrl);
+    chip.hidden = !visible;
+    if (!visible) return;
+    const avatar = element('OwnerAvatar');
+    const label = element('OwnerName');
+    if (avatar) applyAvatarImage(avatar, name || '已绑定微信账号', avatarUrl, latest?.ownerId || name);
+    if (label) label.textContent = name || '已绑定微信账号';
+  }
+  async function ensureOwnerIdentity() {
+    const current = syncOwnerIdentity();
+    const lookupKey = latest?.ownerId || (latest?.bound ? 'bound' : 'default');
+    if ((current.avatarUrl && current.name) || ownerFetchedKey === lookupKey || ownerFetchPromise) return;
+    if (!window.bridge?.wxStatus || !window.bridge?.wxProfile) return;
+    ownerFetchPromise = (async () => {
+      try {
+        const wxState = await window.bridge.wxStatus();
+        if (!wxState?.connectionId) return;
+        const prof = await window.bridge.wxProfile(wxState.connectionId);
+        ownerFetchedKey = lookupKey;
+        if (!prof?.ok) return;
+        const nextName = prof.name || ownerProfile.name || '';
+        const nextAvatar = prof.avatarUrl || ownerProfile.avatarUrl || null;
+        if (nextName !== ownerProfile.name || nextAvatar !== ownerProfile.avatarUrl) {
+          ownerProfile = { name: nextName, avatarUrl: nextAvatar };
+          renderOwnerBadge();
+          if (liveMessages.length) renderTranscript();
+        }
+      } catch {
+        ownerFetchedKey = lookupKey;
+      } finally {
+        ownerFetchPromise = null;
+      }
+    })();
+  }
   function renderTranscript() {
     const transcript = element('Transcript');
     const follow = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 80;
+    const { name: ownerName, avatarUrl: ownerAvatarUrl } = syncOwnerIdentity();
     transcript.replaceChildren();
-    if (!liveMessages.length) { const empty = document.createElement('p'); empty.className = 'hint'; empty.textContent = latest?.bound ? '暂无收发记录。请在微信中私聊机器人，或发送测试通知。' : '扫码连接机器人后，这里会显示收发记录。'; transcript.append(empty); return; }
+    if (!liveMessages.length) {
+      const box = document.createElement('div'); box.className = 'bot-transcript-empty';
+      const mark = document.createElement('span'); mark.className = 'bot-transcript-empty-mark'; mark.setAttribute('aria-hidden', 'true');
+      const title = document.createElement('strong'); title.textContent = '暂无收发记录';
+      const detail = document.createElement('p'); detail.className = 'hint';
+      detail.textContent = latest?.bound ? '请在微信中私聊机器人，或点击上方「发送测试通知」。' : '扫码连接微信机器人后，实时对话与推送记录会显示在这里。';
+      box.append(mark, title, detail); transcript.append(box); return;
+    }
     let day;
     for (const message of liveMessages) {
       if (message.at) {
@@ -46,15 +148,24 @@
       }
       const incoming = message.direction === 'in'; const row = document.createElement('article'); row.className = `bot-message${incoming ? ' is-owner' : ''}`;
       const avatar = document.createElement('span'); avatar.className = 'bot-message-avatar';
-      avatar.setAttribute('role', 'img'); avatar.setAttribute('aria-label', incoming ? '个人头像占位' : '机器人头像');
-      const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-      icon.setAttribute('viewBox', '0 0 24 24'); icon.setAttribute('aria-hidden', 'true');
-      const glyph = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-      glyph.setAttribute('d', incoming ? 'M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM5 21v-2a7 7 0 0 1 14 0v2' : 'M12 3v4M8 7h8a4 4 0 0 1 4 4v5a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4v-5a4 4 0 0 1 4-4Zm1 5h1m4 0h1m-6 4h6');
-      icon.append(glyph); avatar.append(icon);
+      if (incoming) applyAvatarImage(avatar, ownerName || '你', ownerAvatarUrl, latest?.ownerId || 'owner');
+      else applyBotAvatar(avatar);
       const body = document.createElement('div'); body.className = 'bot-message-content'; const meta = document.createElement('div'); meta.className = 'bot-message-meta';
-      meta.textContent = [incoming ? '你' : '微信机器人', message.at ? clock(message.at).slice(0, 5) : '',
-        message.kind === 'notification' ? '待办推送' : message.kind === 'test' ? '测试通知' : '', deliveryLabels[message.delivery]].filter(Boolean).join(' · ');
+      const sender = document.createElement('strong'); sender.className = 'bot-message-sender';
+      sender.textContent = incoming ? (ownerName || '你') : '微信机器人';
+      meta.append(sender);
+      if (message.at) {
+        const atTime = document.createElement('time');
+        atTime.className = 'bot-message-time';
+        atTime.textContent = clock(message.at).slice(0, 5);
+        meta.append(atTime);
+      }
+      const kindLabel = message.kind === 'notification' ? '待办推送' : message.kind === 'test' ? '测试通知' : '';
+      if (kindLabel) meta.append(tag(kindLabel, message.kind === 'notification' ? 'push' : 'connection'));
+      if (deliveryLabels[message.delivery]) {
+        const deliveryTone = message.delivery === 'accepted' ? 'ok' : message.delivery === 'failed' ? 'error' : message.delivery === 'queued' ? 'running' : 'unknown';
+        meta.append(tag(deliveryLabels[message.delivery], deliveryTone));
+      }
       const bubble = document.createElement('p'); bubble.className = 'bot-message-text'; bubble.textContent = message.text || (message.kind === 'test' ? '测试通知' : message.kind === 'notification' ? '待办通知' : '回复未确认送达'); body.append(meta, bubble); row.append(avatar, body); transcript.append(row);
     }
     if (follow) transcript.scrollTop = transcript.scrollHeight;
@@ -237,7 +348,31 @@
       label.append(meta); row.append(label, action); list.append(row);
     }
     element('ScopeCount').textContent = `匹配 ${filtered.length} 项 · 已选 ${selected.size}/${MAX_SCOPES} 项 · 第 ${scopePage + 1}/${pages} 页${exceedsLimit ? '。全选超出上限，请缩小筛选范围。' : ''}`;
+    const summary = element('ScopeSummary');
+    if (summary) {
+      summary.textContent = scopeMode === 'selected' ? `已选 ${selected.size}/${MAX_SCOPES} 项（按最近活跃排序）` : '已启用全部会话模式';
+    }
     element('ScopePrev').disabled = scopePage === 0; element('ScopeNext').disabled = scopePage + 1 >= pages;
+  }
+  function syncScopeDrawer({ force = false } = {}) {
+    const modeAll = element('ScopeModeAll'), modeSelected = element('ScopeModeSelected');
+    const selectedMode = scopeMode === 'selected';
+    if (modeAll) modeAll.setAttribute('aria-pressed', String(!selectedMode));
+    if (modeSelected) modeSelected.setAttribute('aria-pressed', String(selectedMode));
+    const hint = element('ScopeModeHint');
+    if (hint) {
+      hint.textContent = selectedMode
+        ? '仅允许机器人访问下方勾选的会话（同时作用于待办推送、待办查询与聊天检索）。'
+        : '自动包含所有未在「设置」中屏蔽的微信与 WhatsApp 会话（同时作用于待办推送、待办查询与聊天检索）。';
+    }
+    const drawer = element('ScopeDrawer');
+    if (drawer) {
+      drawer.hidden = !selectedMode;
+      if (force) drawer.open = selectedMode;
+      drawer.dataset.enabled = String(selectedMode);
+    }
+    const summary = element('ScopeSummary');
+    if (summary) summary.textContent = selectedMode ? `已选 ${selected.size}/${MAX_SCOPES} 项（按最近活跃排序）` : '已启用全部会话模式';
   }
   function render(result, { reset = false, keepDraft = false } = {}) {
     if (!result?.ok) return;
@@ -262,8 +397,12 @@
     element('Test').disabled = result.phase !== 'online' || !result.recipientReady;
     element('Policies').hidden = !result.bound || !!result.loginPending;
     element('PolicyLocked').hidden = result.bound && !result.loginPending;
-    element('ModelState').hidden = !result.bound || !(result.settings?.chat || result.settings?.history);
-    element('ModelState').textContent = result.modelReady ? '对话模型可用' : '暂无获准的对话模型，请检查工作台模型和外部模型权限。';
+    element('ModelState').hidden = !result.bound;
+    element('ModelState').textContent = result.modelReady
+      ? '对话与总结模型已就绪，可执行自由对话、聊天汇总与本地待办操作。'
+      : '当前尚未配置可用 AI 模型：自由对话与群聊总结暂不可用，但「推送新待办」「查询工作台待办」与「帮助」仍可本地运行。';
+    renderOwnerBadge();
+    void ensureOwnerIdentity();
     if (reset || bindingChanged) { liveMessages = []; liveRevision = -1; renderTranscript(); }
     const fingerprint = JSON.stringify(result.settings);
     if (reset || bindingChanged || fingerprint !== lastSettings) {
@@ -271,6 +410,9 @@
       if (!keepDraft) {
         for (const [id, key] of Object.entries(options)) element(id).checked = result.settings?.[key] === true;
         selected = new Set((result.settings?.scopes || []).map((item) => item.key));
+        const hasLegacyWhitelist = (result.settings?.scopes?.length || 0) > 0;
+        scopeMode = result.settings?.scopeMode || (hasLegacyWhitelist ? 'selected' : 'all');
+        syncScopeDrawer({ force: true });
       }
       drawScopes();
     }
@@ -296,7 +438,12 @@
           scopesLoaded = true; choices = result.scopes || []; drawScopes();
           if (!choices.length) feedback.textContent = '没有可授权会话，请检查数据源后刷新。';
         } else {
-          if (action === 'disconnect') { choices = []; scopesLoaded = false; }
+          if (action === 'disconnect') {
+            choices = [];
+            scopesLoaded = false;
+            ownerProfile = { name: '', avatarUrl: null };
+            ownerFetchedKey = null;
+          }
           render(result, { reset: action === 'disconnect', keepDraft: action === 'configure' });
           if (action === 'configure') feedback.textContent = '权限已保存。';
           await Promise.all([refreshTranscript(), refreshLogs()]);
@@ -326,9 +473,19 @@
     element('ScopeOnly').onclick = () => { scopeOnly = !scopeOnly; element('ScopeOnly').setAttribute('aria-pressed', String(scopeOnly)); resetPage(); };
     element('ScopePrev').onclick = () => { scopePage--; drawScopes(); element('Scopes').scrollTop = 0; };
     element('ScopeNext').onclick = () => { scopePage++; drawScopes(); element('Scopes').scrollTop = 0; };
+    if (element('ScopeModeAll')) element('ScopeModeAll').onclick = () => { scopeMode = 'all'; syncScopeDrawer({ force: true }); };
+    if (element('ScopeModeSelected')) element('ScopeModeSelected').onclick = () => {
+      scopeMode = 'selected';
+      syncScopeDrawer({ force: true });
+      if (!scopesLoaded && latest?.bound && !latest?.loginPending) void act('scopes');
+    };
     element('Policies').onsubmit = (event) => {
       event.preventDefault();
-      void act('configure', { ...Object.fromEntries(Object.entries(options).map(([id, key]) => [key, element(id).checked])), scopes: [...selected] });
+      void act('configure', {
+        ...Object.fromEntries(Object.entries(options).map(([id, key]) => [key, element(id).checked])),
+        scopeMode,
+        scopes: scopeMode === 'selected' ? [...selected] : [],
+      });
     };
     window.refreshWechatBot = async () => {
       if (busy || refreshing || !element('Card').getClientRects().length) return;

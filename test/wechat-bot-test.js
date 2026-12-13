@@ -24,6 +24,7 @@ test('bot uses the scanner identity, drops foreign and duplicate messages, and p
       start: async () => ({ qrcode: 'ticket', qrcode_img_content: 'qr-value' }),
       login: async () => ({ status: 'confirmed', ilink_bot_id: 'bot-a', ilink_user_id: 'owner', bot_token: 'fixture-token', baseurl: 'https://ilinkai.weixin.qq.com' }),
       poll: async (_account, _cursor, signal) => {
+        if (!cursor) return { msgs: [], get_updates_buf: String(++cursor) };
         while (!queued.length) await wait(10, undefined, { signal });
         return { msgs: queued.splice(0), get_updates_buf: String(++cursor) };
       },
@@ -95,8 +96,9 @@ test('bot uses the scanner identity, drops foreign and duplicate messages, and p
     finish();
     await wait(30);
     assert.equal(sent.length, 2);
-    assert.deepEqual(bot.conversation().messages, []);
-    assert.deepEqual(bot.logs().requests, []);
+    assert.equal(bot.logs().requests.at(-1).status, 'blocked');
+    assert.ok(bot.conversation().messages.length >= 2);
+    assert.ok(bot.logs().requests.length >= 2);
     holdAnswer = null;
     await bot.configure({ chat: true, scopes: [] });
     const chat = async (id, prompt, total) => {
@@ -519,4 +521,73 @@ test('bot transport requires an explicit acknowledgment for sends', async () => 
   await send();
   body = '{"ret":0}';
   await send();
+});
+
+test('inbound owner messages without saved permissions are recorded and receive setup guidance, and configure preserves logs', async () => {
+  let persisted, queued = [], sent = [], cursor = 0, clock = Date.now();
+  const bot = createWechatBot({
+    storage: { load: () => persisted, save: (value) => { persisted = value; }, forget: () => { persisted = null; } },
+    transport: {
+      start: async () => ({ qrcode: 'ticket', qrcode_img_content: 'qr' }),
+      login: async () => ({ status: 'confirmed', ilink_bot_id: 'bot-a', ilink_user_id: 'owner', bot_token: 'tok', baseurl: 'https://ilinkai.weixin.qq.com' }),
+      poll: async (_account, _cursor, signal) => {
+        if (!cursor) return { msgs: [], get_updates_buf: String(++cursor) };
+        while (!queued.length) await wait(10, undefined, { signal });
+        return { msgs: queued.splice(0), get_updates_buf: String(++cursor) };
+      },
+      send: async (_account, recipient, context, text) => { sent.push({ recipient, context, text }); },
+    },
+    qrEncode: async () => 'data:image/png;base64,AAA=',
+    now: () => clock,
+    candidates: async () => [],
+    authorize: () => true,
+    answer: async () => assert.fail('permissionless greeting should be handled with onboarding reply without calling answer'),
+  });
+  try {
+    await bot.connect();
+    await until(() => bot.status().phase === 'online');
+    queued.push({
+      message_id: 'hello-1', from_user_id: 'owner', to_user_id: 'bot-a',
+      context_token: 'ctx-1', message_type: 1, create_time_ms: clock,
+      item_list: [{ type: 1, text_item: { text: '你好' } }],
+    });
+    await until(() => sent.length === 1);
+    assert.match(sent[0].text, /尚未开启机器人回复与查询权限/);
+    assert.equal(bot.conversation().messages.length, 2);
+    assert.equal(bot.logs().requests.length, 1);
+    await bot.configure({ workbench: true, scopeMode: 'all', scopes: [] });
+    assert.equal(persisted.settings.scopeMode, 'all');
+    assert.equal(bot.conversation().messages.length, 2);
+    assert.equal(bot.logs().requests.length, 1);
+  } finally { bot.stop(); }
+});
+
+test('scopeMode=all allows non-excluded connected chats for workbench, push, and history without manual scope whitelisting', async () => {
+  let excluded = new Set(['secret']);
+  const queries = createBotQueries({
+    isExcluded: (_provider, id) => excluded.has(id),
+    sourceFor: (provider) => provider === 'wechat' ? {
+      account: 'acc-1',
+      connection: 'conn-1',
+      list: async () => [{ id: 'work', name: '项目群' }, { id: 'secret', name: '私密群' }],
+      read: async (id, { from }) => ({ ok: true, messages: [{ timestamp: from + 10, body: `${id} 进展正常` }] }),
+    } : null,
+    listProposals: async () => [
+      { id: 't-work', kind: 'reminder_todo', status: 'pending', title: '项目待办', evidence: [{ provider: 'wechat', chatId: 'work', connection: 'conn-1' }] },
+      { id: 't-secret', kind: 'reminder_todo', status: 'pending', title: '私密待办', evidence: [{ provider: 'wechat', chatId: 'secret', connection: 'conn-1' }] },
+    ],
+    modelFor: () => ({ primary: {} }),
+    infer: async (_models, _instruction, data) => JSON.stringify(data.evidence ? { answer: data.evidence[0].text, refs: [1] } : { chat: 0, days: 1 }),
+  });
+  const settings = { workbench: true, push: true, history: true, scopeMode: 'all', scopes: [] };
+  const signal = new AbortController().signal;
+  assert.equal(queries.authorize({ evidence: [{ provider: 'wechat', chatId: 'work', connection: 'conn-1' }] }, settings), true);
+  assert.equal(queries.authorize({ evidence: [{ provider: 'wechat', chatId: 'secret', connection: 'conn-1' }] }, settings), false);
+  const todoRes = await queries.answer('我的待办', settings, null, signal);
+  assert.match(todoRes.text, /项目待办/);
+  assert.doesNotMatch(todoRes.text, /私密待办/);
+  const historyRes = await queries.answer('项目群讨论了什么？', settings, null, signal);
+  assert.match(historyRes.text, /work 进展正常/);
+  const blockedRes = await queries.answer('私密群昨天讨论了什么', settings, null, signal);
+  assert.match(blockedRes.text, /没有在当前可读的授权会话中匹配/);
 });
