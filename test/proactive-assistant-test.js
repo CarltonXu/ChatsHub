@@ -1621,3 +1621,135 @@ test('Proactive engine automatically fails over to backup model when primary fai
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('follow-up messages correlate via later timeline evidence/unresolved quotes and auto-complete existing todos', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chatshub-evolve-complete-'));
+  const origFetch = global.fetch;
+  const store = await openAssistantStore(path.join(dir, 'assistant.db'));
+  try {
+    const now = Math.floor(Date.now() / 1000);
+    const chatId = 'dev-ops@chatroom';
+    const { inserted: [deployCard] } = await store.upsertProposals([{
+      dedupKey: 'deploy-card',
+      title: '排查导出异常',
+      summary: '等待定位导出异常原因',
+      evidence: [
+        { id: 'e1', provider: 'wechat', chatId, sender: '产品', timestamp: now - 600, text: '用户反馈导出报表偶发空白' },
+        { id: 'e2', provider: 'wechat', chatId, sender: '研发', timestamp: now - 400, text: '定位到 v2.6.25 客户端导出模块路径问题，正在修' },
+      ],
+    }]);
+    await store.setWatermark('proactive_last_ts_v3', now - 100);
+    const mailbox = [
+      { id: 'e1', body: '用户反馈导出报表偶发空白', timestamp: now - 600, senderName: '产品' },
+      { id: 'e2', body: '定位到 v2.6.25 客户端导出模块路径问题，正在修', timestamp: now - 400, senderName: '研发' },
+      {
+        id: 'e3',
+        body: 'v2.6.25 客户端已修复并上线验证通过，导出的文件正常了',
+        fromMe: true,
+        timestamp: now - 40,
+        quote: { targetId: '', unresolved: true, text: '正在修' },
+      },
+    ];
+    const engine = createProactiveEngine({
+      assistantStore: store,
+      connectors: createConnectorManager(path.join(dir, 'connectors.json')),
+      modelStore: { list: () => ({ defaultId: 'evolve-model' }), get: () => ({ id: 'evolve-model', type: 'openai', tested: true, model: 'test', base: 'https://fixture.example/v1' }), credentials: () => 'fixture-key' },
+      getWechat: () => ({ account: 'fixture', readyAt: 'fixture', service: {
+        ready: () => true, profile: async () => ({ name: '研发' }),
+        conversations: async () => ({ chats: [{ id: chatId, name: '研发交付群', isGroup: true, lastMessageTime: now - 40 }] }),
+        messages: async () => ({ ok: true, messages: mailbox.map((m) => ({ ...m, type: 'chat' })) }),
+      } }),
+    });
+    const reply = (body) => new Response(JSON.stringify({ output_text: JSON.stringify(body) }), { status: 200 });
+    global.fetch = async (_url, options) => {
+      const data = JSON.parse(JSON.parse(options.body).input[1].content);
+      const ref3 = data.newMessages.find((m) => m.id === 'e3').ref;
+      if (!data.reviewCandidates) {
+        return reply({ events: [{ kind: 'reminder_todo', mergeIntoId: deployCard.id, title: 'v2.6.25 客户端导出已修复', status: 'resolved', refs: [ref3] }] });
+      }
+      return reply({
+        decisions: [{
+          candidate: 1,
+          mergeIntoId: deployCard.id,
+          refs: [ref3],
+          status: 'resolved',
+          links: [{ ref: ref3, excerpt: 'v2.6.25 客户端已修复并上线验证通过', subject: 'v2.6.25 客户端' }],
+        }],
+      });
+    };
+    const res = await engine.runCycle({ force: true });
+    assert.equal(res.evolvedCount, 1);
+    const updated = await store.getProposal(deployCard.id);
+    assert.equal(updated.status, 'auto_resolved');
+    assert.match(updated.payload.resolutionNote, /v2\.6\.25|自动确认完成/);
+    assert.deepEqual(updated.evidence.map((e) => e.id), ['e1', 'e2', 'e3']);
+  } finally {
+    global.fetch = origFetch;
+    await store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('unquoted rule completion resolves unique matching active todo and per-chat failure backoff cools repeated errors', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chatshub-backoff-'));
+  const origFetch = global.fetch;
+  const store = await openAssistantStore(path.join(dir, 'assistant.db'));
+  try {
+    const now = Math.floor(Date.now() / 1000);
+    const chatA = 'crm@chatroom';
+    const { inserted: [crmTodo] } = await store.upsertProposals([{
+      dedupKey: 'crm-sync',
+      title: '跟进 CRM 账单同步异常',
+      summary: '修复 CRM 账单同步任务',
+      evidence: [{ id: 'c1', provider: 'wechat', chatId: chatA, sender: '运营', timestamp: now - 500, text: 'CRM 账单同步异常需要尽快解决' }],
+    }]);
+    await store.setWatermark('proactive_last_ts_v3', now - 100);
+    const msgs = [
+      { id: 'c1', body: 'CRM 账单同步异常需要尽快解决', senderName: '运营', timestamp: now - 500 },
+      { id: 'c2', body: 'CRM 账单同步问题已上线并验证通过', fromMe: true, timestamp: now - 30 },
+    ];
+    let useBrokenModel = false;
+    let modelCalls = 0;
+    const engine = createProactiveEngine({
+      assistantStore: store,
+      connectors: createConnectorManager(path.join(dir, 'connectors.json')),
+      modelStore: {
+        list: () => ({ defaultId: useBrokenModel ? 'broken' : '' }),
+        get: (id) => id ? { id, type: 'openai', tested: true, model: 'test', base: 'https://fixture.example/v1' } : null,
+        credentials: () => 'fixture-key',
+      },
+      getWechat: () => ({ account: 'fixture', readyAt: 'fixture', service: {
+        ready: () => true, profile: async () => ({ name: '我' }),
+        conversations: async () => ({ chats: [{ id: chatA, name: 'CRM 联调群', isGroup: true, lastMessageTime: now - 10 }] }),
+        messages: async () => ({ ok: true, messages: msgs.map((m) => ({ ...m, type: 'chat' })) }),
+      } }),
+    });
+    // 1) No-model unquoted explicit completion matches unique active proposal and marks auto_resolved
+    const ruleCycle = await engine.runCycle({ force: true });
+    assert.equal(ruleCycle.evolvedCount, 1);
+    const closed = await store.getProposal(crmTodo.id);
+    assert.equal(closed.status, 'auto_resolved');
+    assert.deepEqual(closed.evidence.map((e) => e.id), ['c1', 'c2']);
+
+    // 2) Two consecutive model failures put chat into backoff cooldown on non-forced scan, bypassed by force: true
+    useBrokenModel = true;
+    msgs.push({ id: 'c3', body: '请重新检查账单对账明细并确认是否需要补发', senderName: '运营', timestamp: now - 10 });
+    global.fetch = async () => { modelCalls++; return new Response('invalid-json', { status: 200 }); };
+    const fail1 = await engine.runCycle({ force: false });
+    assert.equal(fail1.trace.status, 'degraded');
+    assert.equal(modelCalls, 1);
+    const fail2 = await engine.runCycle({ force: false });
+    assert.equal(fail2.trace.status, 'degraded');
+    assert.equal(modelCalls, 2);
+    const cooled = await engine.runCycle({ force: false });
+    assert.equal(cooled.skipped, true);
+    assert.equal(modelCalls, 2, 'backed-off chat must not hammer broken model on auto scan');
+    const forced = await engine.runCycle({ force: true });
+    assert.equal(forced.trace.status, 'degraded');
+    assert.equal(modelCalls, 3, 'manual diagnostic (force: true) bypasses backoff');
+  } finally {
+    global.fetch = origFetch;
+    await store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

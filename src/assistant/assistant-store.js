@@ -92,6 +92,17 @@ CREATE TABLE IF NOT EXISTS proposal_deliveries (
   proposal_id TEXT PRIMARY KEY,
   result_json TEXT
 );
+
+CREATE TABLE IF NOT EXISTS proposal_sources (
+  proposal_id TEXT NOT NULL,
+  provider TEXT NOT NULL,
+  chat_id TEXT NOT NULL DEFAULT '',
+  source_id TEXT NOT NULL DEFAULT '',
+  connection TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (proposal_id, provider, chat_id, source_id, connection)
+);
+CREATE INDEX IF NOT EXISTS idx_proposal_sources_chat ON proposal_sources(provider, chat_id);
+CREATE INDEX IF NOT EXISTS idx_proposal_sources_prop ON proposal_sources(proposal_id);
 `;
 
 function safeJsonParse(raw, fallback) {
@@ -162,6 +173,12 @@ async function openAssistantStore(file, { execute: customExecute } = {}) {
   }
   const edgeColumns = new Set((await execute('PRAGMA table_info(scan_edges);')).map((column) => column.name));
   if (!edgeColumns.has('receipts_ready')) await execute('ALTER TABLE scan_edges ADD COLUMN receipts_ready INTEGER NOT NULL DEFAULT 0;');
+  await execute(`INSERT OR IGNORE INTO proposal_sources(proposal_id,provider,chat_id,source_id,connection)
+    SELECT p.id, COALESCE(json_extract(ev.value,'$.provider'),''), COALESCE(json_extract(ev.value,'$.chatId'),''),
+      COALESCE(json_extract(ev.value,'$.sourceId'),''), COALESCE(json_extract(ev.value,'$.connection'),'')
+    FROM proposals p JOIN json_each(p.evidence_json) ev
+    WHERE COALESCE(json_extract(ev.value,'$.provider'),'')!=''
+      AND NOT EXISTS (SELECT 1 FROM proposal_sources ps WHERE ps.proposal_id=p.id);`);
 
   let tail = Promise.resolve();
   const write = (command, canUpdate) => {
@@ -171,17 +188,45 @@ async function openAssistantStore(file, { execute: customExecute } = {}) {
   };
   const read = (statement) => execute(statement, true);
 
+  function sourceIndexRows(proposalId, evidence = []) {
+    const unique = new Map();
+    for (const entry of Array.isArray(evidence) ? evidence : []) {
+      const provider = String(entry?.provider || '');
+      if (!provider) continue;
+      const chatId = String(entry?.chatId || '');
+      const sourceId = String(entry?.sourceId || '');
+      const connection = String(entry?.connection || '');
+      const key = `${provider}\0${chatId}\0${sourceId}\0${connection}`;
+      if (!unique.has(key)) unique.set(key, [proposalId, provider, chatId, sourceId, connection]);
+    }
+    return [...unique.values()];
+  }
+
   async function upsertProposals(items = []) {
     if (!items.length) return { inserted: [], existing: [] };
+    const normalized = [];
+    const seenKeys = new Set();
+    for (const item of items) {
+      const dedupKey = String(item?.dedupKey || '').trim().slice(0, 320);
+      if (!dedupKey || seenKeys.has(dedupKey)) continue;
+      seenKeys.add(dedupKey);
+      normalized.push({ item, dedupKey });
+    }
+    if (!normalized.length) return { inserted: [], existing: [] };
+    const existingByKey = new Map();
+    for (let offset = 0; offset < normalized.length; offset += 200) {
+      const batch = normalized.slice(offset, offset + 200).map((entry) => sql(entry.dedupKey));
+      const rows = await read(`SELECT * FROM proposals WHERE dedup_key IN (${batch.join(',')});`);
+      for (const row of rows) existingByKey.set(row.dedup_key, hydrateProposal(row));
+    }
     const inserted = [];
     const existing = [];
+    const statements = [];
     const now = Date.now();
-    for (const item of items) {
-      const dedupKey = String(item.dedupKey || '').trim().slice(0, 320);
-      if (!dedupKey) continue;
-      const [found] = await read(`SELECT * FROM proposals WHERE dedup_key=${sql(dedupKey)} LIMIT 1;`);
+    for (const { item, dedupKey } of normalized) {
+      const found = existingByKey.get(dedupKey);
       if (found) {
-        existing.push(hydrateProposal(found));
+        existing.push(found);
         continue;
       }
       const id = String(item.id || randomUUID());
@@ -204,7 +249,7 @@ async function openAssistantStore(file, { execute: customExecute } = {}) {
         messageUpdateCount: 0,
         seenUpdateCount: 0,
       };
-      await write(
+      statements.push(
         `INSERT INTO proposals(id,dedup_key,kind,status,confidence,title,summary,payload_json,evidence_json,external_ref_json,created_at,updated_at,is_new) `
         + `VALUES(${[
           sql(record.id),
@@ -222,8 +267,12 @@ async function openAssistantStore(file, { execute: customExecute } = {}) {
           1,
         ].join(',')});`,
       );
+      for (const vals of sourceIndexRows(record.id, record.evidence)) {
+        statements.push(`INSERT OR IGNORE INTO proposal_sources(proposal_id,provider,chat_id,source_id,connection) VALUES(${vals.map(sql).join(',')});`);
+      }
       inserted.push(record);
     }
+    if (statements.length) await write(statements.join('\n'));
     return { inserted, existing };
   }
 
@@ -239,11 +288,11 @@ async function openAssistantStore(file, { execute: customExecute } = {}) {
   function workspaceConditions(filter = {}) {
     const conditions = [];
     if (Array.isArray(filter.sharedSources)) {
-      const visible = filter.sharedSources.map(({ id, provider, connection }) => `(json_extract(value,'$.provider')=${sql(provider)} AND
-        (json_extract(value,'$.sourceId')=${sql(id)} OR (NULLIF(json_extract(value,'$.sourceId'),'') IS NULL AND json_extract(value,'$.connection')=${sql(connection)})))`);
-      conditions.push(visible.length ? `json_array_length(evidence_json)>0 AND NOT EXISTS (SELECT 1 FROM json_each(evidence_json) WHERE NOT COALESCE((${visible.join(' OR ')}),0))` : '0');
+      const visible = filter.sharedSources.map(({ id, provider, connection }) => `(ps.provider=${sql(provider)} AND
+        (ps.source_id=${sql(id)} OR (ps.source_id='' AND ps.connection=${sql(connection)})))`);
+      conditions.push(visible.length ? `EXISTS (SELECT 1 FROM proposal_sources ps WHERE ps.proposal_id=proposals.id) AND NOT EXISTS (SELECT 1 FROM proposal_sources ps WHERE ps.proposal_id=proposals.id AND NOT COALESCE((${visible.join(' OR ')}),0))` : '0');
     }
-    if (['wechat', 'whatsapp'].includes(filter.source)) conditions.push(`EXISTS (SELECT 1 FROM json_each(evidence_json) WHERE json_extract(value,'$.provider')=${sql(filter.source)})`);
+    if (['wechat', 'whatsapp'].includes(filter.source)) conditions.push(`EXISTS (SELECT 1 FROM proposal_sources ps WHERE ps.proposal_id=proposals.id AND ps.provider=${sql(filter.source)})`);
     if (typeof filter.kind === 'string' && filter.kind && filter.kind !== 'all') conditions.push(`kind=${sql(filter.kind.slice(0, 64))}`);
     if (typeof filter.query === 'string' && filter.query.trim()) {
       const query = sql(filter.query.trim().slice(0, 250).toLowerCase());
@@ -304,10 +353,11 @@ async function openAssistantStore(file, { execute: customExecute } = {}) {
     const pairs = threads.map(({ provider, chatId }) => [provider, chatId]);
     if (!pairs.length) return [];
     const rows = await read(`WITH wanted(provider, chat_id) AS (VALUES ${pairs.map(([provider, chatId]) => `(${sql(provider)},${sql(chatId)})`).join(',')}),
-      scoped AS (SELECT DISTINCT p.id, w.provider, w.chat_id, p.updated_at,
+      scoped AS (SELECT DISTINCT ps.proposal_id AS id, w.provider, w.chat_id, p.updated_at,
         p.status IN ('pending','progressing','approved','auto_executed') AS active
-        FROM proposals p JOIN json_each(p.evidence_json) evidence JOIN wanted w
-        ON json_extract(evidence.value,'$.provider')=w.provider AND json_extract(evidence.value,'$.chatId')=w.chat_id),
+        FROM wanted w
+        JOIN proposal_sources ps ON ps.provider=w.provider AND ps.chat_id=w.chat_id
+        JOIN proposals p ON p.id=ps.proposal_id),
       ranked AS (SELECT id, active, ROW_NUMBER() OVER (PARTITION BY provider, chat_id, active ORDER BY updated_at DESC, id) AS priority FROM scoped)
       SELECT p.* FROM proposals p JOIN (SELECT id, MIN(priority) AS priority FROM ranked
         WHERE priority <= CASE WHEN active THEN 32 ELSE 10 END GROUP BY id ORDER BY priority LIMIT 320) available ON available.id=p.id
@@ -353,18 +403,26 @@ async function openAssistantStore(file, { execute: customExecute } = {}) {
     const increment = Number.isSafeInteger(patch.messageUpdateIncrement) ? Math.max(0, patch.messageUpdateIncrement) : 0;
     const guard = expected
       ? ` AND status=${sql(expected.status)} AND updated_at=${Number(expected.updatedAt) || 0}` : '';
-    const [row] = await write(
+    const statements = [];
+    if (patch.evidence !== undefined) {
+      statements.push(`DELETE FROM proposal_sources WHERE proposal_id=${sql(current.id)} AND EXISTS(SELECT 1 FROM proposals WHERE id=${sql(current.id)}${guard});`);
+      for (const vals of sourceIndexRows(current.id, next.evidence)) {
+        statements.push(`INSERT OR IGNORE INTO proposal_sources(proposal_id,provider,chat_id,source_id,connection) `
+          + `SELECT ${vals.map(sql).join(',')} WHERE EXISTS(SELECT 1 FROM proposals WHERE id=${sql(current.id)}${guard});`);
+      }
+    }
+    statements.push(
       `UPDATE proposals SET status=${sql(next.status)}, title=${sql(next.title)}, summary=${sql(next.summary)}, `
       + `payload_json=${sql(JSON.stringify(next.payload))}, evidence_json=${sql(JSON.stringify(next.evidence))}, external_ref_json=${sql(JSON.stringify(next.externalRef))}, `
       + `message_update_count=message_update_count+${increment}, updated_at=MAX(updated_at+1, ${next.updatedAt}) WHERE id=${sql(current.id)}${guard} RETURNING *;`,
-      canUpdate,
     );
+    const [row] = await write(statements.join('\n'), canUpdate);
     return hydrateProposal(row);
   }
 
   async function deleteProposal(id) {
     if (!id) return false;
-    await write(`DELETE FROM proposals WHERE id=${sql(String(id))};`);
+    await write(`DELETE FROM proposal_sources WHERE proposal_id=${sql(String(id))};\nDELETE FROM proposals WHERE id=${sql(String(id))};`);
     return true;
   }
 

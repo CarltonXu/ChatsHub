@@ -18,50 +18,56 @@
   let resultIds = null;
   let chooseResultTab = false;
   let filterTimer;
+  let reloadTimer = null;
   let selectedCard = null;
   const collapsedDayGroups = new Set();
   const seenThrough = new Map();
   const expandedSegmentsByProp = new Map();
 
-  function formatTimeRange(startTs, endTs) {
-    if (!startTs && !endTs) return '';
-    const s = formatShortTime(startTs);
-    if (!endTs || Math.abs(endTs - startTs) < 60) return s;
-    const d1 = new Date(startTs * 1000);
-    const d2 = new Date(endTs * 1000);
-    if (toLocalDayKey(d1.getTime()) === toLocalDayKey(d2.getTime())) {
-      const endHM = d2.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
-      return `${s} ~ ${endHM}`;
+  function resolveTimelineAvatar(ev) {
+    const sender = ev.fromMe ? '我' : (ev.sender || '成员');
+    let url = null;
+    if (ev.fromMe) {
+      if (ev.provider === 'wechat' && typeof window.wechatSidebarAccount === 'function') {
+        url = window.wechatSidebarAccount()?.profile?.avatarUrl || null;
+      }
+    } else if (ev.chatId && !/@(?:chatroom|g\.us)$/.test(ev.chatId)) {
+      const lookup = ev.provider === 'wechat' ? window.lookupWxChatAvatar : window.lookupWaChatAvatar;
+      const found = typeof lookup === 'function' ? lookup(ev.chatId) : null;
+      url = Array.isArray(found) ? null : found;
     }
-    return `${s} ~ ${formatShortTime(endTs)}`;
+    return { sender, url };
   }
 
-  function groupTimelineSegments(timeline = []) {
-    const segments = [];
-    for (const ev of timeline) {
-      const prev = segments[segments.length - 1];
-      const sameChat = prev && prev.provider === ev.provider && prev.chatId === ev.chatId;
-      const evDay = ev.timestamp ? toLocalDayKey(ev.timestamp * 1000) : '';
-      const gapSec = prev ? Math.abs(Number(ev.timestamp || 0) - Number(prev.endTs || 0)) : Infinity;
-      if (sameChat && evDay === prev.dayKey && gapSec <= 2 * 3600) {
-        prev.items.push(ev);
-        prev.endTs = Number(ev.timestamp || prev.endTs || 0);
-        if (ev.sender && !prev.senders.includes(ev.sender)) prev.senders.push(ev.sender);
-      } else {
-        segments.push({
-          key: `${segments.length}:${ev.provider || 'chat'}:${ev.chatId || ''}:${ev.timestamp || 0}`,
-          provider: ev.provider || 'wechat',
-          chatId: ev.chatId || '',
-          chatName: ev.chatName || ev.chatId || '会话',
-          dayKey: evDay,
-          startTs: Number(ev.timestamp || 0),
-          endTs: Number(ev.timestamp || 0),
-          senders: ev.sender ? [ev.sender] : [],
-          items: [ev],
-        });
-      }
+  function renderTimelineAvatar(el, sender, url, key) {
+    if (typeof window.setAvatar === 'function' && el.classList) {
+      window.setAvatar(el, sender, url || null, false, key || sender);
+      return;
     }
-    return segments;
+    if (url) {
+      const img = document.createElement('img');
+      img.alt = '';
+      img.src = url;
+      el.append(img);
+      return;
+    }
+    el.textContent = Array.from(String(sender || '成').trim())[0] || '成';
+  }
+
+  function formatTimelineStamp(ts) {
+    if (!ts) return '';
+    const d = new Date(ts * 1000);
+    if (!Number.isFinite(d.valueOf())) return '';
+    return d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
+  }
+
+  function formatTimelineDayLabel(dayKey) {
+    if (!dayKey) return '';
+    const todayKey = toLocalDayKey(Date.now());
+    const yesterdayKey = toLocalDayKey(Date.now() - 86400_000);
+    if (dayKey === todayKey) return '今天';
+    if (dayKey === yesterdayKey) return '昨天';
+    return dayKey.slice(5);
   }
 
   function toLocalDayKey(ms) {
@@ -622,172 +628,184 @@
     if (summaryText) summaryText.textContent = prop.summary || '';
 
     const timeline = [...(prop.evidence || [])].sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
-    const segments = groupTimelineSegments(timeline);
+    const uniqueChats = new Set(timeline.map((ev) => `${ev.provider || 'wechat'}:${ev.chatId || ''}`));
     if (timelineCount) {
-      timelineCount.textContent = segments.length > 1
-        ? `共 ${segments.length} 段 · ${timeline.length} 条对话`
+      timelineCount.textContent = uniqueChats.size > 1
+        ? `共 ${timeline.length} 条 · ${uniqueChats.size} 个会话`
         : `共 ${timeline.length} 条对话`;
     }
 
+    const collapsible = timeline.length > 4;
     if (!expandedSegmentsByProp.has(prop.id)) {
-      const defaults = new Set();
-      if (segments.length) defaults.add(segments[segments.length - 1].key);
-      expandedSegmentsByProp.set(prop.id, defaults);
+      expandedSegmentsByProp.set(prop.id, new Set());
     }
     const openSet = expandedSegmentsByProp.get(prop.id);
+    const expandedAll = !collapsible || openSet.has('all');
 
     const toggleAllBtn = byId('btnToggleTimelineAll');
     if (toggleAllBtn) {
-      toggleAllBtn.hidden = segments.length === 0;
-      const allOpen = segments.length > 0 && segments.every((s) => openSet.has(s.key));
-      toggleAllBtn.textContent = allOpen ? '全部收起' : '全部展开';
+      toggleAllBtn.hidden = !collapsible;
+      toggleAllBtn.textContent = expandedAll ? '收起早期记录' : `展开全部 (${timeline.length})`;
       toggleAllBtn.onclick = () => {
-        if (allOpen) openSet.clear();
-        else for (const s of segments) openSet.add(s.key);
+        if (expandedAll) openSet.delete('all');
+        else openSet.add('all');
         renderInspector();
       };
     }
 
     if (timelineEl) {
       const frag = document.createDocumentFragment();
-      for (const seg of segments) {
-        const isOpen = openSet.has(seg.key);
-        const segEl = document.createElement('div');
-        segEl.className = `timeline-segment is-${seg.provider === 'wechat' ? 'wx' : 'wa'}${isOpen ? ' is-open' : ''}`;
+      const hiddenStart = 1;
+      const hiddenEnd = Math.max(hiddenStart, timeline.length - 3);
+      const hiddenCount = !expandedAll ? Math.max(0, hiddenEnd - hiddenStart) : 0;
+      let prevDay = '';
+      let foldInserted = false;
 
-        const headBtn = document.createElement('button');
-        headBtn.type = 'button';
-        headBtn.className = 'quiet timeline-segment-head';
-        headBtn.setAttribute('aria-expanded', String(isOpen));
-        headBtn.onclick = () => {
-          if (openSet.has(seg.key)) openSet.delete(seg.key);
-          else openSet.add(seg.key);
-          renderInspector();
-        };
-
-        const headTop = document.createElement('div');
-        headTop.className = 'timeline-segment-title-row';
-
-        const srcBadge = document.createElement('span');
-        srcBadge.className = `platform-pill is-${seg.provider === 'wechat' ? 'wx' : 'wa'}`;
-        srcBadge.textContent = seg.provider === 'wechat' ? '微信' : 'WA';
-
-        const titleEl = document.createElement('strong');
-        titleEl.className = 'timeline-segment-title';
-        titleEl.textContent = seg.chatName;
-
-        const spanEl = document.createElement('time');
-        spanEl.className = 'timeline-segment-time';
-        spanEl.textContent = formatTimeRange(seg.startTs, seg.endTs);
-
-        const countBadge = document.createElement('span');
-        countBadge.className = 'timeline-segment-count';
-        countBadge.textContent = `${seg.items.length} 条`;
-
-        const chev = document.createElement('span');
-        chev.className = 'timeline-segment-chev';
-        chev.textContent = isOpen ? '收起 ▴' : '展开 ▾';
-
-        headTop.append(srcBadge, titleEl, spanEl, countBadge, chev);
-
-        const latestMsg = seg.items[seg.items.length - 1];
-        const previewEl = document.createElement('div');
-        previewEl.className = 'timeline-segment-preview';
-        const participants = seg.senders.slice(0, 3).join('、') + (seg.senders.length > 3 ? '等' : '');
-        previewEl.textContent = `${participants ? `${participants}：` : ''}${String(latestMsg?.text || '').replace(/\s+/g, ' ').slice(0, 88)}`;
-
-        headBtn.append(headTop);
-        if (!isOpen) headBtn.append(previewEl);
-        segEl.append(headBtn);
-
-        if (isOpen) {
-          const bodyList = document.createElement('div');
-          bodyList.className = 'timeline-segment-messages';
-          for (const ev of seg.items) {
-            const msgRow = document.createElement('div');
-            msgRow.className = 'timeline-msg-row';
-
-            const metaLine = document.createElement('div');
-            metaLine.className = 'timeline-node-meta';
-            const senderEl = document.createElement('strong');
-            senderEl.textContent = ev.sender || '成员';
-            const tsEl = document.createElement('time');
-            tsEl.textContent = formatShortTime(ev.timestamp);
-            metaLine.append(senderEl, tsEl);
-
-            if (timeline.length > 1) {
-              const actionsWrap = document.createElement('span');
-              actionsWrap.className = 'timeline-node-actions';
-
-              const splitBtn = document.createElement('button');
-              splitBtn.type = 'button';
-              splitBtn.className = 'quiet timeline-node-action';
-              splitBtn.textContent = '独立';
-              splitBtn.title = '将该条消息从本事件移出，并单独生成一条独立待办';
-              splitBtn.onclick = async (e) => {
-                e.stopPropagation();
-                const res = await window.bridge?.assistantDetachEvidence?.(prop.id, {
-                  itemId: ev.id,
-                  provider: ev.provider,
-                  chatId: ev.chatId,
-                  splitToNew: true,
-                });
-                if (!res?.ok) {
-                  if (typeof notifyApp === 'function') notifyApp(res?.error || '拆分失败。', 'error');
-                  return;
-                }
-                if (typeof notifyApp === 'function') notifyApp('已拆出为独立事件。');
-                await loadAssistantState();
-              };
-
-              const detachBtn = document.createElement('button');
-              detachBtn.type = 'button';
-              detachBtn.className = 'quiet timeline-node-action';
-              detachBtn.textContent = '移出';
-              detachBtn.title = '将不相关的消息从当前事件时间线移除';
-              detachBtn.onclick = async (e) => {
-                e.stopPropagation();
-                const res = await window.bridge?.assistantDetachEvidence?.(prop.id, {
-                  itemId: ev.id,
-                  provider: ev.provider,
-                  chatId: ev.chatId,
-                  splitToNew: false,
-                });
-                if (!res?.ok) {
-                  if (typeof notifyApp === 'function') notifyApp(res?.error || '移出失败。', 'error');
-                  return;
-                }
-                if (typeof notifyApp === 'function') notifyApp('已从该事件时间线移出。');
-                await loadAssistantState();
-              };
-
-              actionsWrap.append(splitBtn, detachBtn);
-              metaLine.append(actionsWrap);
-            }
-
-            const bodyWrap = document.createElement('div');
-            bodyWrap.className = 'timeline-node-body';
-            bodyWrap.setAttribute('role', 'button');
-            bodyWrap.tabIndex = 0;
-            bodyWrap.title = '点击定位到原聊天消息';
-            const bodyEl = document.createElement('p');
-            bodyEl.textContent = ev.text || '';
-            bodyWrap.append(bodyEl);
-            bodyWrap.onclick = () => void navigateToCitation(ev);
-            bodyWrap.onkeydown = (e) => {
-              if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault();
-                void navigateToCitation(ev);
-              }
+      for (const [index, ev] of timeline.entries()) {
+        if (!expandedAll && index >= hiddenStart && index < hiddenEnd) {
+          if (!foldInserted) {
+            foldInserted = true;
+            const foldRow = document.createElement('div');
+            foldRow.className = 'timeline-fold-row';
+            const foldBtn = document.createElement('button');
+            foldBtn.type = 'button';
+            foldBtn.className = 'quiet timeline-fold-btn';
+            foldBtn.textContent = `展开中间 ${hiddenCount} 条跟进记录 ▾`;
+            foldBtn.onclick = () => {
+              openSet.add('all');
+              renderInspector();
             };
-
-            msgRow.append(metaLine, bodyWrap);
-            bodyList.append(msgRow);
+            foldRow.append(foldBtn);
+            frag.append(foldRow);
           }
-          segEl.append(bodyList);
+          continue;
         }
 
-        frag.append(segEl);
+        const dayKey = ev.timestamp ? toLocalDayKey(ev.timestamp * 1000) : '';
+        if (dayKey && dayKey !== prevDay) {
+          prevDay = dayKey;
+          const dayChip = document.createElement('div');
+          dayChip.className = 'timeline-day-chip';
+          dayChip.textContent = formatTimelineDayLabel(dayKey);
+          frag.append(dayChip);
+        }
+
+        const isOrigin = index === 0;
+        const isResolvedEnd = index === timeline.length - 1 && prop.status === 'auto_resolved' && !ev.localOnly;
+        const isCross = ev.localOnly === true;
+        const role = isOrigin ? 'origin' : isResolvedEnd ? 'resolved' : isCross ? 'cross' : 'progress';
+        const roleLabel = isOrigin ? '起点' : isResolvedEnd ? '完结依据' : isCross ? '跨群参考' : '';
+
+        const nodeEl = document.createElement('article');
+        nodeEl.className = `timeline-node is-${role}${ev.fromMe ? ' is-me' : ''}`;
+
+        const marker = document.createElement('span');
+        marker.className = `timeline-marker is-${role}`;
+        marker.setAttribute('aria-hidden', 'true');
+        if (isResolvedEnd) marker.textContent = '✓';
+
+        const card = document.createElement('div');
+        card.className = 'timeline-card';
+
+        const metaLine = document.createElement('div');
+        metaLine.className = 'timeline-node-meta';
+
+        const { sender, url } = resolveTimelineAvatar(ev);
+        const avatarEl = document.createElement('span');
+        avatarEl.className = 'timeline-avatar';
+        avatarEl.setAttribute('aria-hidden', 'true');
+        renderTimelineAvatar(avatarEl, sender, url, `${ev.provider}:${ev.chatId}:${sender}`);
+
+        const senderEl = document.createElement('strong');
+        senderEl.className = 'timeline-sender';
+        senderEl.textContent = sender;
+
+        const sourceEl = document.createElement('span');
+        sourceEl.className = `timeline-chat-pill is-${ev.provider === 'wechat' ? 'wx' : 'wa'}`;
+        sourceEl.textContent = `${ev.provider === 'wechat' ? '微信' : 'WA'} · ${ev.chatName || ev.chatId || '会话'}`;
+
+        metaLine.append(avatarEl, senderEl, sourceEl);
+
+        if (roleLabel) {
+          const roleBadge = document.createElement('span');
+          roleBadge.className = `timeline-role-badge is-${role}`;
+          roleBadge.textContent = roleLabel;
+          metaLine.append(roleBadge);
+        }
+
+        const tsEl = document.createElement('time');
+        tsEl.textContent = formatTimelineStamp(ev.timestamp);
+        metaLine.append(tsEl);
+
+        if (timeline.length > 1) {
+          const actionsWrap = document.createElement('span');
+          actionsWrap.className = 'timeline-node-actions';
+
+          const splitBtn = document.createElement('button');
+          splitBtn.type = 'button';
+          splitBtn.className = 'quiet timeline-node-action';
+          splitBtn.textContent = '独立';
+          splitBtn.title = '将该条消息从本事件移出，并单独生成一条独立待办';
+          splitBtn.onclick = async (e) => {
+            e.stopPropagation();
+            const res = await window.bridge?.assistantDetachEvidence?.(prop.id, {
+              itemId: ev.id,
+              provider: ev.provider,
+              chatId: ev.chatId,
+              splitToNew: true,
+            });
+            if (!res?.ok) {
+              if (typeof notifyApp === 'function') notifyApp(res?.error || '拆分失败。', 'error');
+              return;
+            }
+            if (typeof notifyApp === 'function') notifyApp('已拆出为独立事件。');
+            await loadAssistantState();
+          };
+
+          const detachBtn = document.createElement('button');
+          detachBtn.type = 'button';
+          detachBtn.className = 'quiet timeline-node-action';
+          detachBtn.textContent = '移出';
+          detachBtn.title = '将不相关的消息从当前事件时间线移除';
+          detachBtn.onclick = async (e) => {
+            e.stopPropagation();
+            const res = await window.bridge?.assistantDetachEvidence?.(prop.id, {
+              itemId: ev.id,
+              provider: ev.provider,
+              chatId: ev.chatId,
+              splitToNew: false,
+            });
+            if (!res?.ok) {
+              if (typeof notifyApp === 'function') notifyApp(res?.error || '移出失败。', 'error');
+              return;
+            }
+            if (typeof notifyApp === 'function') notifyApp('已从该事件时间线移出。');
+            await loadAssistantState();
+          };
+
+          actionsWrap.append(splitBtn, detachBtn);
+          metaLine.append(actionsWrap);
+        }
+
+        const bodyWrap = document.createElement('div');
+        bodyWrap.className = 'timeline-node-body';
+        bodyWrap.setAttribute('role', 'button');
+        bodyWrap.tabIndex = 0;
+        bodyWrap.title = '点击定位到原聊天消息';
+        const bodyEl = document.createElement('p');
+        bodyEl.textContent = ev.text || '';
+        bodyWrap.append(bodyEl);
+        bodyWrap.onclick = () => void navigateToCitation(ev);
+        bodyWrap.onkeydown = (e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            void navigateToCitation(ev);
+          }
+        };
+
+        card.append(metaLine, bodyWrap);
+        nodeEl.append(marker, card);
+        frag.append(nodeEl);
       }
       timelineEl.replaceChildren(frag);
     }
@@ -1505,13 +1523,31 @@
       };
     }
 
+    const scheduleAssistantReload = () => {
+      if (typeof setTimeout !== 'function') {
+        void loadAssistantState();
+        return;
+      }
+      if (reloadTimer) return;
+      reloadTimer = setTimeout(() => {
+        reloadTimer = null;
+        void loadAssistantState();
+      }, 120);
+      reloadTimer.unref?.();
+    };
+
     window.bridge?.onAssistantUpdated?.((ev) => {
+      if (ev?.type === 'trace-progress') {
+        latestTraceState = { ...(latestTraceState || {}), runningTrace: ev.runningTrace ?? null, pendingTrigger: ev.pendingTrigger ?? null };
+        if (byId('page-assistant')?.classList?.contains('active')) renderShadowDrawer();
+        return;
+      }
       if (ev?.traceState) {
         latestTraceState = ev.traceState;
         if (byId('page-assistant')?.classList?.contains('active')) renderShadowDrawer();
       }
       if (ev?.type !== 'trace-updated') {
-        void loadAssistantState();
+        scheduleAssistantReload();
       }
     });
   }

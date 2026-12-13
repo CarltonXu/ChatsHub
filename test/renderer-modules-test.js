@@ -579,6 +579,58 @@ test('opening a workbench item preserves both scroll containers and resets only 
   assert.equal(inspector.scrollTop, 75);
 });
 
+test('workbench correlated timeline renders milestone markers, avatars, cross-chat tags, and folds early items when > 4', async () => {
+  const { $, document, make, byId } = createFakeDom(['page-assistant', 'assistantProposalsList',
+    'inspectorEvidenceList', 'inspectorTimelineCount', 'btnToggleTimelineAll']);
+  document.getElementById = (id) => byId.get(id) || null;
+  document.createDocumentFragment = () => make('fragment');
+  const doneTab = make('button');
+  doneTab.dataset = { proposalTab: 'done' };
+  $('page-assistant').querySelectorAll = (sel) => sel === '[data-proposal-tab]' ? [doneTab] : [];
+  const avatarCalls = [];
+  const nowSec = Math.floor(Date.now() / 1000);
+  const window = {
+    setAvatar: (el, name, url) => avatarCalls.push({ name, url }),
+    wechatSidebarAccount: () => ({ profile: { name: '我', avatarUrl: 'https://example.com/me.jpg' } }),
+    bridge: {
+      assistantState: async () => ({
+        ok: true,
+        proposals: [{
+          id: 'p-timeline',
+          status: 'auto_resolved',
+          title: '客户部署验证',
+          evidence: [
+            { id: 'm1', provider: 'wechat', chatId: 'g1@chatroom', chatName: '项目群', sender: '产品', timestamp: nowSec - 500, text: '起点问题' },
+            { id: 'm2', provider: 'wechat', chatId: 'g1@chatroom', chatName: '项目群', sender: '张三', timestamp: nowSec - 400, text: '中间跟进 1' },
+            { id: 'm3', provider: 'wechat', chatId: 'g1@chatroom', chatName: '项目群', sender: '李四', timestamp: nowSec - 300, text: '中间跟进 2' },
+            { id: 'm4', provider: 'whatsapp', chatId: 'c2@c.us', chatName: '外部支持', sender: 'Support', timestamp: nowSec - 200, text: '跨群确认补丁可用', localOnly: true },
+            { id: 'm5', provider: 'wechat', chatId: 'g1@chatroom', chatName: '项目群', sender: '我', fromMe: true, timestamp: nowSec - 100, text: '已部署完成' },
+          ],
+        }],
+      }),
+    },
+  };
+  vm.runInContext(read('ai-assistant-ui.js'), vm.createContext({ document, window }));
+  window.refreshAssistantPage();
+  await flush();
+  doneTab.onclick();
+  await flush();
+  assert.equal($('inspectorTimelineCount').textContent, '共 5 条 · 2 个会话');
+  assert.equal($('btnToggleTimelineAll').hidden, false);
+  const items = $('inspectorEvidenceList').children[0].children;
+  const foldRow = items.find((el) => el.className === 'timeline-fold-row');
+  assert.ok(foldRow);
+  assert.match(foldRow.children[0].textContent, /展开中间 1 条跟进记录/);
+  const resolvedNode = items.find((el) => el.className.includes('is-resolved'));
+  assert.ok(resolvedNode);
+  assert.ok(resolvedNode.className.includes('is-me'));
+  assert.ok(avatarCalls.some((c) => c.name === '我' && c.url === 'https://example.com/me.jpg'));
+  foldRow.children[0].onclick();
+  const expandedNodes = $('inspectorEvidenceList').children[0].children.filter((el) => el.className.includes('timeline-node'));
+  assert.equal(expandedNodes.length, 5);
+  assert.ok(expandedNodes.some((el) => el.className.includes('is-cross')));
+});
+
 test('confirmAction settles cleanly, cleans listeners, restores focus, and binds shortcuts', async () => {
   const { $, document } = createFakeDom(['confirmDialog', 'confirmTitle', 'confirmMessage', 'confirmDetail', 'confirmOk', 'confirmCancel', 'confirmClose', 'unifiedSearchDialog', 'wxWorkspace', 'messageSearch', 'chatSearch']);
   const opener = document.activeElement;
