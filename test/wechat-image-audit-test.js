@@ -4,7 +4,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const os = require('node:os');
 const { createHash, createCipheriv } = require('node:crypto');
-const { auditWechatImages, findImageScanTemplate, cacheLocations } = require('../src/wechat/wechat-image-audit');
+const { auditWechatImages, findImageScanTemplate, cacheLocations, inferXorFromSamples, recoverXorForAes } = require('../src/wechat/wechat-image-audit');
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aZ4sAAAAASUVORK5CYII=', 'base64');
 
 function fixtureDat(data, aes, xor) {
@@ -76,6 +76,28 @@ async function main() {
     }).keys()];
     assert.ok(winLocs.some((p) => p.includes('Roaming') && p.endsWith(path.join('Tencent', 'xwechat', 'net', 'kvcomm'))));
     assert.ok(winLocs.some((p) => p.includes('Local') && p.endsWith(path.join('Tencent', 'WeChat', 'xwechat', 'net', 'kvcomm'))));
+
+    // Old V3 .dat files must not exhaust sampling before newer V4 months.
+    const oldDir = path.join(own, 'cache', '2021-01', 'Message', 'legacy', 'Bubble');
+    const newDir = path.join(own, 'cache', '2026-12', 'Message', 'recent', 'Bubble');
+    await Promise.all([fs.mkdir(oldDir, { recursive: true }), fs.mkdir(newDir, { recursive: true })]);
+    await fs.rm(path.join(own, 'cache', '2024-01'), { recursive: true, force: true });
+    await fs.rm(path.join(own, 'msg'), { recursive: true, force: true });
+    for (let i = 0; i < 70; i++) {
+      await fs.writeFile(path.join(oldDir, `old_${i}_t.dat`), Buffer.from('legacy-v3-non-v4-sample-bytes-1234567890'));
+    }
+    await fs.writeFile(path.join(newDir, 'fresh_t.dat'), sample);
+    const v4Found = await auditWechatImages(own, { ...options, action: 'detect' });
+    assert.deepEqual(v4Found.keys, { aes: aesText, xor: String(keys.xor) });
+
+    // PNG IEND tail XOR inference & recoverXorForAes when xorSize=2 (neither JPEG nor 4-byte PNG tail matches).
+    assert.equal(inferXorFromSamples([sample]), keys.xor);
+    const twoTailHdr = Buffer.alloc(15); Buffer.from('070856320807', 'hex').copy(twoTailHdr);
+    twoTailHdr.writeUInt32LE(24, 6); twoTailHdr.writeUInt32LE(2, 10);
+    const c1 = createCipheriv('aes-128-ecb', keys.aes, null);
+    const twoXorSample = Buffer.concat([twoTailHdr, c1.update(png.subarray(0, 24)), c1.final(), png.subarray(24, -2), Buffer.from(png.subarray(-2).map((b) => b ^ 0x2b))]);
+    assert.equal(inferXorFromSamples([twoXorSample]), null);
+    assert.equal(recoverXorForAes([twoXorSample], aesText), 0x2b);
   } finally { await fs.rm(temp,{recursive:true,force:true}); }
   console.log('WeChat image audit: bounded lookup, cross-account exclusion, full sample verification, unsupported and missing branches.');
 }

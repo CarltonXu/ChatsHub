@@ -473,16 +473,16 @@ static int verify_image_aes_key(const uint8_t key16[16], const uint8_t ciphertex
 }
 
 static int scan_buffer_for_image_aes(const uint8_t *data, size_t len, const uint8_t ciphertext[16], char out_aes[17]) {
-  if (len >= 35) {
-    for (size_t i = 0; i + 34 < len; i++) {
-      if (is_alnum_ascii(data[i])) continue;
+  if (len >= 32) {
+    for (size_t i = 0; i + 32 <= len; i++) {
+      if (i > 0 && is_alnum_ascii(data[i - 1])) continue;
       int valid = 1;
-      for (size_t j = 1; j <= 32; j++) {
+      for (size_t j = 0; j < 32; j++) {
         if (!is_alnum_ascii(data[i + j])) { valid = 0; break; }
       }
-      if (!valid || is_alnum_ascii(data[i + 33])) continue;
-      if (verify_image_aes_key(data + i + 1, ciphertext)) {
-        memcpy(out_aes, data + i + 1, 16);
+      if (!valid || (i + 32 < len && is_alnum_ascii(data[i + 32]))) continue;
+      if (verify_image_aes_key(data + i, ciphertext)) {
+        memcpy(out_aes, data + i, 16);
         out_aes[16] = '\0';
         return 1;
       }

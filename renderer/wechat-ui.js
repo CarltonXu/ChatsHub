@@ -338,14 +338,17 @@ function bindWechat() {
     showMode(true);
     $('wxAccount').focus();
   };
-  async function autoSetupMediaAfterConnect(connectionId) {
+  async function autoSetupMediaAfterConnect(connectionId, { allowMemoryScan = false, onProgress } = {}) {
     if (!connectionId || typeof window.bridge.wxMediaAuto !== 'function') return null;
+    const unsub = typeof onProgress === 'function' && typeof window.bridge.onWxMediaKeyStatus === 'function'
+      ? window.bridge.onWxMediaKeyStatus((ev) => { if (ev?.connectionId === connectionId && ev.message) onProgress(ev.message); })
+      : () => {};
     try {
       if (typeof window.bridge.wxMediaStatus === 'function') {
         const st = await window.bridge.wxMediaStatus(connectionId, true);
-        if (st?.configured) return { ok: true, alreadyConfigured: true };
+        if (st?.configured && st?.verified) return { ok: true, alreadyConfigured: true };
       }
-      const res = await window.bridge.wxMediaAuto({ connectionId, save: true, localOnly: true });
+      const res = await window.bridge.wxMediaAuto({ connectionId, save: true, ...(allowMemoryScan ? {} : { localOnly: true }) });
       if (status?.connectionId !== connectionId) return null;
       if (res?.ok) {
         mediaRevision++;
@@ -358,11 +361,15 @@ function bindWechat() {
       return { ok: false, code: res?.code };
     } catch {
       return null;
+    } finally {
+      unsub();
     }
   }
+  let autoMediaConnectionId = null;
   async function runAutoKeyConnect(index, remember, fromManual = false) {
     if (autoKeyBusy || changing || index === null || !autoKeyAvailable()) return;
     autoKeyBusy = true;
+    autoMediaConnectionId = null;
     if (fromManual) { verifying = true; verification = null; }
     $('wxAutoKeyState').textContent = '获取中…';
     $('wxAutoStepKey').dataset.state = 'current';
@@ -382,7 +389,15 @@ function bindWechat() {
       const ok = !!result?.ok && !!result?.connected;
       let msg = ok ? (result.warning || '微信账号库已验证，可以打开会话。') : (result?.error || '未能自动获取数据库密钥，请重试。');
       if (ok && result?.connectionId) {
-        const mediaRes = await autoSetupMediaAfterConnect(result.connectionId);
+        autoMediaConnectionId = result.connectionId;
+        const progressNote = (text) => {
+          $('wxAutoKeyNote').textContent = text;
+          $('wxNote').textContent = text;
+          if (fromManual) $('wxVerifyNote').textContent = text;
+        };
+        progressNote('数据库已连接，正在自动配置图片解密密钥…');
+        const mediaRes = await autoSetupMediaAfterConnect(result.connectionId, { allowMemoryScan: true, onProgress: progressNote });
+        autoMediaConnectionId = null;
         if (mediaRes?.ok && !mediaRes.alreadyConfigured) {
           msg = `${msg} 图片密钥已自动获取并验证。`;
         } else if (mediaRes && !mediaRes.ok) {
@@ -402,6 +417,7 @@ function bindWechat() {
       $('wxNote').textContent = msg;
       if (fromManual) verification = { failed: true, message: msg };
     } finally {
+      autoMediaConnectionId = null;
       autoKeyBusy = false;
       verifying = false;
       unsubscribe();
@@ -415,7 +431,11 @@ function bindWechat() {
   $('wxManualAutoKey').onclick = () => {
     void runAutoKeyConnect(selectedIndex(), $('wxRemember').checked, true);
   };
-  $('wxAutoKeyCancel').onclick = () => { if (autoKeyBusy) void window.bridge.wxAutoKeyCancel?.(); };
+  $('wxAutoKeyCancel').onclick = () => {
+    if (!autoKeyBusy) return;
+    if (autoMediaConnectionId) void window.bridge.wxMediaAutoCancel?.(autoMediaConnectionId);
+    else void window.bridge.wxAutoKeyCancel?.();
+  };
   $('wxCheckAccess').onclick = () => void checkAccess();
   function changeAccount() {
     $('wxKey').value = '';
@@ -2247,6 +2267,43 @@ function bindWechat() {
     if(image){target.className='wx-image-frame wx-media-placeholder';item.body.replaceChildren(target);}
     target.replaceChildren(note);
     if (action === 'none') return;
+    if (action === 'settings' && typeof window.bridge.wxMediaAuto === 'function') {
+      const autoBtn = document.createElement('button'); autoBtn.type = 'button'; autoBtn.className = 'quiet';
+      autoBtn.textContent = '自动获取图片密钥';
+      autoBtn.onclick = async () => {
+        const connId = item.connectionId;
+        if (!connId || connId !== status?.connectionId) return;
+        autoBtn.disabled = true;
+        note.textContent = window.bridge.platform === 'win32'
+          ? '正在推导图片密钥（若缓存未命中将扫描微信内存）…'
+          : '正在从本机微信缓存推导图片密钥…';
+        const unsub = typeof window.bridge.onWxMediaKeyStatus === 'function'
+          ? window.bridge.onWxMediaKeyStatus((ev) => { if (ev?.connectionId === connId && ev.message) note.textContent = ev.message; })
+          : () => {};
+        try {
+          const r = await window.bridge.wxMediaAuto({ connectionId: connId, save: true });
+          if (r?.ok) {
+            mediaRevision++; mediaCache.clear();
+            for (const entry of media.values()) {
+              if (entry.connectionId === connId && (entry.state === 'failed' || entry.state === 'pending')) {
+                entry.state = 'pending'; entry.revision = mediaRevision;
+                observer.unobserve(entry.body); observer.observe(entry.body);
+              }
+            }
+            if (validMedia(item)) enqueue(item, true);
+            if (currentPage === 'settings' && !$('wxConfig').hidden) void creds?.refreshMediaSettings(true);
+            return;
+          }
+          note.textContent = r?.error || text;
+        } catch {
+          note.textContent = '自动获取图片密钥失败，请打开设置配置或重试。';
+        } finally {
+          unsub();
+          autoBtn.disabled = false;
+        }
+      };
+      target.append(autoBtn);
+    }
     const button = document.createElement('button'); button.type = 'button'; button.className = 'quiet';
     button.textContent = action === 'settings' ? '检查图片密钥' : '重试';
     button.onclick = () => action === 'settings' ? goToMediaSettings(item) : enqueue(item,true);

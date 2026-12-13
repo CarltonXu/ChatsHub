@@ -153,6 +153,15 @@ async function main() {
         assert.match(localMiss.code, /^media_(no_hints|unverified)$/);
         assert.equal(winScanCalls.length, 0);
 
+        // Even with a PNG sample (without JPEG 0xFFD9 tail), Windows memory scan + PNG/brute XOR recovery succeeds:
+        const pngWinAuto = await handlers2.get('bridge:wx-media-auto')(event2, { connectionId: cid2, save: true });
+        assert.equal(pngWinAuto.ok, true, pngWinAuto.error);
+        assert.equal(pngWinAuto.saved, true);
+        assert.equal(winScanCalls.length, 1);
+        assert.equal(media2.read(dir).aes, autoAes);
+        assert.equal(media2.read(dir).xor, String(autoXor));
+        winScanCalls.length = 0;
+
         // Now write a valid JPEG _t.dat sample (with SOF0 1x1 dimensions) so xorHint can be inferred from trailing 0xFF 0xD9:
         const jpg = Buffer.from('ffd8ffe000104a46494600010101000100010000ffc0000b080001000101011100ffda0008010100003f00d2cf20ffd9', 'hex');
         const jpgCipher = createCipheriv('aes-128-ecb', Buffer.from(autoAes), null);

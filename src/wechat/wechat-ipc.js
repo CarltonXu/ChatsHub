@@ -11,7 +11,7 @@ const {decodeVoiceInWorker}=require('./wechat-voice');
 const {transcribeWechatVoice}=require('./wechat-transcribe');
 const { inspectWechatHost, readSipStatus } = require('./wechat-preflight');
 const { getWindowsDrives, scanWindowsDbRoots, getWindowsRootCandidates, inspectWindowsKeyEnvironment, startWindowsAutoKey, startWindowsImageKeyScan } = require('./wechat-key');
-const { findImageScanTemplate } = require('./wechat-image-audit');
+const { findImageScanTemplate, recoverXorForAes } = require('./wechat-image-audit');
 const { getMacArchSnapshot, getIntelEnvironmentStatus, installIntelKeyRuntime, startMacAutoKey } = require('./wechat-key-mac');
 
 // Watch directories, not individual files: SQLite may replace or create WALs.
@@ -312,6 +312,18 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
       let warning;
       const mediaKeys = mediaCredentials?.read(next.mediaAccount());
       if (mediaKeys) try { next.setImageKeys(mediaKeys.aes,mediaKeys.xor,mediaKeys.verified === true); } catch { warning = '已连接微信，但保存的图片密钥不可用。'; }
+      else if (typeof next.auditImages === 'function') {
+        const detected = await next.auditImages('detect', validateMediaSample).catch(() => null);
+        if (!closing && source === next && connectionId === connectedId && detected?.keys) {
+          try {
+            next.setImageKeys(detected.keys.aes, detected.keys.xor, true);
+            if (mediaCredentials?.available()) {
+              mediaCredentials.save(next.mediaAccount(), { ...detected.keys, verified: true, verifiedAt: new Date().toISOString() });
+            }
+            logLine('[wechat] 已从本机缓存自动推导并验证图片密钥');
+          } catch {}
+        }
+      }
       if (remember === true && !requireSave) {
         try { credentials.remember(directory, key); }
         catch { warning = '已连接，但系统安全存储不可用，本次未记住连接。'; }
@@ -764,14 +776,6 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
         if (!tpl?.ciphertextHex) {
           return { ok: false, code: 'media_no_sample', resources: resourcesReport, error: failure.media_no_sample };
         }
-        if (!Number.isInteger(tpl.xorHint)) {
-          return {
-            ok: false,
-            code: 'media_xor_missing',
-            resources: resourcesReport,
-            error: '未能从本机图片模板推导出 XOR 值，请先在微信中打开 2-3 张不同图片大图后再试。',
-          };
-        }
         helper = winImageKey({
           resources,
           ciphertextHex: tpl.ciphertextHex,
@@ -791,7 +795,16 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
             error: scanned?.error || '未能从微信内存获取图片密钥。',
           };
         }
-        foundKeys = { aes: scanned.aes, xor: String(tpl.xorHint) };
+        const resolvedXor = Number.isInteger(tpl.xorHint) ? tpl.xorHint : recoverXorForAes(tpl.samples, scanned.aes);
+        if (!Number.isInteger(resolvedXor)) {
+          return {
+            ok: false,
+            code: 'media_xor_missing',
+            resources: resourcesReport,
+            error: '已扫描到 AES 密钥，但未能从图片模板推导出 XOR 值，请先在微信中打开 2-3 张不同图片大图后再试。',
+          };
+        }
+        foundKeys = { aes: scanned.aes, xor: String(resolvedXor) };
       }
       if (!foundKeys) {
         const problemCode = detectRes?.problem || 'media_unverified';
