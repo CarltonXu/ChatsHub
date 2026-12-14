@@ -1859,3 +1859,160 @@ test('workbench export formats MD/CSV/JSON with privacy toggle and engine suppor
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('multi-turn Q&A follow-ups (short replies, consecutive questions without question marks, and technical answers) stay attached to existing cards', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chatshub-multiturn-qa-'));
+  const originalFetch = global.fetch;
+  const store = await openAssistantStore(path.join(dir, 'assistant.db'));
+  try {
+    const now = Math.floor(Date.now() / 1000), chatId = 'huawei-onepro@chatroom';
+    const ask1 = { id: 'qa-1', body: '@CarltonXu 想问下你们是否有线下服务器备份到云上的产品或方案？', senderName: 'Lawrence QIN', timestamp: now - 240 };
+    const clarify1 = { id: 'qa-2', body: '您说的线下服务器备份到云上产品是指？', fromMe: true, timestamp: now - 230 };
+    const detail = { id: 'qa-3', body: '华为自己的CBR只能备份ECS。假如客户在自己的数据中心有一些服务器，通过云专线接入到华为云HCSO，是否有方案可以将线下服务器的数据备份到OBS中？', senderName: 'Lawrence QIN', timestamp: now - 160 };
+    const shortOk = { id: 'qa-4', body: '可以的', fromMe: true, timestamp: now - 120 };
+    const qProduct = { id: 'qa-5', body: '是使用另外一个产品吗？', senderName: 'Lawrence QIN', timestamp: now - 100 };
+    const qIntro = { id: 'qa-6', body: '有没有简单的介绍我可以看一下', senderName: 'Lawrence QIN', timestamp: now - 80 };
+    const answerHyperBdr = { id: 'qa-7', body: '这个就是我们HyperBDR的能力，可以将源端的虚拟机、物理机、云主机 通过Agent或者Agentless方式，将数据备份到目标(私有云、公有云）的 块存储或者OBS对象存储中', fromMe: true, timestamp: now - 60 };
+    const ack = { id: 'qa-8', body: '哦哦', senderName: 'Lawrence QIN', timestamp: now - 50 };
+    const outsiderShift = { id: 'qa-9', body: '另外，下午三点群里对一下费用清单', senderName: '王五', timestamp: now - 30 };
+
+    const { inserted: [card] } = await store.upsertProposals([{
+      dedupKey: 'offline-backup-obs',
+      title: '确认线下服务器备份到云上的产品或方案范围',
+      summary: 'Lawrence QIN 询问线下服务器备份到云上的产品或方案',
+      evidence: [
+        { id: ask1.id, provider: 'wechat', chatId, sender: ask1.senderName, timestamp: ask1.timestamp, text: ask1.body },
+        { id: clarify1.id, provider: 'wechat', chatId, sender: '我', timestamp: clarify1.timestamp, text: clarify1.body },
+      ],
+    }]);
+    await store.setWatermark('proactive_last_ts_v3', clarify1.timestamp);
+
+    const messages = [ask1, clarify1, detail, shortOk, qProduct, qIntro, answerHyperBdr, ack];
+    const engine = createProactiveEngine({
+      assistantStore: store,
+      connectors: createConnectorManager(path.join(dir, 'connectors.json')),
+      modelStore: {
+        list: () => ({ defaultId: 'qa-model' }),
+        get: () => ({ id: 'qa-model', type: 'openai', tested: true, model: 'test', base: 'https://fixture.example/v1' }),
+        credentials: () => 'fixture-key',
+      },
+      getWechat: () => ({
+        account: 'fixture',
+        readyAt: 'fixture',
+        service: {
+          ready: () => true,
+          conversations: async () => ({ chats: [{ id: chatId, name: '华为云香港onepro技术交流', isGroup: true }] }),
+          messages: async () => ({ ok: true, messages }),
+        },
+      }),
+    });
+
+    // Mode 1: Reviewer returns full multi-turn links (including 3-char "可以的", consecutive question without '？', and HyperBDR answer)
+    global.fetch = async (_url, options) => {
+      const data = JSON.parse(JSON.parse(options.body).input[1].content);
+      const byId = new Map(data.newMessages.map((entry) => [entry.id, entry]));
+      if (!data.reviewCandidates) {
+        const refs = [detail.id, shortOk.id, qProduct.id, qIntro.id, answerHyperBdr.id].filter((id) => byId.has(id)).map((id) => byId.get(id).ref);
+        const droppedRefs = [ack.id, outsiderShift.id].filter((id) => byId.has(id)).map((id) => byId.get(id).ref);
+        return new Response(JSON.stringify({ output_text: JSON.stringify({ events: [{ kind: 'reminder_todo', mergeIntoId: card.id, title: '确认线下服务器备份到云上的产品或方案范围', refs }], droppedRefs }) }));
+      }
+      const links = [
+        { ref: byId.get(detail.id).ref, excerpt: '数据备份到OBS中', contextId: clarify1.id, contextExcerpt: clarify1.body, relation: 'answer' },
+        { ref: byId.get(shortOk.id).ref, excerpt: shortOk.body, contextId: detail.id, contextExcerpt: '是否有方案可以将线下服务器的数据备份到OBS中？', relation: 'answer' },
+        { ref: byId.get(qProduct.id).ref, excerpt: qProduct.body, contextId: shortOk.id, contextExcerpt: shortOk.body, relation: 'clarification' },
+        { ref: byId.get(qIntro.id).ref, excerpt: qIntro.body, contextId: qProduct.id, contextExcerpt: qProduct.body, relation: 'continuation' },
+        { ref: byId.get(answerHyperBdr.id).ref, excerpt: '这个就是我们HyperBDR的能力', contextId: qIntro.id, contextExcerpt: qIntro.body, relation: 'answer' },
+      ];
+      return new Response(JSON.stringify({ output_text: JSON.stringify({ decisions: [{ candidate: 1, mergeIntoId: card.id, refs: links.map((l) => l.ref), links, status: 'progressing', outcomeNote: '已答复可通过 HyperBDR 将源端机器备份到 OBS 对象存储' }] }) }));
+    };
+
+    const firstPass = await engine.runCycle({ force: true });
+    assert.equal(firstPass.evolvedCount, 1);
+    const afterFullLinks = await store.getProposal(card.id);
+    assert.deepEqual(afterFullLinks.evidence.map((e) => e.id), ['qa-1', 'qa-2', 'qa-3', 'qa-4', 'qa-5', 'qa-6', 'qa-7']);
+    assert.equal(afterFullLinks.status, 'progressing');
+    assert.match(afterFullLinks.payload.resolutionNote, /HyperBDR/);
+
+    // Mode 2: Reviewer drops short/un-subjected follow-up turns even though Gatekeeper grouped them into mergeIntoId -> contiguous dialogue rescue preserves them while excluding later outsider shift
+    const chatId2 = 'huawei-onepro-rescue@chatroom';
+    const { inserted: [card2] } = await store.upsertProposals([{
+      dedupKey: 'offline-backup-obs-rescue',
+      title: '确认线下服务器备份到云上的产品或方案范围',
+      summary: 'Lawrence QIN 询问线下服务器备份到云上的产品或方案',
+      evidence: [
+        { id: ask1.id, provider: 'wechat', chatId: chatId2, sender: ask1.senderName, timestamp: ask1.timestamp, text: ask1.body },
+        { id: clarify1.id, provider: 'wechat', chatId: chatId2, sender: '我', timestamp: clarify1.timestamp, text: clarify1.body },
+      ],
+    }]);
+    messages.push(outsiderShift);
+    await store.setWatermark('proactive_last_ts_v3', clarify1.timestamp);
+    const engine2 = createProactiveEngine({
+      assistantStore: store,
+      connectors: createConnectorManager(path.join(dir, 'connectors.json')),
+      modelStore: {
+        list: () => ({ defaultId: 'qa-model' }),
+        get: () => ({ id: 'qa-model', type: 'openai', tested: true, model: 'test', base: 'https://fixture.example/v1' }),
+        credentials: () => 'fixture-key',
+      },
+      getWechat: () => ({
+        account: 'fixture',
+        readyAt: 'fixture',
+        service: {
+          ready: () => true,
+          conversations: async () => ({ chats: [{ id: chatId2, name: '华为云香港onepro技术交流2', isGroup: true }] }),
+          messages: async () => ({ ok: true, messages }),
+        },
+      }),
+    });
+    global.fetch = async (_url, options) => {
+      const data = JSON.parse(JSON.parse(options.body).input[1].content);
+      const byId = new Map(data.newMessages.map((entry) => [entry.id, entry]));
+      if (!data.reviewCandidates) {
+        const refs = [detail.id, shortOk.id, qProduct.id, qIntro.id, answerHyperBdr.id].filter((id) => byId.has(id)).map((id) => byId.get(id).ref);
+        const droppedRefs = [ack.id, outsiderShift.id].filter((id) => byId.has(id)).map((id) => byId.get(id).ref);
+        return new Response(JSON.stringify({ output_text: JSON.stringify({ events: [{ kind: 'reminder_todo', mergeIntoId: card2.id, title: '确认线下服务器备份到云上的产品或方案范围', refs }], droppedRefs }) }));
+      }
+      const links = [{ ref: byId.get(detail.id).ref, excerpt: '数据备份到OBS中', contextId: clarify1.id, contextExcerpt: clarify1.body, relation: 'answer' }];
+      return new Response(JSON.stringify({ output_text: JSON.stringify({ decisions: [{ candidate: 1, mergeIntoId: card2.id, refs: [links[0].ref], links, status: 'progressing', outcomeNote: '已答复可通过 HyperBDR 将源端机器备份到 OBS 对象存储' }] }) }));
+    };
+
+    const secondPass = await engine2.runCycle({ force: true });
+    assert.equal(secondPass.evolvedCount, 1);
+    const rescued = await store.getProposal(card2.id);
+    assert.deepEqual(rescued.evidence.map((e) => e.id), ['qa-1', 'qa-2', 'qa-3', 'qa-4', 'qa-5', 'qa-6', 'qa-7']);
+    assert.match(rescued.payload.resolutionNote, /HyperBDR/);
+    assert.ok(!rescued.evidence.some((e) => e.id === 'qa-8' || e.id === 'qa-9'));
+  } finally {
+    global.fetch = originalFetch;
+    await store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('assistant store preserves multiple same-day briefing versions even after hiding task list entries', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chatshub-briefing-versions-'));
+  const store = await openAssistantStore(path.join(dir, 'assistant.db'));
+  try {
+    const v1 = await store.createBriefingVersion({ dayKey: '2026-12-14', title: '2026-12-14 跨平台智能简报', triggerSource: 'manual', status: 'running', modelName: 'deepseek' });
+    assert.equal(v1.status, 'running');
+    const v1Done = await store.updateBriefingVersion(v1.id, { status: 'done', digestMarkdown: '版本一：上午简报', stats: { durationMs: 1200 } });
+    assert.equal(v1Done.status, 'done');
+
+    const v2 = await store.createBriefingVersion({ dayKey: '2026-12-14', title: '2026-12-14 跨平台智能简报', triggerSource: 'bot', status: 'done', modelName: 'deepseek', digestMarkdown: '版本二：下午机器人简报' });
+    const allVersions = await store.listBriefingVersions({ limit: 10, includeTaskHidden: true });
+    assert.equal(allVersions.length, 2);
+    assert.deepEqual(allVersions.map((v) => v.digestMarkdown), ['版本二：下午机器人简报', '版本一：上午简报']);
+
+    assert.equal(await store.hideBriefingTask(v1.id), true);
+    const taskVisible = await store.listBriefingVersions({ limit: 10, includeTaskHidden: false });
+    assert.equal(taskVisible.length, 1);
+    assert.equal(taskVisible[0].id, v2.id);
+
+    await store.clearFinishedBriefingTasks();
+    assert.equal((await store.listBriefingVersions({ limit: 10, includeTaskHidden: false })).length, 0);
+    assert.equal((await store.listBriefingVersions({ limit: 10, includeTaskHidden: true })).length, 2);
+  } finally {
+    await store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

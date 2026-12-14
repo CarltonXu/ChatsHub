@@ -88,7 +88,7 @@ async function runBatches(job, ask, progress) {
   return level[0];
 }
 
-function registerSummary({ ipcMain, window, store, history, currentSource, confirm, notify }) {
+function registerSummary({ ipcMain, window, store, history, currentSource, confirm, notify, extraTasks, removeExtraTask, clearExtraTasks }) {
   let job = null, references = null, modelBusy = false;
   const tasks = new Map();
   const isAllowed = (event) => {
@@ -152,7 +152,25 @@ function registerSummary({ ipcMain, window, store, history, currentSource, confi
     const current=connectedBounds();
     const recent=[...tasks.values()];
     const all=[...recent,...saved.filter(r=>!tasks.has(r.id))];
-    return {tasks:all.filter(t=>current.some(b=>visibleTask(t,b))).sort((a,b)=>b.updatedAt-a.updatedAt).slice(0,40).map(publicRecord)};
+    const local=all.filter(t=>current.some(b=>visibleTask(t,b))).map(publicRecord);
+    const external=typeof extraTasks==='function'?await extraTasks().catch(()=>[]):[];
+    return {tasks:[...local,...(Array.isArray(external)?external:[])].sort((a,b)=>(b.updatedAt||0)-(a.updatedAt||0)).slice(0,60)};
+  }));
+  ipcMain.handle('bridge:summary-task-remove',wrap(async(id)=>{
+    if(!isId(id))throw new Error('无效的任务编号。');
+    if(tasks.has(id)){
+      const entry=tasks.get(id);
+      if(activeStatus.has(entry.status))throw new Error('进行中的总结任务不能移除。');
+      tasks.delete(id);
+      return {removed:true};
+    }
+    if(typeof removeExtraTask==='function' && await removeExtraTask(id)) return {removed:true};
+    throw new Error('该记录不可移除或正在运行中。');
+  }));
+  ipcMain.handle('bridge:summary-tasks-clear',wrap(async()=>{
+    for(const [id,entry] of [...tasks]) if(!activeStatus.has(entry.status)) tasks.delete(id);
+    if(typeof clearExtraTasks==='function') await clearExtraTasks();
+    return {cleared:true};
   }));
   ipcMain.handle('bridge:summary-task-target',wrap(async(id)=>{
     if(!isId(id))throw new Error('任务不可用。');

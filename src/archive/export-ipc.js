@@ -9,14 +9,16 @@ const { MAX_EXPORT_TASKS, readExportTasks, writeExportTasks, exportRetryOptions 
 
 function exportTaskView(task) {
   return {
-    id: task.id, provider: task.provider, chatId: task.chatId, title: task.title || '会话档案',
-    format: task.format, zip: task.zip === true, destination: task.destination || null,
+    id: task.id, provider: task.provider, taskKind: task.taskKind || 'chat_archive', chatId: task.chatId, title: task.title || '会话档案',
+    format: task.format, zip: task.zip === true, clipboardOnly: task.clipboardOnly === true, destination: task.destination || null,
+    filterSummary: task.filterSummary || '', includeEvidence: task.includeEvidence !== false,
     range: Number.isSafeInteger(task.from) && Number.isSafeInteger(task.until) ? { from: task.from, until: task.until } : task.retry ? { from: task.retry.from, until: task.retry.until } : null,
     status: task.status, stage: task.stage || 'reading', phase: task.phase || 'reading', detail: task.detail || '',
     done: task.processed || 0, processed: task.processed || 0, total: task.total || 0, percent: task.percent || 0,
     startedAt: task.startedAt, updatedAt: task.updatedAt, finishedAt: task.finishedAt || null,
     count: task.count || 0, included: task.included || 0, missing: task.missing || 0,
-    error: task.error || null, canRetry: !!task.retry, indeterminate: task.indeterminate === true, written: task.written || 0,
+    error: task.error || null, canRetry: !!task.retry, canRerun: !!task.replay, hasContentCopy: !!(task.replay || (task.provider === 'workbench' && task.destination)),
+    indeterminate: task.indeterminate === true, written: task.written || 0,
     runStartedAt: task.runStartedAt || null, durationMs: task.durationMs ?? null,
     phasePercent: task.phasePercent ?? null, remainingMs: task.remainingMs ?? null,
     stagedBytes: task.stagedBytes ?? null, archiveBytes: task.archiveBytes ?? null, outputBytes: task.outputBytes ?? null,
@@ -24,7 +26,7 @@ function exportTaskView(task) {
   };
 }
 
-function registerExportIpc({ ipcMain, dialog, shell, window, historyPath, getSource, getAccountId, stickers, logLine, push, onTaskCountChange }) {
+function registerExportIpc({ ipcMain, dialog, shell, window, historyPath, getSource, getAccountId, stickers, logLine, push, onTaskCountChange, onRerunExternalExport, onCopyExternalExport }) {
   const exportTasks = new Map();
   let exportJob = null;
 
@@ -258,10 +260,65 @@ function registerExportIpc({ ipcMain, dialog, shell, window, historyPath, getSou
     exportJob.controller.abort();
     return { ok: true };
   });
+  handle('bridge:rerun-export-task', async (_event, id) => {
+    const task = exportTasks.get(id);
+    if (!task?.replay || typeof onRerunExternalExport !== 'function') return { ok: false, error: '该记录不支持按原条件重新导出。' };
+    return onRerunExternalExport(exportTaskView(task), task.replay);
+  });
+  handle('bridge:copy-export-task', async (_event, id) => {
+    const task = exportTasks.get(id);
+    if (!task || typeof onCopyExternalExport !== 'function') return { ok: false, error: '该导出记录没有可复制的文本内容。' };
+    return onCopyExternalExport(exportTaskView(task), task.replay || null);
+  });
+
+  function recordExternalExportTask(entry = {}) {
+    const id = /^[a-f0-9-]{36}$/i.test(entry.id || '') ? entry.id : crypto.randomUUID();
+    const now = new Date().toISOString();
+    const task = {
+      id,
+      provider: entry.provider || 'workbench',
+      taskKind: entry.taskKind || 'workbench_ledger',
+      title: String(entry.title || '工作台台账').slice(0, 160),
+      format: String(entry.format || 'md').slice(0, 16),
+      zip: false,
+      clipboardOnly: entry.clipboardOnly === true,
+      destination: entry.clipboardOnly ? null : entry.destination || null,
+      filterSummary: String(entry.filterSummary || '').slice(0, 200),
+      includeEvidence: entry.includeEvidence !== false,
+      status: statusesCheck(entry.status),
+      stage: entry.status === 'failed' ? 'failed' : 'complete',
+      phase: entry.status === 'failed' ? 'failed' : 'completed',
+      detail: String(entry.detail || '').slice(0, 400),
+      processed: Number(entry.count || 0),
+      total: Number(entry.count || 0),
+      percent: 100,
+      count: Number(entry.count || 0),
+      included: 0,
+      missing: 0,
+      error: entry.error ? String(entry.error).slice(0, 400) : null,
+      startedAt: entry.startedAt || now,
+      updatedAt: now,
+      finishedAt: entry.finishedAt || now,
+      durationMs: Number.isFinite(entry.durationMs) ? Math.max(0, entry.durationMs) : 0,
+      outputBytes: Number.isFinite(entry.outputBytes) ? entry.outputBytes : null,
+      replay: entry.replay,
+    };
+    if (exportTasks.has(id)) exportTasks.delete(id);
+    exportTasks.set(id, task);
+    while (exportTasks.size > MAX_EXPORT_TASKS) exportTasks.delete(exportTasks.keys().next().value);
+    persistExportTasks();
+    push('bridge:export-progress', { id, stage: task.stage, phase: task.phase, external: true });
+    return exportTaskView(task);
+  }
+
+  function statusesCheck(status) {
+    return ['done', 'failed', 'canceled', 'interrupted'].includes(status) ? status : 'done';
+  }
 
   return {
     isBusy: () => !!exportJob,
     isActive: () => !!exportJob && exportJob.task.status !== 'choosing',
+    recordExternalExportTask,
     async stop() {
       const job = exportJob;
       if (job && job.task.status !== 'choosing') {

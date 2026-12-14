@@ -38,6 +38,24 @@ CREATE TABLE IF NOT EXISTS briefings (
   updated_at INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS briefing_versions (
+  id TEXT PRIMARY KEY,
+  day_key TEXT NOT NULL,
+  title TEXT NOT NULL,
+  trigger_source TEXT NOT NULL DEFAULT 'manual',
+  status TEXT NOT NULL DEFAULT 'done',
+  model_name TEXT NOT NULL DEFAULT '',
+  digest_markdown TEXT NOT NULL DEFAULT '',
+  error_message TEXT NOT NULL DEFAULT '',
+  stats_json TEXT NOT NULL DEFAULT '{}',
+  task_hidden INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  finished_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_briefing_versions_time ON briefing_versions(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_briefing_versions_day ON briefing_versions(day_key, created_at DESC);
+
 CREATE TABLE IF NOT EXISTS watermarks (
   scope_key TEXT PRIMARY KEY,
   last_ts INTEGER NOT NULL DEFAULT 0,
@@ -170,6 +188,25 @@ function hydrateBriefing(row) {
   };
 }
 
+function hydrateBriefingVersion(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    dayKey: row.day_key,
+    title: row.title,
+    triggerSource: row.trigger_source || 'manual',
+    status: row.status || 'done',
+    modelName: row.model_name || '',
+    digestMarkdown: row.digest_markdown || '',
+    errorMessage: row.error_message || '',
+    stats: safeJsonParse(row.stats_json, {}),
+    taskHidden: !!row.task_hidden,
+    createdAt: Number(row.created_at || 0),
+    updatedAt: Number(row.updated_at || 0),
+    finishedAt: Number(row.finished_at || 0),
+  };
+}
+
 async function openAssistantStore(file, { execute: customExecute } = {}) {
   await fsp.mkdir(path.dirname(file), { recursive: true });
   if (!await regular(file, true)) {
@@ -182,6 +219,7 @@ async function openAssistantStore(file, { execute: customExecute } = {}) {
   const execute = customExecute || ((statement, readonly = false) => (readonly ? roSession : rwSession).execute(statement));
 
   await execute(`PRAGMA journal_mode=WAL;\n${SCHEMA}`);
+  await execute(`UPDATE briefing_versions SET status='failed', error_message='应用重启，简报生成未完成', updated_at=${Date.now()}, finished_at=${Date.now()} WHERE status='running';`);
   const proposalColumns = new Set((await execute('PRAGMA table_info(proposals);')).map((column) => column.name));
   for (const column of ['is_new', 'message_update_count', 'seen_update_count']) {
     if (!proposalColumns.has(column)) await execute(`ALTER TABLE proposals ADD COLUMN ${column} INTEGER NOT NULL DEFAULT 0;`);
@@ -511,6 +549,65 @@ async function openAssistantStore(file, { execute: customExecute } = {}) {
     return rows.map(hydrateBriefing);
   }
 
+  async function createBriefingVersion({ id = randomUUID(), dayKey, title, triggerSource = 'manual', status = 'running', modelName = '', digestMarkdown = '', errorMessage = '', stats = {} }) {
+    const now = Date.now();
+    const safeDay = String(dayKey || new Date(now).toISOString().slice(0, 10)).slice(0, 20);
+    const safeTitle = String(title || `${safeDay} 跨平台智能简报`).slice(0, 160);
+    const safeStatus = ['running', 'done', 'failed'].includes(status) ? status : 'done';
+    const finishedAt = safeStatus === 'running' ? 0 : now;
+    await write(
+      `INSERT INTO briefing_versions(id,day_key,title,trigger_source,status,model_name,digest_markdown,error_message,stats_json,task_hidden,created_at,updated_at,finished_at) `
+      + `VALUES(${sql(String(id))},${sql(safeDay)},${sql(safeTitle)},${sql(String(triggerSource || 'manual').slice(0, 32))},`
+      + `${sql(safeStatus)},${sql(String(modelName || '').slice(0, 160))},${sql(String(digestMarkdown || '').slice(0, 48000))},`
+      + `${sql(String(errorMessage || '').slice(0, 800))},${sql(JSON.stringify(stats && typeof stats === 'object' ? stats : {}))},0,${now},${now},${finishedAt});\n`
+      + `DELETE FROM briefing_versions WHERE status!='running' AND id NOT IN (SELECT id FROM briefing_versions ORDER BY created_at DESC LIMIT 200);`,
+    );
+    return getBriefingVersion(id);
+  }
+
+  async function updateBriefingVersion(id, patch = {}) {
+    if (!id) return null;
+    const now = Date.now();
+    const sets = [`updated_at=${now}`];
+    if (patch.status && ['running', 'done', 'failed'].includes(patch.status)) {
+      sets.push(`status=${sql(patch.status)}`);
+      if (patch.status !== 'running') sets.push(`finished_at=${Number(patch.finishedAt || now)}`);
+    }
+    if (typeof patch.title === 'string' && patch.title.trim()) sets.push(`title=${sql(patch.title.trim().slice(0, 160))}`);
+    if (typeof patch.modelName === 'string') sets.push(`model_name=${sql(patch.modelName.slice(0, 160))}`);
+    if (typeof patch.digestMarkdown === 'string') sets.push(`digest_markdown=${sql(patch.digestMarkdown.slice(0, 48000))}`);
+    if (typeof patch.errorMessage === 'string') sets.push(`error_message=${sql(patch.errorMessage.slice(0, 800))}`);
+    if (patch.stats && typeof patch.stats === 'object') sets.push(`stats_json=${sql(JSON.stringify(patch.stats))}`);
+    await write(`UPDATE briefing_versions SET ${sets.join(', ')} WHERE id=${sql(String(id))};`);
+    return getBriefingVersion(id);
+  }
+
+  async function getBriefingVersion(id) {
+    if (!id) return null;
+    const [row] = await read(`SELECT * FROM briefing_versions WHERE id=${sql(String(id))} LIMIT 1;`);
+    return hydrateBriefingVersion(row);
+  }
+
+  async function listBriefingVersions({ limit = 60, includeTaskHidden = true } = {}) {
+    const safeLimit = Math.max(1, Math.min(200, Number(limit) || 60));
+    const where = includeTaskHidden ? '' : 'WHERE task_hidden=0 ';
+    const rows = await read(`SELECT * FROM briefing_versions ${where}ORDER BY created_at DESC LIMIT ${safeLimit};`);
+    return rows.map(hydrateBriefingVersion);
+  }
+
+  async function hideBriefingTask(id) {
+    if (!id) return false;
+    const current = await getBriefingVersion(id);
+    if (!current || current.status === 'running') return false;
+    await write(`UPDATE briefing_versions SET task_hidden=1 WHERE id=${sql(String(id))} AND status!='running';`);
+    return true;
+  }
+
+  async function clearFinishedBriefingTasks() {
+    await write(`UPDATE briefing_versions SET task_hidden=1 WHERE status!='running' AND task_hidden=0;`);
+    return true;
+  }
+
   async function getWatermark(scopeKey) {
     const [row] = await read(`SELECT last_ts FROM watermarks WHERE scope_key=${sql(String(scopeKey))} LIMIT 1;`);
     return row ? Number(row.last_ts || 0) : 0;
@@ -699,6 +796,12 @@ async function openAssistantStore(file, { execute: customExecute } = {}) {
     appendQaRecord,
     getBriefing,
     listBriefings,
+    createBriefingVersion,
+    updateBriefingVersion,
+    getBriefingVersion,
+    listBriefingVersions,
+    hideBriefingTask,
+    clearFinishedBriefingTasks,
     getWatermark,
     setWatermark,
     hasScanHistory,

@@ -352,7 +352,7 @@
     <!-- 导出任务 -->
     <section class="page workspace-page" id="page-tasks">
       <header class="workspace-header" data-window-drag>
-        <div><h2>任务</h2><p class="page-lede">查看摘要、导出和归档任务的进度与结果</p></div>
+        <div><h2>任务</h2><p class="page-lede">查看总结与简报、导出和归档任务的进度与结果</p></div>
         <div class="task-header-actions">
           <button type="button" class="quiet" id="btnClearExportTasks"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg><span>清理已结束</span></button>
           <button type="button" class="quiet" id="btnRefreshExportTasks"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 0 0-14.6-4.5L3 9m1-5v5h5M4 13a8 8 0 0 0 14.6 4.5L21 15m-1 5v-5h-5"/></svg><span>刷新任务</span></button>
@@ -363,9 +363,9 @@
           <div class="task-pane-top">
             <div class="task-pane-top-row" id="taskPaneTopRow">
               <div class="task-types" role="group" aria-label="任务类型">
-                <button type="button" data-task-type="summary" aria-pressed="false" aria-label="摘要任务" title="摘要任务">
+                <button type="button" data-task-type="summary" aria-pressed="false" aria-label="总结与简报" title="总结与简报">
                   <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14v16H5zM9 9h6M9 13h6M9 17h4"/></svg>
-                  <span>摘要</span>
+                  <span>总结</span>
                 </button>
                 <button type="button" data-task-type="export" aria-pressed="true" aria-label="导出任务" title="导出任务">
                   <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-4-4 4 4 4-4M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
@@ -376,7 +376,7 @@
                   <span>归档</span>
                 </button>
               </div>
-              <label class="task-search-box" id="taskSearchBox" title="搜索任务会话名称"><svg class="wx-search-lens" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4 4"/></svg><input id="taskSearch" type="search" aria-label="搜索任务会话名称" placeholder="搜索会话…"></label>
+              <label class="task-search-box" id="taskSearchBox" title="搜索任务标题或会话"><svg class="wx-search-lens" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4 4"/></svg><input id="taskSearch" type="search" aria-label="搜索任务标题或会话" placeholder="搜索标题或会话…"></label>
             </div>
             <div class="task-filter-row">
               <div class="task-filters" role="group" aria-label="任务状态">
@@ -2003,10 +2003,10 @@
   </form>
 </dialog>
 <dialog id="assistantBriefingDialog" class="workspace-dialog assistant-modal is-wide" aria-labelledby="assistantBriefingTitle">
-  <header class="dialog-header"><div><h2 id="assistantBriefingTitle">每日跨源简报</h2><p class="hint">查看后台沉淀与手动生成的跨群简报，支持一键复制 Markdown。</p></div><button type="button" data-close-dialog="assistantBriefingDialog" id="assistantBriefingClose" class="dialog-close" aria-label="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></header>
+  <header class="dialog-header"><div><h2 id="assistantBriefingTitle">每日跨源简报</h2><p class="hint">查看后台沉淀与历次生成的每日简报版本，支持同日多版本回看与一键复制。</p></div><button type="button" data-close-dialog="assistantBriefingDialog" id="assistantBriefingClose" class="dialog-close" aria-label="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></header>
   <div class="assistant-modal-body">
     <div class="assistant-briefing-bar">
-      <select id="assistantBriefingSelect" aria-label="选择日期简报"></select>
+      <select id="assistantBriefingSelect" aria-label="选择简报版本"></select>
       <div class="assistant-briefing-btns">
         <button type="button" id="btnAssistantGenBriefing" class="primary">生成今日最新简报</button>
         <button type="button" id="btnAssistantCopyBriefing" class="quiet">复制全文</button>

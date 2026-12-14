@@ -853,7 +853,8 @@ function registerIpc() {
     if(!updateRequestAllowed(event)||!offered||!['release','download'].includes(kind))return false;
     try{await shell.openExternal(kind==='download'?offered.downloadUrl:offered.releaseUrl);return true;}catch{return false;}
   });
-  const runningTaskCount=()=>Number(!!exportController?.isActive())+Number(!!backup?.isRunning())+Number(!!summary?.isRunning())+Number(!!wechatStorage?.isBusy?.());
+  let activeBriefingCount = 0;
+  const runningTaskCount=()=>Number(!!exportController?.isActive())+Number(!!backup?.isRunning())+Number(!!summary?.isRunning())+Number(!!wechatStorage?.isBusy?.())+activeBriefingCount;
   let lastTaskCount;
   function publishTaskCount(){
     const count=runningTaskCount();
@@ -1112,9 +1113,33 @@ function registerIpc() {
     try { return await service.groupMembers(chatId); } catch { return { ok: false, error: '暂时无法读取群成员列表。' }; }
   });
   const getSummaryBound = (provider) => provider === 'wechat' ? wechat.current() : ({ service: serviceState === 'ready' ? service : null, readyAt: liveInfo?.readyAt, account: liveInfo?.me?.wid, mode: liveInfo?.source });
+  const formatLocalDayKey = (date = new Date()) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+  const briefingTaskRecord = (row) => ({
+    id: row.id,
+    provider: 'workbench',
+    taskKind: 'daily_briefing',
+    triggerSource: row.triggerSource || 'manual',
+    dayKey: row.dayKey,
+    title: row.title,
+    status: row.status,
+    model: row.modelName || '本地规则汇总',
+    digestMarkdown: row.digestMarkdown || '',
+    error: row.errorMessage || '',
+    stats: row.stats || {},
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+    finishedAt: row.finishedAt || null,
+  });
   summary = registerSummary({ ipcMain, window: () => mainWindow, store, history:createSummaryHistory(path.join(app.getPath('userData'),'summary-history.bin'),safeStorage),
     currentSource: getSummaryBound,
     notify: (event) => { push('bridge:summary-progress',event);publishTaskCount(); },
+    extraTasks: async () => {
+      if (!assistantStore) return [];
+      const rows = await assistantStore.listBriefingVersions({ limit: 40, includeTaskHidden: false });
+      return rows.map(briefingTaskRecord);
+    },
+    removeExtraTask: async (id) => (await ensureAssistant()).assistantStore.hideBriefingTask(id),
+    clearExtraTasks: async () => (await ensureAssistant()).assistantStore.clearFinishedBriefingTasks(),
     confirm: async ({ model, scope }) => {
       if (!mainWindow || mainWindow.isDestroyed()) return false;
       const day = (ts) => new Date(ts * 1000).toLocaleDateString('zh-CN');
@@ -1205,6 +1230,38 @@ function registerIpc() {
     },
     infer: async (models, instruction, data, signal, onModelAttempt) => (await askModelWithFallback({ ...models, instruction, data, onModelAttempt,
       getKey: (record) => store.credentials(record), options: { signal, instructionOnly: true, timeoutMs: 35_000 } })).text,
+    onDailyBriefStart: async ({ triggerSource = 'bot', modelName = '' } = {}) => {
+      const { assistantStore: db } = await ensureAssistant();
+      const dayKey = formatLocalDayKey();
+      const version = await db.createBriefingVersion({
+        dayKey,
+        title: `${dayKey} 跨平台智能简报`,
+        triggerSource,
+        status: 'running',
+        modelName,
+      });
+      activeBriefingCount += 1;
+      push('bridge:summary-progress', { id: version.id, stage: 'task', status: 'running', briefing: true });
+      publishTaskCount();
+      return version.id;
+    },
+    onDailyBriefFinish: async (runId, { status = 'done', digestMarkdown = '', errorMessage = '', modelName = '', durationMs = 0 } = {}) => {
+      const { assistantStore: db } = await ensureAssistant();
+      const updated = await db.updateBriefingVersion(runId, {
+        status,
+        ...(modelName ? { modelName } : {}),
+        ...(digestMarkdown ? { digestMarkdown } : {}),
+        ...(errorMessage ? { errorMessage } : {}),
+        stats: { durationMs },
+      });
+      if (status === 'done' && updated) {
+        await db.saveBriefing({ dayKey: updated.dayKey, title: updated.title, digestMarkdown });
+      }
+      activeBriefingCount = Math.max(0, activeBriefingCount - 1);
+      push('bridge:summary-progress', { id: runId, stage: 'task', status, briefing: true });
+      push('bridge:assistant-updated', { type: 'proposal-updated' });
+      publishTaskCount();
+    },
   });
   const voiceResourcesDir = () => (app.isPackaged ? path.join(process.resourcesPath, 'wechat-runtime') : path.join(__dirname, 'build', 'wechat-runtime'));
   wechatBot = createWechatBot({ ...botQueries, transport: createWechatBotTransport(),
@@ -1396,55 +1453,190 @@ function registerIpc() {
     try { return await eng.batchProposals(input || {}); }
     catch (e) { return { ok: false, error: e?.message || '批量操作失败。' }; }
   }, { ok: false });
-  handleMain('bridge:assistant-export', async (_event, input = {}) => {
-    const { assistantStore: db } = await ensureAssistant();
-    const format = ['md', 'csv', 'json'].includes(input?.format) ? input.format : 'md';
-    const includeEvidence = input?.includeEvidence !== false;
+  async function resolveWorkbenchExportRows(db, input = {}) {
     const scope = ['filtered', 'all', 'ids'].includes(input?.scope) ? input.scope : 'filtered';
-    let rows = [];
     if (scope === 'ids' && Array.isArray(input.ids) && input.ids.length) {
       const wanted = new Set(input.ids.filter((id) => typeof id === 'string'));
       const all = await db.listProposals({ status: 'all', limit: 1000 });
-      rows = all.filter((item) => wanted.has(item.id));
-    } else if (scope === 'filtered' && input.filters && typeof input.filters === 'object') {
-      rows = await db.listProposals({ limit: 1000, workspace: input.filters });
-    } else {
-      rows = await db.listProposals({ status: 'all', limit: 1000 });
+      return { scope, rows: all.filter((item) => wanted.has(item.id)), scopeLabel: '智能工作台 · 选中事项导出' };
     }
-    const scopeLabel = scope === 'ids' ? '智能工作台 · 选中事项导出' : scope === 'filtered' ? '智能工作台 · 筛选结果导出' : '智能工作台 · 全部事项导出';
+    if (scope === 'filtered' && input.filters && typeof input.filters === 'object') {
+      const rows = await db.listProposals({ limit: 1000, workspace: input.filters });
+      return { scope, rows, scopeLabel: '智能工作台 · 筛选结果导出' };
+    }
+    const rows = await db.listProposals({ status: 'all', limit: 1000 });
+    return { scope, rows, scopeLabel: '智能工作台 · 全部事项导出' };
+  }
+  function buildWorkbenchExportFilterSummary(input = {}, count = 0) {
+    const tabLabels = { pending: '待确认', progressing: '跟进中', done: '已完成', ignored: '已忽略', all: '全部状态' };
+    const kindLabels = { calendar_event: '日程事件', reminder_todo: '提醒待办', open_loop: '未闭环事项', meeting_briefing: '会前准备' };
+    const srcLabels = { wechat: '仅微信', whatsapp: '仅 WhatsApp' };
+    if (input.scope === 'ids') return `已选定 ${count} 项`;
+    if (input.scope === 'all') return `全部事项（${count} 项）`;
+    const f = input.filters || {};
+    return [tabLabels[f.tab] || '当前筛选', f.kind ? (kindLabels[f.kind] || f.kind) : '', f.source ? (srcLabels[f.source] || f.source) : '', f.q ? `关键词“${f.q}”` : '']
+      .filter(Boolean).join(' · ') || `当前筛选（${count} 项）`;
+  }
+  async function runWorkbenchExport(input = {}) {
+    const startedMs = Date.now();
+    const { assistantStore: db } = await ensureAssistant();
+    const format = ['md', 'csv', 'json'].includes(input?.format) ? input.format : 'md';
+    const includeEvidence = input?.includeEvidence !== false;
+    const { scope, rows, scopeLabel } = await resolveWorkbenchExportRows(db, input);
     const content = formatWorkbenchExport(rows, { format, includeEvidence, scopeLabel });
+    const filterSummary = buildWorkbenchExportFilterSummary({ ...input, scope }, rows.length);
+    const replay = { taskKind: 'workbench_ledger', format, includeEvidence, scope, ...(input.filters ? { filters: input.filters } : {}), ...(input.ids ? { ids: input.ids } : {}) };
+    const formatNames = { md: 'Markdown', csv: 'CSV', json: 'JSON' };
     if (input?.clipboardOnly) {
       clipboard.writeText(content);
+      exportController?.recordExternalExportTask?.({
+        taskKind: 'workbench_ledger',
+        title: `工作台台账（${formatNames[format]} 剪贴板）`,
+        format,
+        clipboardOnly: true,
+        status: 'done',
+        count: rows.length,
+        filterSummary,
+        includeEvidence,
+        durationMs: Math.max(0, Date.now() - startedMs),
+        detail: `已导出 ${rows.length} 项到系统剪贴板`,
+        replay,
+      });
       return { ok: true, count: rows.length, copied: true };
     }
     if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, canceled: true };
     const extLabels = { md: 'Markdown 文档', csv: 'CSV 表格', json: 'JSON 数据' };
-    const dayKey = new Date().toISOString().slice(0, 10);
+    const dayKey = formatLocalDayKey();
     const picked = await dialog.showSaveDialog(mainWindow, {
       title: '导出智能工作台记录',
       defaultPath: path.join(app.getPath('downloads'), `ChatsHub-工作台-${dayKey}.${format}`),
       filters: [{ name: extLabels[format], extensions: [format] }],
     });
     if (picked.canceled || !picked.filePath) return { ok: false, canceled: true };
-    await fs.promises.writeFile(picked.filePath, content, 'utf8');
-    return { ok: true, count: rows.length, filePath: picked.filePath };
-  }, { ok: false });
+    try {
+      await fs.promises.writeFile(picked.filePath, content, 'utf8');
+      exportController?.recordExternalExportTask?.({
+        taskKind: 'workbench_ledger',
+        title: `工作台台账（${formatNames[format]}）`,
+        format,
+        destination: picked.filePath,
+        status: 'done',
+        count: rows.length,
+        filterSummary,
+        includeEvidence,
+        outputBytes: Buffer.byteLength(content, 'utf8'),
+        durationMs: Math.max(0, Date.now() - startedMs),
+        detail: `已保存 ${rows.length} 项至 ${path.basename(picked.filePath)}`,
+        replay,
+      });
+      return { ok: true, count: rows.length, filePath: picked.filePath };
+    } catch (err) {
+      const message = err?.message || '写入导出文件失败';
+      exportController?.recordExternalExportTask?.({
+        taskKind: 'workbench_ledger',
+        title: `工作台台账（${formatNames[format]}）`,
+        format,
+        destination: picked.filePath,
+        status: 'failed',
+        count: rows.length,
+        filterSummary,
+        includeEvidence,
+        error: message,
+        durationMs: Math.max(0, Date.now() - startedMs),
+        detail: message,
+        replay,
+      });
+      return { ok: false, error: message };
+    }
+  }
+  handleMain('bridge:assistant-export', (_event, input = {}) => runWorkbenchExport(input), { ok: false });
   handleMain('bridge:assistant-generate-briefing', async () => {
     const { assistantStore: db } = await ensureAssistant();
+    const dayKey = formatLocalDayKey();
+    const resolvedModel = store.resolveScene?.('assistant')?.primary;
+    const modelName = resolvedModel?.name || resolvedModel?.model || '本地规则汇总';
+    const startedMs = Date.now();
+    const version = await db.createBriefingVersion({
+      dayKey,
+      title: `${dayKey} 跨平台智能简报`,
+      triggerSource: 'manual',
+      status: 'running',
+      modelName,
+    });
+    activeBriefingCount += 1;
+    push('bridge:summary-progress', { id: version.id, stage: 'task', status: 'running', briefing: true });
+    push('bridge:assistant-updated', { type: 'proposal-updated' });
+    publishTaskCount();
     try {
-      const res = await botQueries.dailyBrief({ workbench: true, history: true, scopeMode: 'all', scopes: [] }, new AbortController().signal, () => {});
-      const nowDate = new Date();
-      const dayKey = `${nowDate.getFullYear()}-${String(nowDate.getMonth() + 1).padStart(2, '0')}-${String(nowDate.getDate()).padStart(2, '0')}`;
+      const res = await botQueries.dailyBrief({ workbench: true, history: true, scopeMode: 'all', scopes: [], skipBriefingRecord: true }, new AbortController().signal, () => {});
+      const digestMarkdown = res?.text || '今日暂无工作台或群聊摘要。';
+      await db.updateBriefingVersion(version.id, {
+        status: 'done',
+        digestMarkdown,
+        modelName,
+        stats: { durationMs: Math.max(0, Date.now() - startedMs) },
+      });
       const briefing = await db.saveBriefing({
         dayKey,
         title: `${dayKey} 跨平台智能简报`,
-        digestMarkdown: res?.text || '今日暂无工作台或群聊摘要。',
+        digestMarkdown,
       });
       push('bridge:assistant-updated', { type: 'proposal-updated' });
-      return { ok: true, briefing, briefings: await db.listBriefings(7) };
+      return {
+        ok: true,
+        briefing,
+        briefings: await db.listBriefings(7),
+        briefingVersions: await db.listBriefingVersions({ limit: 40, includeTaskHidden: true }),
+      };
     } catch (e) {
-      return { ok: false, error: e?.message || '生成今日简报失败。' };
+      const errorMessage = e?.message || '生成今日简报失败。';
+      await db.updateBriefingVersion(version.id, {
+        status: 'failed',
+        errorMessage,
+        stats: { durationMs: Math.max(0, Date.now() - startedMs) },
+      }).catch(() => {});
+      return { ok: false, error: errorMessage };
+    } finally {
+      activeBriefingCount = Math.max(0, activeBriefingCount - 1);
+      push('bridge:summary-progress', { id: version.id, stage: 'task', status: 'done', briefing: true });
+      publishTaskCount();
     }
+  }, { ok: false });
+  handleMain('bridge:assistant-copy-briefing', async (_event, id) => {
+    const { assistantStore: db } = await ensureAssistant();
+    const version = await db.getBriefingVersion(id);
+    if (!version?.digestMarkdown) return { ok: false, error: '找不到该简报正文。' };
+    clipboard.writeText(version.digestMarkdown);
+    return { ok: true };
+  }, { ok: false });
+  handleMain('bridge:assistant-save-briefing-file', async (_event, id) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, canceled: true };
+    const { assistantStore: db } = await ensureAssistant();
+    const version = await db.getBriefingVersion(id);
+    if (!version?.digestMarkdown) return { ok: false, error: '没有可保存的简报正文。' };
+    const picked = await dialog.showSaveDialog(mainWindow, {
+      title: '另存简报为 Markdown',
+      defaultPath: path.join(app.getPath('downloads'), `ChatsHub-每日简报-${version.dayKey}.md`),
+      filters: [{ name: 'Markdown 文档', extensions: ['md'] }],
+    });
+    if (picked.canceled || !picked.filePath) return { ok: false, canceled: true };
+    const startedMs = Date.now();
+    await fs.promises.writeFile(picked.filePath, version.digestMarkdown, 'utf8');
+    exportController?.recordExternalExportTask?.({
+      taskKind: 'briefing_markdown',
+      title: `${version.title}（简报导出）`,
+      format: 'md',
+      destination: picked.filePath,
+      status: 'done',
+      count: 1,
+      filterSummary: `每日简报 · ${version.dayKey}`,
+      includeEvidence: false,
+      outputBytes: Buffer.byteLength(version.digestMarkdown, 'utf8'),
+      durationMs: Math.max(0, Date.now() - startedMs),
+      detail: `已保存至 ${path.basename(picked.filePath)}`,
+      replay: { taskKind: 'briefing_markdown', briefingVersionId: version.id },
+    });
+    return { ok: true, filePath: picked.filePath };
   }, { ok: false });
   handleMain('bridge:assistant-undo', async (_event, id) => {
     const { proactiveEngine: eng } = await ensureAssistant();
@@ -1567,6 +1759,52 @@ function registerIpc() {
       : { service: !readyOnly || serviceState === 'ready' ? service : null, readyAt: liveInfo?.readyAt, mode: config.source },
     getAccountId: (provider, current) => provider === 'wechat' ? current.service?.mediaAccount?.() : liveInfo?.me?.wid,
     stickers, logLine, push, onTaskCountChange: publishTaskCount,
+    onRerunExternalExport: async (taskView, replay) => {
+      if (replay?.taskKind === 'briefing_markdown') {
+        const { assistantStore: db } = await ensureAssistant();
+        const version = await db.getBriefingVersion(replay.briefingVersionId);
+        if (!version?.digestMarkdown) return { ok: false, error: '找不到原简报正文。' };
+        if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, canceled: true };
+        const picked = await dialog.showSaveDialog(mainWindow, {
+          title: '重新导出简报为 Markdown',
+          defaultPath: path.join(app.getPath('downloads'), `ChatsHub-每日简报-${version.dayKey}.md`),
+          filters: [{ name: 'Markdown 文档', extensions: ['md'] }],
+        });
+        if (picked.canceled || !picked.filePath) return { ok: false, canceled: true };
+        await fs.promises.writeFile(picked.filePath, version.digestMarkdown, 'utf8');
+        exportController.recordExternalExportTask({
+          taskKind: 'briefing_markdown', title: `${version.title}（简报导出）`, format: 'md',
+          destination: picked.filePath, status: 'done', count: 1, filterSummary: `每日简报 · ${version.dayKey}`,
+          includeEvidence: false, outputBytes: Buffer.byteLength(version.digestMarkdown, 'utf8'),
+          detail: `已保存至 ${path.basename(picked.filePath)}`, replay,
+        });
+        return { ok: true, filePath: picked.filePath };
+      }
+      if (replay?.taskKind === 'workbench_ledger') {
+        return runWorkbenchExport({ ...replay, clipboardOnly: taskView.clipboardOnly === true && taskView.status === 'done' && !taskView.destination });
+      }
+      return { ok: false, error: '不支持重导该记录。' };
+    },
+    onCopyExternalExport: async (taskView, replay) => {
+      if (replay?.taskKind === 'briefing_markdown') {
+        const { assistantStore: db } = await ensureAssistant();
+        const version = await db.getBriefingVersion(replay.briefingVersionId);
+        if (!version?.digestMarkdown) return { ok: false, error: '找不到原简报正文。' };
+        clipboard.writeText(version.digestMarkdown);
+        return { ok: true };
+      }
+      if (replay?.taskKind === 'workbench_ledger') {
+        const { assistantStore: db } = await ensureAssistant();
+        const { rows, scopeLabel } = await resolveWorkbenchExportRows(db, replay);
+        clipboard.writeText(formatWorkbenchExport(rows, { format: replay.format, includeEvidence: replay.includeEvidence !== false, scopeLabel }));
+        return { ok: true, count: rows.length };
+      }
+      if (taskView.provider === 'workbench' && taskView.destination && fs.existsSync(taskView.destination)) {
+        clipboard.writeText(await fs.promises.readFile(taskView.destination, 'utf8'));
+        return { ok: true };
+      }
+      return { ok: false, error: '没有可复制的导出内容。' };
+    },
   });
   handleMain('bridge:wx-db-reveal', () => {
     try {

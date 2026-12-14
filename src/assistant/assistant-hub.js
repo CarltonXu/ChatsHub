@@ -117,6 +117,8 @@ function createAssistantHub({
   listSubscriptions,
   upsertSubscription,
   deleteSubscription,
+  onDailyBriefStart,
+  onDailyBriefFinish,
 }) {
   const providers = ['wechat', 'whatsapp'];
   const stillCurrent = (row) => {
@@ -524,62 +526,88 @@ function createAssistantHub({
   }
 
   async function dailyBrief(settings, signal, report) {
+    const models = modelFor(settings);
+    const recordRun = settings?.skipBriefingRecord !== true && typeof onDailyBriefStart === 'function';
+    const triggerSource = settings?.triggerSource || 'bot';
+    const modelLabel = models?.primary?.name || models?.primary?.model || '本地规则汇总';
+    const startedAt = now();
+    const runId = recordRun ? await onDailyBriefStart({ triggerSource, modelName: modelLabel }).catch(() => null) : null;
     const baseMs = now();
     const startDay = new Date(baseMs); startDay.setHours(0, 0, 0, 0);
     const endDayMs = startDay.getTime() + 86400_000;
     const sections = [];
     const memoryItems = [];
 
-    if (settings.workbench) {
-      const scan = await collectAuthorizedProposals({}, settings, signal);
-      if (!scan.blockedReason) {
-        const events = scan.rows.filter((p) => {
-          if (p.kind !== 'calendar_event' && !p.payload?.startIso) return false;
-          const ts = Date.parse(p.payload?.startIso || p.payload?.dueIso || '');
-          return Number.isFinite(ts) && ts >= startDay.getTime() && ts < endDayMs;
-        }).slice(0, 6);
-        const todos = scan.rows.filter((p) => TODO_KINDS.has(p.kind)).slice(0, 6);
-        sections.push(events.length
-          ? `📅 今日日程（${events.length}）\n${events.map((e) => `• ${formatDateTimeShort(e.payload?.startIso || e.payload?.dueIso)} ${text(e.title, 90)}`).join('\n')}`
-          : '📅 今日日程：暂无');
-        if (todos.length) {
-          sections.push(`✅ 未完成待办（${todos.length}）\n${todos.map((t, i) => `${i + 1}. ${text(t.title, 90)}（${t.status === 'pending' ? '待确认' : '跟进中'}）`).join('\n')}`);
-          memoryItems.push(...todos.map(({ id, updatedAt }) => ({ id, updatedAt })));
-        } else {
-          sections.push('✅ 未完成待办：暂无');
-        }
-      }
-    }
-
-    const models = modelFor(settings);
-    if (settings.history && models?.primary) {
-      try {
-        await candidates();
-        const scopes = allowed(settings), allowAll = usesAllScopes(settings);
-        const rows = catalog.filter((row) => (allowAll || scopes.has(row.key)) && stillCurrent(row));
-        const effectiveScopes = allowAll ? new Set(rows.map((row) => row.key)) : scopes;
-        if (rows.length) {
-          const digest = await queryAgent.summarizeGroups({
-            rows,
-            scope: effectiveScopes,
-            range: { from: Math.floor(startDay.getTime() / 1000), until: Math.floor(baseMs / 1000) + 1 },
-            signal,
-            report,
-            modelStep: (stage, instruction, data, operationSignal) => runModelStep(stage, models, instruction, { question: '今日群聊重点汇总', ...data }, operationSignal, signal, report),
-          });
-          if (digest?.text && !digest.empty && !digest.failed) {
-            sections.push(`💬 今日群聊要点\n${digest.text}`);
+    try {
+      if (settings.workbench) {
+        const scan = await collectAuthorizedProposals({}, settings, signal);
+        if (!scan.blockedReason) {
+          const events = scan.rows.filter((p) => {
+            if (p.kind !== 'calendar_event' && !p.payload?.startIso) return false;
+            const ts = Date.parse(p.payload?.startIso || p.payload?.dueIso || '');
+            return Number.isFinite(ts) && ts >= startDay.getTime() && ts < endDayMs;
+          }).slice(0, 6);
+          const todos = scan.rows.filter((p) => TODO_KINDS.has(p.kind)).slice(0, 6);
+          sections.push(events.length
+            ? `📅 今日日程（${events.length}）\n${events.map((e) => `• ${formatDateTimeShort(e.payload?.startIso || e.payload?.dueIso)} ${text(e.title, 90)}`).join('\n')}`
+            : '📅 今日日程：暂无');
+          if (todos.length) {
+            sections.push(`✅ 未完成待办（${todos.length}）\n${todos.map((t, i) => `${i + 1}. ${text(t.title, 90)}（${t.status === 'pending' ? '待确认' : '跟进中'}）`).join('\n')}`);
+            memoryItems.push(...todos.map(({ id, updatedAt }) => ({ id, updatedAt })));
+          } else {
+            sections.push('✅ 未完成待办：暂无');
           }
         }
-      } catch {
-        signal.throwIfAborted();
       }
+
+      if (settings.history && models?.primary) {
+        try {
+          await candidates();
+          const scopes = allowed(settings), allowAll = usesAllScopes(settings);
+          const rows = catalog.filter((row) => (allowAll || scopes.has(row.key)) && stillCurrent(row));
+          const effectiveScopes = allowAll ? new Set(rows.map((row) => row.key)) : scopes;
+          if (rows.length) {
+            const digest = await queryAgent.summarizeGroups({
+              rows,
+              scope: effectiveScopes,
+              range: { from: Math.floor(startDay.getTime() / 1000), until: Math.floor(baseMs / 1000) + 1 },
+              signal,
+              report,
+              modelStep: (stage, instruction, data, operationSignal) => runModelStep(stage, models, instruction, { question: '今日群聊重点汇总', ...data }, operationSignal, signal, report),
+            });
+            if (digest?.text && !digest.empty && !digest.failed) {
+              sections.push(`💬 今日群聊要点\n${digest.text}`);
+            }
+          }
+        } catch (err) {
+          if (signal?.aborted) throw err;
+        }
+      }
+      report('已生成今日工作台与会话简报。', { stage: 'result', status: 'ok' });
+      const digestText = `【ChatsHub 今日简报】\n\n${sections.join('\n\n') || '当前没有可展示的工作台待办或群聊总结。'}`;
+      if (runId && typeof onDailyBriefFinish === 'function') {
+        await onDailyBriefFinish(runId, {
+          status: 'done',
+          digestMarkdown: digestText,
+          modelName: modelLabel,
+          durationMs: Math.max(0, now() - startedAt),
+        }).catch(() => {});
+      }
+      return {
+        text: digestText,
+        ...(memoryItems.length ? { memory: { kind: 'workbenchTodos', items: memoryItems, expires: now() + 300_000 } } : {}),
+      };
+    } catch (err) {
+      if (runId && typeof onDailyBriefFinish === 'function') {
+        await onDailyBriefFinish(runId, {
+          status: 'failed',
+          errorMessage: err?.message || '生成今日简报失败。',
+          modelName: modelLabel,
+          durationMs: Math.max(0, now() - startedAt),
+        }).catch(() => {});
+      }
+      throw err;
     }
-    report('已生成今日工作台与会话简报。', { stage: 'result', status: 'ok' });
-    return {
-      text: `【ChatsHub 今日简报】\n\n${sections.join('\n\n') || '当前没有可展示的工作台待办或群聊总结。'}`,
-      ...(memoryItems.length ? { memory: { kind: 'workbenchTodos', items: memoryItems, expires: now() + 300_000 } } : {}),
-    };
   }
 
   async function runModelStep(stage, models, instruction, data, operationSignal, outerSignal, report) {

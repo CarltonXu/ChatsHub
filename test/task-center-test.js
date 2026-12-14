@@ -132,4 +132,44 @@ test('task header places category tabs inline before search with responsive icon
   assert.match(css,/@container task-top \(max-width:\s*296px\)/);
   assert.match(css,/\.task-list\s*\{[^}]*display:\s*flex;\s*flex-direction:\s*column;/);
   assert.match(css,/\.task-row\s*\{[^}]*display:\s*flex;\s*flex-direction:\s*column;[^}]*height:\s*auto;\s*min-height:\s*54px;[^}]*overflow:\s*hidden;/);
+  assert.match(html,/<button[^>]*data-task-type="summary"[^>]*>[\s\S]*?<span>总结<\/span>/);
+  assert.match(html,/查看总结与简报、导出和归档任务的进度与结果/);
+});
+
+test('task center displays daily briefing versions in summary tab and workbench ledger exports with rerun/copy in export tab', async () => {
+  const exportedRows = [
+    { id: 'w1', provider: 'workbench', taskKind: 'workbench_ledger', title: '工作台台账（Markdown）', format: 'md', destination: '/downloads/ChatsHub-工作台.md', status: 'done', count: 5, filterSummary: '待确认 · 仅微信', includeEvidence: true, startedAt: '2026-12-14T06:00:00Z', updatedAt: '2026-12-14T06:00:02Z', durationMs: 2000, outputBytes: 1024, canRerun: true, hasContentCopy: true },
+    { id: 'w2', provider: 'workbench', taskKind: 'workbench_ledger', title: '工作台台账（CSV 剪贴板）', format: 'csv', clipboardOnly: true, status: 'done', count: 3, filterSummary: '全部事项', includeEvidence: false, startedAt: '2026-12-14T05:00:00Z', updatedAt: '2026-12-14T05:00:01Z', durationMs: 300, canRerun: true, hasContentCopy: true },
+  ];
+  const summaryRows = [
+    { id: 'b1', provider: 'workbench', taskKind: 'daily_briefing', triggerSource: 'manual', dayKey: '2026-12-14', title: '2026-12-14 跨平台智能简报', status: 'done', model: 'deepseek', digestMarkdown: '【ChatsHub 今日简报】\n• 重点跟进 HyperBDR 方案', createdAt: 2000, updatedAt: 3000, stats: { durationMs: 1000 } },
+  ];
+  const calls = [];
+  const { $, tabs, window } = harness({
+    exportTasks: async () => ({ ok: true, tasks: exportedRows }),
+    summaryTasks: async () => ({ ok: true, tasks: summaryRows }),
+    copyExportTask: async (id) => { calls.push(['copyExport', id]); return { ok: true }; },
+    rerunExportTask: async (id) => { calls.push(['rerunExport', id]); return { ok: true }; },
+    copyBriefingVersion: async (id) => { calls.push(['copyBriefing', id]); return { ok: true }; },
+    saveBriefingVersionFile: async (id) => { calls.push(['saveBriefing', id]); return { ok: true }; },
+  });
+
+  await window.refreshExportTasks();
+  assert.match(texts($('taskDetail')), /待确认 · 仅微信/);
+  assert.match(texts($('taskDetail')), /包含原始聊天溯源/);
+  assert.deepEqual($('taskDetailActions').children.map((el) => el.textContent), ['打开文件', '在文件夹中显示', '复制内容', '按原条件重导', '移除记录']);
+  await $('taskDetailActions').children[2].onclick();
+  await $('taskDetailActions').children[3].onclick();
+
+  $('taskList').children[1].onclick();
+  assert.deepEqual($('taskDetailActions').children.map((el) => el.textContent), ['再次复制', '按原条件重导', '移除记录']);
+
+  tabs[0].onclick();
+  await settle();
+  assert.match(texts($('taskDetail')), /HyperBDR 方案/);
+  assert.match(texts($('taskDetail')), /手动生成/);
+  assert.deepEqual($('taskDetailActions').children.map((el) => el.textContent), ['复制 Markdown', '导出为 .md 文件', '移除记录']);
+  await $('taskDetailActions').children[0].onclick();
+  await $('taskDetailActions').children[1].onclick();
+  assert.deepEqual(calls, [['copyExport', 'w1'], ['rerunExport', 'w1'], ['copyBriefing', 'b1'], ['saveBriefing', 'b1']]);
 });

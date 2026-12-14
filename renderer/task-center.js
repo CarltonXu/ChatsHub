@@ -62,7 +62,10 @@ function bindTaskCenter() {
   const pending=new Set();
   bindTaskCount(window.bridge,$('exportTaskBadge'));
   const node=(tag,text,cls)=>{const el=document.createElement(tag);if(text!=null)el.textContent=text;if(cls)el.className=cls;return el;};
-  const source=row=>row.provider==='wechat'?'微信':type==='backup'?'WhatsApp Desktop':'WhatsApp';
+  const source=row=>row.provider==='workbench'?'智能工作台':row.provider==='wechat'?'微信':type==='backup'?'WhatsApp Desktop':'WhatsApp';
+  const briefingSourceLabel=(src)=>({manual:'手动生成',bot:'微信机器人',schedule:'定时生成'})[src]||'每日简报';
+  const safeDuration=(ms)=>typeof formatArchiveDuration==='function'?formatArchiveDuration(ms):`${Math.max(0,Math.round(Number(ms||0)/1000))} 秒`;
+  const safeBytes=(bytes)=>typeof formatArchiveBytes==='function'?formatArchiveBytes(bytes):`${bytes} B`;
   const state=(kind,row)=>(kind==='export'?exportStates:kind==='backup'?backupStates:summaryStatus)[row.status]||'状态未知';
   const count=n=>Number(n).toLocaleString('zh-CN');
   const stage=(kind,row)=>kind==='backup' ? backupStages[row.phase]||state(kind,row) : kind==='export' ? exportPhases[row.phase]||exportPhases[row.stage]||state(kind,row)
@@ -169,9 +172,9 @@ function bindTaskCenter() {
       card.append(svg);
     }
     const labelMap = {
-      export: ['选择一条导出任务查看详情', '在会话顶栏点击「导出」后，任务进度与输出位置会显示在这里。'],
+      export: ['选择一条导出任务查看详情', '在会话顶栏导出或智能工作台导出台账后，进度、条件与输出位置会显示在这里。'],
       backup: ['选择一条归档任务查看详情', '可在「设置 → 自动归档」创建定时计划并查看离线档案进度。'],
-      summary: ['选择一条摘要任务查看详情', '在会话阅读页生成「AI 摘要」后，结论与待办会归档在这里。'],
+      summary: ['选择一条总结或简报查看详情', '在会话阅读页生成「AI 摘要」或在工作台生成「每日简报」后，版本与结果会保留在这里。'],
     };
     const [headline, desc] = labelMap[type] || labelMap.export;
     card.append(node('strong', headline), node('p', desc, 'hint'));
@@ -204,7 +207,7 @@ function bindTaskCenter() {
     const hero=taskCard(null,'task-hero-card');
     const head=node('header',null,'task-detail-header');head.append(node('h3',taskTitle(row)),chip(type,row));hero.append(head);
     const plainFormat=row.format?.toUpperCase()||'档案';
-    const format=type==='backup'?'本地自动归档':type==='export'?`${plainFormat}${row.zip?' + ZIP':''}`:row.model||'会话摘要';
+    const format=type==='backup'?'本地自动归档':type==='export'?(row.provider==='workbench'?(row.clipboardOnly?`${plainFormat} · 剪贴板`:`${plainFormat} 台账`):`${plainFormat}${row.zip?' + ZIP':''}`):(row.taskKind==='daily_briefing'?`每日简报 · ${briefingSourceLabel(row.triggerSource)}`:row.model||'会话摘要');
     hero.append(node('p',`${source(row)} · ${format}`,'task-detail-meta hint'));
     if(type!=='backup'&&taskIsActive(type,row)&&row.status!=='waiting'){
       const block=node('section',null,'task-detail-progress');
@@ -224,28 +227,64 @@ function bindTaskCenter() {
     if(type==='export'){
       if(row.detail&&row.detail!==row.error)hero.append(node('p',row.detail,'hint task-detail-note'));
       detail.append(hero);
-      const m=exportMetricRows(row), live=taskIsActive(type,row);
-      const kpis=[];
-      if(row.count||row.status==='done')kpis.push(['消息数量',`${count(row.count||0)} 条`]);
-      if(row.status==='done')kpis.push(['附件情况',`${count(row.included||0)} 已包含`,`${count(row.missing||0)} 未包含`]);
-      for(const [i,entry] of m.entries()){
-        const [label,val,clock]=entry;
-        if(i===0&&val!=='—')kpis.push([label,val,null,clock]);
-        else if(i===2&&val!=='—')kpis.push([label,val,null,clock]);
-        else if((i===1||i===3)&&live&&val!=='暂不可估算')kpis.push([label,val,null,clock]);
-      }
-      if(kpis.length){const metricCard=taskCard('运行统计','','stats');metricCard.append(metricGrid(kpis));detail.append(metricCard);}
-      const infoCard=taskCard('导出信息','','info');
-      infoCard.append(fieldList([
-        ['导出范围',range(row.range)],['开始时间',row.startedAt?fmtTime(row.startedAt):null],
-        ['保存位置',row.destination],
-      ]));
-      detail.append(infoCard);
-      if(live)actions.append(action(type,row,row.status==='canceling'?'正在取消':'取消任务',()=>window.bridge.cancelExport(row.id),{refresh:true,disabled:row.status==='canceling'}));
-      else {
-        if(row.status==='done'&&row.destination)actions.append(action(type,row,'打开文件',()=>window.bridge.openExportTask(row.id),{primary:true}),action(type,row,'在文件夹中显示',()=>window.bridge.showExportTask(row.id)));
-        if(row.canRetry&&['failed','interrupted'].includes(row.status))actions.append(action(type,row,'按原设置重试',()=>window.bridge.retryExportTask(row.id),{primary:true,refresh:true}));
+      const live=taskIsActive(type,row);
+      if(row.provider==='workbench'){
+        const kpis=[
+          [row.taskKind==='briefing_markdown'?'简报内容':'导出条数',row.taskKind==='briefing_markdown'?'1 份完整简报':`${count(row.count||0)} 条`],
+          ['输出方式',row.clipboardOnly?'系统剪贴板':'本地文件'],
+        ];
+        if(row.outputBytes!=null)kpis.push(['文件大小',safeBytes(row.outputBytes)]);
+        if(row.durationMs!=null)kpis.push(['任务耗时',safeDuration(row.durationMs)]);
+        const metricCard=taskCard('导出统计','','stats');metricCard.append(metricGrid(kpis));detail.append(metricCard);
+        const infoCard=taskCard('导出信息','','info');
+        infoCard.append(fieldList([
+          ['筛选范围',row.filterSummary||'默认筛选'],
+          ...(row.taskKind==='workbench_ledger'?[['聊天溯源',row.includeEvidence!==false?'包含原始聊天溯源':'仅导出事项摘要']]:[]),
+          ['导出时间',row.startedAt?fmtTime(row.startedAt):null],
+          ['保存位置',row.clipboardOnly?'已复制到系统剪贴板':row.destination],
+        ]));
+        detail.append(infoCard);
+        if(row.status==='done'&&row.destination){
+          actions.append(
+            action(type,row,'打开文件',()=>window.bridge.openExportTask(row.id),{primary:true}),
+            action(type,row,'在文件夹中显示',()=>window.bridge.showExportTask(row.id)),
+          );
+        }
+        if(row.hasContentCopy){
+          actions.append(action(type,row,row.clipboardOnly?'再次复制':'复制内容',async()=>{
+            const res=await window.bridge.copyExportTask(row.id);
+            if(res?.ok)notifyApp('已复制到剪贴板。');
+            return res;
+          },{primary:row.clipboardOnly&&row.status==='done'}));
+        }
+        if(row.canRerun){
+          actions.append(action(type,row,'按原条件重导',()=>window.bridge.rerunExportTask(row.id),{primary:row.status==='failed',refresh:true}));
+        }
         actions.append(action(type,row,'移除记录',()=>window.bridge.removeExportTask(row.id),{refresh:true}));
+      }else{
+        const m=exportMetricRows(row);
+        const kpis=[];
+        if(row.count||row.status==='done')kpis.push(['消息数量',`${count(row.count||0)} 条`]);
+        if(row.status==='done')kpis.push(['附件情况',`${count(row.included||0)} 已包含`,`${count(row.missing||0)} 未包含`]);
+        for(const [i,entry] of m.entries()){
+          const [label,val,clock]=entry;
+          if(i===0&&val!=='—')kpis.push([label,val,null,clock]);
+          else if(i===2&&val!=='—')kpis.push([label,val,null,clock]);
+          else if((i===1||i===3)&&live&&val!=='暂不可估算')kpis.push([label,val,null,clock]);
+        }
+        if(kpis.length){const metricCard=taskCard('运行统计','','stats');metricCard.append(metricGrid(kpis));detail.append(metricCard);}
+        const infoCard=taskCard('导出信息','','info');
+        infoCard.append(fieldList([
+          ['导出范围',range(row.range)],['开始时间',row.startedAt?fmtTime(row.startedAt):null],
+          ['保存位置',row.destination],
+        ]));
+        detail.append(infoCard);
+        if(live)actions.append(action(type,row,row.status==='canceling'?'正在取消':'取消任务',()=>window.bridge.cancelExport(row.id),{refresh:true,disabled:row.status==='canceling'}));
+        else {
+          if(row.status==='done'&&row.destination)actions.append(action(type,row,'打开文件',()=>window.bridge.openExportTask(row.id),{primary:true}),action(type,row,'在文件夹中显示',()=>window.bridge.showExportTask(row.id)));
+          if(row.canRetry&&['failed','interrupted'].includes(row.status))actions.append(action(type,row,'按原设置重试',()=>window.bridge.retryExportTask(row.id),{primary:true,refresh:true}));
+          actions.append(action(type,row,'移除记录',()=>window.bridge.removeExportTask(row.id),{refresh:true}));
+        }
       }
     } else if(type==='backup'){
       const children=row.children||[];
@@ -327,9 +366,43 @@ function bindTaskCenter() {
         else if(row.canRetry)actions.append(action(type,row,'重试未完成项',()=>window.bridge.backupRetry(row.id),{refresh:true}));
         if(row.canOpen||row.published)actions.append(action(type,row,'打开离线档案',()=>window.bridge.backupOpen({id:row.planId}),{primary:true}));
         actions.append(action(type,row,'在文件夹中打开',()=>window.bridge.backupOpen({id:row.planId,folder:true})));}
+    } else if(row.taskKind==='daily_briefing'){
+      detail.append(hero);
+      const durationMs=row.stats?.durationMs??(row.finishedAt&&row.createdAt?Math.max(0,row.finishedAt-row.createdAt):null);
+      const infoCard=taskCard('简报信息','','info');
+      infoCard.append(fieldList([
+        ['触发来源',briefingSourceLabel(row.triggerSource)],
+        ['使用模型',row.model||'本地规则汇总'],
+        ['生成时间',row.createdAt?fmtTime(row.createdAt):null],
+        ...(durationMs!=null&&row.status!=='running'?[['任务耗时',safeDuration(durationMs)]]:[]),
+      ]));
+      detail.append(infoCard);
+      if(row.status==='done'){
+        const block=taskCard('简报正文','task-summary-preview','preview');
+        const pre=node('pre',row.digestMarkdown||'暂无简报正文','task-briefing-preview');
+        block.append(pre);
+        detail.append(block);
+        if(row.digestMarkdown){
+          actions.append(
+            action(type,row,'复制 Markdown',async()=>{
+              const res=await window.bridge.copyBriefingVersion(row.id);
+              if(res?.ok)notifyApp('已复制简报全文到剪贴板。');
+              return res;
+            },{primary:true}),
+            action(type,row,'导出为 .md 文件',async()=>{
+              const res=await window.bridge.saveBriefingVersionFile(row.id);
+              if(res?.ok){notifyApp('已保存并记入导出记录。');void load('export',true);}
+              return res;
+            }),
+          );
+        }
+      }
+      if(row.status!=='running'){
+        actions.append(action(type,row,'移除记录',()=>window.bridge.removeSummaryTask(row.id),{refresh:true}));
+      }
     } else {
       detail.append(hero);
-      const duration=taskIsActive(type,row)||!row.createdAt||!row.updatedAt?null:formatArchiveDuration(taskTime(row)-new Date(row.createdAt).getTime());
+      const duration=taskIsActive(type,row)||!row.createdAt||!row.updatedAt?null:safeDuration(taskTime(row)-new Date(row.createdAt).getTime());
       const infoCard=taskCard('摘要信息','','info');
       infoCard.append(fieldList([['摘要范围',range(row.range)],['使用模型',row.model],['更新时间',row.updatedAt?fmtTime(row.updatedAt):null],...(duration?[['任务耗时',duration]]:[])]));
       detail.append(infoCard);
@@ -356,9 +429,11 @@ function bindTaskCenter() {
     if(!row)center.classList.remove('is-showing-detail');
     for(const b of navigation)b.setAttribute('aria-pressed',String(b.dataset.taskType===type));
     for(const b of filters){b.setAttribute('aria-pressed',String(b.dataset.taskFilter===view.filter));b.querySelector('span').textContent=count(result.counts[b.dataset.taskFilter]);}
-    const clear=$('btnClearExportTasks');clear.hidden=type!=='export';clear.disabled=!views.export.rows.some(r=>!taskIsActive('export',r))||pending.has('clear');
+    const clear=$('btnClearExportTasks');
+    clear.hidden=!['export','summary'].includes(type);
+    clear.disabled=!views[type].rows.some(r=>!taskIsActive(type,r))||pending.has('clear');
     $('taskPage').textContent=`共 ${count(result.total)} 条`;
-    $('taskListNotice').textContent=view.error?'读取失败，可刷新重试。':type==='summary'?'只显示当前连接账号的摘要任务。':'';
+    $('taskListNotice').textContent=view.error?'读取失败，可刷新重试。':type==='summary'?'会话摘要随连接账号显示；工作台每日简报跨会话持久保留。':'';
     const y=list.scrollTop, focus=list.contains(document.activeElement)?document.activeElement.dataset.taskId:null;
     const now=new Date();
     const elements=rows.map(r=>{
@@ -368,14 +443,15 @@ function bindTaskCenter() {
       },'task-row');b.dataset.taskId=r.id;b.setAttribute('aria-pressed',String(r.id===view.selected));
       const top=node('span',null,'task-row-line'), sub=node('span',null,'task-row-line task-row-meta');
       const titleWrap=node('span',null,'task-row-title-wrap'), dot=node('span',null,'task-provider-dot');
-      dot.dataset.provider=r.provider==='wechat'?'wechat':'whatsapp';dot.setAttribute('aria-hidden','true');
+      dot.dataset.provider=r.provider==='workbench'?'workbench':r.provider==='wechat'?'wechat':'whatsapp';dot.setAttribute('aria-hidden','true');
       const title=node('strong',taskTitle(r));title.title=taskTitle(r);
       titleWrap.append(dot,title);top.append(titleWrap,chip(type,r));
       let desc='';
       if(taskIsActive(type,r)){
         const phase=stage(type,r), percent=type==='export'&&!r.indeterminate?pct(r):null;
         desc=[phase===state(type,r)?'':phase,percent!=null?`${percent}%`:''].filter(Boolean).join(' ');
-      }else if(r.status==='done'&&type==='export')desc=[r.format?.toUpperCase(),r.zip?'ZIP':''].filter(Boolean).join(' + ');
+      }else if(r.status==='done'&&type==='export')desc=r.clipboardOnly?[r.format?.toUpperCase(),'剪贴板'].filter(Boolean).join(' · '):[r.format?.toUpperCase(),r.zip?'ZIP':''].filter(Boolean).join(' + ');
+      else if(type==='summary'&&r.taskKind==='daily_briefing')desc=[briefingSourceLabel(r.triggerSource),r.model].filter(Boolean).join(' · ');
       const updated=taskTime(r), stamp=node('time',taskListTime(updated,now));
       if(updated){stamp.dateTime=new Date(updated).toISOString();stamp.title=fmtTime(updated);}
       sub.append(node('span',[source(r),desc].filter(Boolean).join(' · ')),stamp);b.append(top,sub);return b;
@@ -415,17 +491,25 @@ function bindTaskCenter() {
   $('taskDetailBack').onclick=()=>{center.classList.remove('is-showing-detail');list.querySelector('[aria-pressed="true"]')?.focus();};
   $('btnRefreshExportTasks').onclick=()=>{dropPreview();void load('export');void load('summary');void load('backup');};
   $('btnClearExportTasks').onclick=async()=>{
-    if(!await confirmAction({title:'清理已结束任务',message:'移除所有已结束的导出任务记录？',detail:'不会删除已导出的文件。',confirmText:'清理记录',danger:true}))return;
+    const kind=type==='summary'?'summary':'export';
+    const msg=kind==='summary'?'移除所有已结束的总结与简报任务记录？':'移除所有已结束的导出任务记录？';
+    const detailText=kind==='summary'?'仅从任务列表移除记录，不会删除原会话摘要或每日简报历史版本。':'不会删除已导出的文件。';
+    if(!await confirmAction({title:'清理已结束任务',message:msg,detail:detailText,confirmText:'清理记录',danger:true}))return;
     pending.add('clear');render();let failures=0;
     try{
-      const reply=await window.bridge.exportTasks(true);
-      if(!reply?.ok)throw new Error(reply?.error||'无法读取导出记录。');
-      for(const row of reply.tasks||[])if(!taskIsActive('export',row)){
-        const removed=await window.bridge.removeExportTask(row.id).catch(()=>null);if(!removed?.ok)failures++;
+      if(kind==='summary'){
+        const res=await window.bridge.clearSummaryTasks().catch(()=>null);
+        if(!res?.ok)throw new Error(res?.error||'无法清理总结记录。');
+      }else{
+        const reply=await window.bridge.exportTasks(true);
+        if(!reply?.ok)throw new Error(reply?.error||'无法读取导出记录。');
+        for(const row of reply.tasks||[])if(!taskIsActive('export',row)){
+          const removed=await window.bridge.removeExportTask(row.id).catch(()=>null);if(!removed?.ok)failures++;
+        }
+        if(failures)notifyApp(`${failures} 条记录未能移除。`,'error');
       }
-      if(failures)notifyApp(`${failures} 条记录未能移除。`,'error');
     } catch(e){notifyApp(e.message,'error');}
-    finally{pending.delete('clear');await load('export',true);}
+    finally{pending.delete('clear');await load(kind,true);}
   };
   window.refreshExportTasks=(quiet=false)=>{
     if(!quiet)return load('export');

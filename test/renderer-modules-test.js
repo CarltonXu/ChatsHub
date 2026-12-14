@@ -601,7 +601,7 @@ test('workbench correlated timeline renders milestone markers, avatars, cross-ch
           title: '客户部署验证',
           evidence: [
             { id: 'm1', provider: 'wechat', chatId: 'g1@chatroom', chatName: '项目群', sender: '产品', timestamp: nowSec - 500, text: '起点问题' },
-            { id: 'm2', provider: 'wechat', chatId: 'g1@chatroom', chatName: '项目群', sender: '张三', timestamp: nowSec - 400, text: '中间跟进 1' },
+            { id: 'm2', provider: 'wechat', chatId: 'g1@chatroom', chatName: '项目群', sender: '张三', timestamp: nowSec - 400, text: '中间跟进 1', localOnly: true },
             { id: 'm3', provider: 'wechat', chatId: 'g1@chatroom', chatName: '项目群', sender: '李四', timestamp: nowSec - 300, text: '中间跟进 2' },
             { id: 'm4', provider: 'whatsapp', chatId: 'c2@c.us', chatName: '外部支持', sender: 'Support', timestamp: nowSec - 200, text: '跨群确认补丁可用', localOnly: true },
             { id: 'm5', provider: 'wechat', chatId: 'g1@chatroom', chatName: '项目群', sender: '我', fromMe: true, timestamp: nowSec - 100, text: '已部署完成' },
@@ -628,7 +628,9 @@ test('workbench correlated timeline renders milestone markers, avatars, cross-ch
   foldRow.children[0].onclick();
   const expandedNodes = $('inspectorEvidenceList').children[0].children.filter((el) => el.className.includes('timeline-node'));
   assert.equal(expandedNodes.length, 5);
-  assert.ok(expandedNodes.some((el) => el.className.includes('is-cross')));
+  const crossNodes = expandedNodes.filter((el) => el.className.includes('is-cross'));
+  assert.equal(crossNodes.length, 1);
+  assert.equal(expandedNodes[1].className.includes('is-progress'), true);
 });
 
 test('confirmAction settles cleanly, cleans listeners, restores focus, and binds shortcuts', async () => {

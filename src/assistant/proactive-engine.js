@@ -13,7 +13,7 @@ function wantsStrictSelfRelevance(customPrompt = '') {
 const MY_PROMISE_RE = /(?:我|稍后|晚点|待会|一会|明天|后天|今晚|下周|周[一二三四五六日天]).{0,16}(?:发你|发群|发过去|给你|传你|确认一下|回复你|核对|整理|处理完|同步你)|(?:我先看下|晚点回你|明天给你答复)/;
 const THEIR_PROMISE_RE = /(?:今天内|明天|后天|周[一二三四五六日天]|下周|稍后|晚点|忙完).{0,16}(?:给你|发你|发过去|答复|确认|同步|回复你|发出来)|(?:我去问下|我问完告诉你|我确认一下)/;
 const TIME_TRIGGER_RE = /(?:今天|明天|后天|今晚|明早|本周[一二三四五六日天]|下周[一二三四五六日天]|周[一二三四五六日天]|\d{1,2}月\d{1,2}日|\d{4}-\d{1,2}-\d{1,2})\s*(?:上午|早上|中午|下午|晚上)?\s*(?:\d{1,2}(?:[:：点]\d{0,2})?)?/;
-const BANTER_RE = /^(?:哈哈+|呵呵+|嘿嘿+|好的|收到|ok|嗯嗯|666+|厉害|赞|谢谢|辛苦了?|红包|拼单|奶茶|午饭|吃啥|打卡|\[表情\]|\[动画表情\]|😂+|👍+|🙏+|[!！?？.\s]+)$/i;
+const BANTER_RE = /^(?:哈哈+|呵呵+|嘿嘿+|哦+|嗯+|啊+|额+|好的|好吧|收到|ok|嗯嗯|666+|厉害|赞|谢谢|辛苦了?|红包|拼单|奶茶|午饭|吃啥|打卡|\[表情\]|\[动画表情\]|😂+|👍+|🙏+|[!！?？.\s]+)$/i;
 const RESOLVED_ME_RE = /(?:已发|发好了|发过去了|请查收|查收一下|搞定|已处理|已确认|确认好|没问题|ok了|完成啦|已上线|已发布|已修复|已交付|sent|done)/i;
 const RESOLVED_ANY_RE = /(?:已拍板|就按这个|已定下来|已解决|已处理完|感谢确认|已上线并验证|已签收|已关闭|问题已闭环|closed|resolved)/i;
 const DEFER_TENSE_RE = /(?:明早|明天|后天|下周|稍后|晚点|先看|待会|改天|预计|计划)/;
@@ -113,7 +113,7 @@ function quoteOwners(message, proposals) {
     entry.provider === message.provider && entry.chatId === message.chatId && entry.id === quoteId)).map(([id]) => id);
 }
 
-const TOPIC_SHIFT_RE = /(?:另外|顺便|对了|说回|换个话题|另一件|another topic|by the way)/i;
+const TOPIC_SHIFT_RE = /(?:(?:^|[，。；！？\s])另外(?![一每两几半个种位套家款批台版侧])|顺便|(?:^|[，。；！？\s])对了(?=[，。；！？\s]|$)|说回|换个话题|另一件|another topic|\bby the way\b)/i;
 const GENERIC_SUBJECT_RE = /^(?:这件事|那个事|这个事|这个事情|这个项目|那个项目|这份文件|那个文件|相关资料|处理结果|跟进事项|交付安排|已.{1,5}|待.{1,5}|请.{1,5}|[\d\s._-]+)$/u;
 const REQUEST_SCREENSHOT_RE = /(?:截图|截[一张个]?图|screenshot)/i;
 const ORDINAL_FOLLOWUP_RE = /第\s*[一二三四五六七八九十\d]+\s*(?:个|条|项|点)/u;
@@ -122,7 +122,9 @@ const CONTEXT_FOLLOWUP_SECONDS = 2 * 60 * 60;
 const REQUESTED_SCREENSHOT_SECONDS = 30 * 60;
 const DIALOGUE_LINK_SECONDS = 15 * 60;
 const DIALOGUE_RELATIONS = new Set(['clarification', 'answer', 'next_step', 'continuation']);
-const QUESTION_RE = /[?？]|(?:什么|怎么|为何|哪里|是否|能否|吗[。！!\s]*$)|\b(?:what|how|why|where|whether)\b/i;
+const QUESTION_RE = /[?？]|(?:什么|怎么|为何|哪里|是否|能否|有没有|是不是|能不能|可不可以|需不需要|对不对|行不行|吗[。！!\s]*$)|\b(?:what|how|why|where|whether)\b/i;
+const CONVERSATIONAL_REPLY_RE = /^(?:可以|行[的吧]?|没问题|好[的吧]|嗯|是的?|对[的呀啊]?|不是|暂时|有的?|没有|这个|那个|目前|需要|不需要|已经|能|会)/;
+const DIALOGUE_CONTINUATION_SECONDS = 300;
 
 function evidenceText(message) {
   const text = String(message.text || message.body || message.attachment?.name || message.filename || '').trim();
@@ -149,14 +151,17 @@ function followsPersonalAnchor(anchor, message, history) {
 }
 
 function supportsDialogueTurn(message, anchor, link, localHistory) {
+  const consecutiveQuestions = link.relation === 'clarification' && QUESTION_RE.test(anchor?.text || '') && QUESTION_RE.test(message?.text || '');
   if (!anchor || anchor.type === 'image' || message.type === 'image' || message.quote?.targetId || message.quote?.unresolved
-    || !anchor.sender || !message.sender || (link.relation === 'continuation' ? anchor.sender !== message.sender : anchor.sender === message.sender) || TOPIC_SHIFT_RE.test(message.text)
+    || !anchor.sender || !message.sender
+    || (link.relation === 'continuation' ? anchor.sender !== message.sender : (!consecutiveQuestions && anchor.sender === message.sender))
+    || TOPIC_SHIFT_RE.test(message.text)
     || isBanterNoise(anchor.text) || isBanterNoise(message.text)) return false;
   if (anchor.provider !== message.provider || anchor.chatId !== message.chatId) return false;
   const delay = Number(message.timestamp) - Number(anchor.timestamp);
-  if (!(delay >= 0 && delay <= (link.relation === 'continuation' ? 120 : DIALOGUE_LINK_SECONDS))) return false;
+  if (!(delay >= 0 && delay <= (link.relation === 'continuation' ? DIALOGUE_CONTINUATION_SECONDS : DIALOGUE_LINK_SECONDS))) return false;
   const excerpt = typeof link.contextExcerpt === 'string' ? link.contextExcerpt.trim() : '';
-  if (excerpt.length < 4 || !anchor.text.includes(excerpt) || isBanterNoise(excerpt)) return false;
+  if (excerpt.length < 2 || !includesNormalized(anchor.text, excerpt) || isBanterNoise(excerpt)) return false;
   if (link.relation === 'clarification' && !QUESTION_RE.test(message.text)) return false;
   if (link.relation === 'answer' && !QUESTION_RE.test(anchor.text)) return false;
   const turn = localHistory.findIndex((entry) => entry.id === message.id);
@@ -165,25 +170,53 @@ function supportsDialogueTurn(message, anchor, link, localHistory) {
   return preceding?.id === anchor.id;
 }
 
+function inheritsDialogueChain(anchor, history, proposals, targetId, localHistory) {
+  const ownedIds = new Set(history.map((entry) => entry.id));
+  const cardSenders = new Set(history.map((entry) => entry.sender).filter(Boolean));
+  const startIdx = localHistory.findIndex((entry) => entry.id === anchor?.id);
+  if (startIdx < 1) return false;
+  let curr = localHistory[startIdx];
+  for (let steps = 0, idx = startIdx - 1; idx >= 0 && steps < 4; idx -= 1) {
+    const prev = localHistory[idx];
+    if (!prev || prev.provider !== anchor.provider || prev.chatId !== anchor.chatId) continue;
+    if (isBanterNoise(prev.text)) continue;
+    const delay = Number(curr.timestamp) - Number(prev.timestamp);
+    if (!(delay >= 0 && delay <= DIALOGUE_LINK_SECONDS) || curr.type === 'image' || prev.type === 'image'
+      || TOPIC_SHIFT_RE.test(curr.text) || !cardSenders.has(curr.sender)) return false;
+    const prevOwners = [...proposals].filter(([, other]) => shareExactEvidence(other, { evidence: [prev] })).map(([id]) => id);
+    if (prevOwners.some((id) => id !== targetId)) return false;
+    if (ownedIds.has(prev.id)) return true;
+    curr = prev;
+    steps += 1;
+  }
+  return false;
+}
+
 function supportsContextLink(message, targetId, proposals, link, verified, localHistory) {
   if (typeof link.contextId !== 'string') return false;
   const proposal = proposals.get(targetId);
   const history = [...(proposal?.evidence || []), ...verified];
   const matchesContext = (entry) => entry.id === link.contextId && entry.id !== message.id && entry.provider === message.provider && entry.chatId === message.chatId;
   const ownedAnchor = history.find(matchesContext);
-  const anchor = ownedAnchor || (['answer', 'clarification', 'next_step'].includes(link.relation) && localHistory.find(matchesContext));
+  const anchor = ownedAnchor || (['answer', 'clarification', 'next_step', 'continuation'].includes(link.relation) && localHistory.find(matchesContext));
   const delay = Number(message.timestamp) - Number(anchor?.timestamp);
-  if (!anchor || !(delay >= 0 && delay <= CONTEXT_FOLLOWUP_SECONDS) || !anchor.sender || !message.sender
-    || (anchor.sender === message.sender && link.relation !== 'continuation')) return false;
+  if (!anchor || !(delay >= 0 && delay <= CONTEXT_FOLLOWUP_SECONDS) || !anchor.sender || !message.sender) return false;
+  const consecutiveQuestions = link.relation === 'clarification' && QUESTION_RE.test(anchor.text) && QUESTION_RE.test(message.text);
+  if (anchor.sender === message.sender && link.relation !== 'continuation' && !consecutiveQuestions) return false;
   const owners = [...proposals].filter(([, other]) => shareExactEvidence(other, { evidence: [anchor] }));
   if (owners.length > 1 || owners.some(([id]) => id !== targetId)) return false;
   if (!ownedAnchor) {
     const subject = typeof link.subject === 'string' ? link.subject.trim().normalize('NFKC') : '';
-    if (!/\p{Script=Han}{3}|[a-z][a-z0-9._-]{4,}/iu.test(subject) || subject.length > 80 || GENERIC_SUBJECT_RE.test(subject)
-      || !containsSubject(anchor.text, subject)) return false;
-    const targets = [...proposals].filter(([, card]) => card.evidence.some((entry) => entry.provider === message.provider && entry.chatId === message.chatId)
-      && [card.title, card.summary, ...card.evidence.filter((entry) => !entry.localOnly).map((entry) => entry.text)].some((text) => containsSubject(text, subject)));
-    if (targets.length !== 1 || targets[0][0] !== targetId) return false;
+    const hasValidSubject = /\p{Script=Han}{3}|[a-z][a-z0-9._-]{4,}/iu.test(subject)
+      && subject.length <= 80 && !GENERIC_SUBJECT_RE.test(subject) && containsSubject(anchor.text, subject);
+    const subjectUnique = hasValidSubject && (() => {
+      const targets = [...proposals].filter(([, card]) => card.evidence.some((entry) => entry.provider === message.provider && entry.chatId === message.chatId)
+        && [card.title, card.summary, ...card.evidence.filter((entry) => !entry.localOnly).map((entry) => entry.text)].some((text) => containsSubject(text, subject)));
+      return targets.length === 1 && targets[0][0] === targetId;
+    })();
+    if (!subjectUnique && !(DIALOGUE_RELATIONS.has(link.relation) && inheritsDialogueChain(anchor, history, proposals, targetId, localHistory))) {
+      return false;
+    }
   }
   if (DIALOGUE_RELATIONS.has(link.relation)) return supportsDialogueTurn(message, anchor, link, localHistory);
   const between = (entry) => entry.id !== anchor.id && entry.id !== message.id && entry.timestamp > anchor.timestamp && entry.timestamp <= message.timestamp;
@@ -410,7 +443,7 @@ function parseRelativeSchedule(text, anchorMs = Date.now()) {
 
 function isBanterNoise(body) {
   const clean = String(body || '').replace(/@\S+/g, '').trim();
-  if (!clean || clean.length < 4) return true;
+  if (!clean || clean.length < 2) return true;
   if (BANTER_RE.test(clean)) return true;
   // Pure exclamation / joking without concrete verb or noun substance
   if (clean.length <= 8 && /(?:哈哈|呵呵|666|牛|笑死|好家伙)/.test(clean)) return true;
@@ -733,8 +766,8 @@ const ASSOCIATION_REVIEW_INSTRUCTION = [
   '同一事项应归到既有活动 ID；已完结/忽略事项不追加不重开。不同期次的明确新承诺可以独立新建。不能确认的候选删除。复核只可保留原候选的 refs，可以删除不相关 refs，但不能增加。',
   '对删掉的候选引用，在输出 JSON 的 rejected 数组中逐条返回 {"ref":编号,"reason":"未通过复核的具体原因"}，方便回看；不要给已经保留的引用写拒绝理由。',
   '归并既有事项时，每个保留的 ref 都必须在 links 中有独立依据。excerpt 必须逐字摘录该条新消息。没有明确引用时，subject 可以取新消息与事项标题、描述或首条原始报告共同出现的具体对象；不能用项目名、群名或泛称代替。对于编号追问、重试结果、应请求发送的截图，用 contextId 指向同会话里该事项已收录的原消息 ID，或本轮同一事项更早且有据的消息 ID。只有该请求确实在索取截图时才可据此关联图片；无正文图片的 excerpt 用其呈现的 [图片] 占位符。不可猜测截图内容、用普通寒暄作依据或把临近的无关话题归入。',
-  '无引用的上下文续接也可用 relation=clarification（向上一位发言人澄清）、answer（具体回答上一问）或 next_step（明确接续行动），同时提供 contextId 和 contextExcerpt（直接上文的逐字摘录）。必须是同会话紧接着的有效对话，并且只有一个合理的目标事项；仅相邻、简单附和或存在换题不成立。澄清只做上下文，不写进进展备注，也不能据此推进状态或完结。',
-  '同一人把一个答案分成多条时，后续片段使用 relation=continuation，指向紧邻且已核验的同一答案。新建事项可用 contextEvidence:[{"id":"只读上文 ID","excerpt":"逐字原文"}] 保留至多三条理解该事项不可缺少的背景；背景不能作为完结、状态变更或外部联动的依据。对两个条件分支须分别描述，不把技术解释写成实施已经完成。',
+  '无引用的上下文续接也可用 relation=clarification（向上一位发言人澄清或补充追问）、answer（具体回答上一问，即使上一问用「有没有……」「能否……」而未带问号）或 next_step（明确接续行动），同时提供 contextId 和 contextExcerpt（直接上文的逐字摘录）。必须是同会话紧接着的有效对话，并且只有一个合理的目标事项；仅相邻、纯粹寒暄（如「哈哈」「收到」）或存在换题不成立。对于正在连续展开的问答链（例如简短肯定答复如「可以的」「没问题」、紧随其后的连续追问、以及最终给出的具体方案或产品说明），只要中间未出现换题词或无关第三人打断，应将整段连续对话一并保留在 refs 中。澄清只做上下文，不写进进展备注，也不能据此推进状态或完结。',
+  '同一人连续发送多条追问，或把一个方案/答案分成多条发送时，后续片段使用 relation=continuation，指向紧邻且已核验的上一条消息。新建事项可用 contextEvidence:[{"id":"只读上文 ID","excerpt":"逐字原文"}] 保留至多三条理解该事项不可缺少的背景；背景不能作为完结、状态变更或外部联动的依据。对两个条件分支须分别描述，不把技术解释写成实施已经完成。',
   '若直接上文还没入卡，answer、clarification 或 next_step 仍可指向它，但 subject 必须是上文和唯一目标卡共有的具体对象（例如产品名或故障对象）。',
   '依赖上文的新事项（dialogueContext:true）必须是独立的明确行动，用 next_step 指向 contextMessages 中未归入既有事项的直接上文。不要把已存在的事项另建一张卡。只有原文明确证明同一事项已经完成才能设 resolved。新建候选如果删过 refs，要按保留原文重写 title 和 summary。只返回 JSON：{"decisions":[{"candidate":1,"mergeIntoId":null,"refs":[1],"links":[{"ref":1,"excerpt":"新消息逐字原文","subject":"可选的具体对象","contextId":"可选的上文 ID","contextExcerpt":"对话续接时的上文逐字原文","relation":"clarification|answer|next_step"}],"status":"pending|progressing|resolved","outcomeNote":"只根据已保留的有效进展说明","title":"","summary":""}]}。省略不通过的候选。',
 ].join('\n');
@@ -784,6 +817,62 @@ function extractJsonObjectText(raw) {
   return s;
 }
 
+function rescueContiguousDialogueRefs(refs, candidate, evidence, targetId, proposals, verified, localHistory) {
+  if (!candidate.mergeIntoId || candidate.mergeIntoId !== targetId || !verified.length) return refs;
+  const target = proposals.get(targetId);
+  const candidateRefById = new Map(evidence.map((entry, idx) => [entry?.id, idx + 1]));
+  const candidateIds = new Set(candidate.evidence.map((entry) => entry.id));
+  const accepted = new Set(refs);
+  const knownIds = new Set([...(target?.evidence || []), ...verified].map((entry) => entry.id));
+  const cardSenders = new Set([...(target?.evidence || []), ...verified].map((entry) => entry.sender).filter(Boolean));
+  const anchorSample = verified[0] || target?.evidence?.[0];
+  if (!anchorSample) return refs;
+
+  const sameChatEntries = localHistory.filter((entry) => entry.provider === anchorSample.provider && entry.chatId === anchorSample.chatId);
+  const firstKnownIdx = sameChatEntries.findIndex((entry) => knownIds.has(entry.id));
+  if (firstKnownIdx < 0) return refs;
+
+  let prev = null;
+  for (let i = firstKnownIdx; i < sameChatEntries.length; i += 1) {
+    const entry = sameChatEntries[i];
+    if (knownIds.has(entry.id)) {
+      prev = entry;
+      continue;
+    }
+    if (isBanterNoise(entry.text)) continue;
+    if (!prev) continue;
+    const ref = candidateRefById.get(entry.id);
+    if (!ref || !candidateIds.has(entry.id) || entry.type === 'image'
+      || TOPIC_SHIFT_RE.test(entry.text) || !cardSenders.has(entry.sender)
+      || entry.quote?.unresolved || (entry.quote?.targetId && !knownIds.has(entry.quote.targetId))) {
+      prev = null;
+      continue;
+    }
+    const delay = Number(entry.timestamp) - Number(prev.timestamp);
+    const sameSender = entry.sender === prev.sender;
+    if (!(delay >= 0 && delay <= (sameSender ? DIALOGUE_CONTINUATION_SECONDS : DIALOGUE_LINK_SECONDS))) {
+      prev = null;
+      continue;
+    }
+    const coherentTurn = sameSender
+      ? ((QUESTION_RE.test(prev.text) && QUESTION_RE.test(entry.text))
+        || (target && supportsMatter(target, entry))
+        || sharesFollowupDetail(prev, entry))
+      : (QUESTION_RE.test(prev.text) || QUESTION_RE.test(entry.text)
+        || CONVERSATIONAL_REPLY_RE.test(String(entry.text || '').trim())
+        || (target && supportsMatter(target, entry))
+        || sharesFollowupDetail(prev, entry));
+    if (!coherentTurn) {
+      prev = null;
+      continue;
+    }
+    accepted.add(ref);
+    knownIds.add(entry.id);
+    verified.push(entry);
+    prev = entry;
+  }
+  return [...accepted].sort((left, right) => left - right);
+}
 function reviewAssociations(raw, candidates, evidence, activeIds, proposals, context = []) {
   let decisions;
   try { ({ decisions } = JSON.parse(extractJsonObjectText(raw))); } catch { return null; }
@@ -814,6 +903,7 @@ function reviewAssociations(raw, candidates, evidence, activeIds, proposals, con
         return true;
       });
       if (!refs.length) continue;
+      refs = rescueContiguousDialogueRefs(refs, candidate, evidence, decision.mergeIntoId, proposals, verified, localHistory);
     } else if (refs.some((ref) => evidence[ref - 1].type === 'image')) {
       const draftId = `review-draft:${decision.candidate}`;
       const draft = new Map(proposals).set(draftId, { evidence: [] });
@@ -862,8 +952,10 @@ function reviewAssociations(raw, candidates, evidence, activeIds, proposals, con
         || summary
         || (acceptedEvidence.length ? `已根据最新进展自动确认完成：${evidenceText(acceptedEvidence.at(-1)).slice(0, 120)}` : '');
       if (note) payload.resolutionNote = note.trim().slice(0, 600);
-    } else if (!reduced && !onlyClarification && typeof decision.outcomeNote === 'string' && decision.outcomeNote.trim()) {
+    } else if (!onlyClarification && decision.status === status && typeof decision.outcomeNote === 'string' && decision.outcomeNote.trim()) {
       payload.resolutionNote = decision.outcomeNote.trim().slice(0, 600);
+    } else if (!onlyClarification && !reduced && typeof candidate.payload?.resolutionNote === 'string' && candidate.payload.resolutionNote.trim()) {
+      payload.resolutionNote = candidate.payload.resolutionNote.trim().slice(0, 600);
     }
     if (status === 'resolved' && !payload.resolutionNote) continue;
     if (verified) verifiedByTarget.set(decision.mergeIntoId, verified);
@@ -2744,8 +2836,12 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
     await ensureTracesHydrated();
     const offset = typeof input === 'number' ? input : input?.offset;
     const workspace = input?.filters && typeof input.filters === 'object' ? input.filters : null;
-    const [briefings, counts, filteredCounts] = await Promise.all([assistantStore.listBriefings(7), assistantStore.proposalCounts(),
-      workspace ? assistantStore.workspaceCounts(workspace) : null]);
+    const [briefings, briefingVersions, counts, filteredCounts] = await Promise.all([
+      assistantStore.listBriefings(7),
+      assistantStore.listBriefingVersions({ limit: 40, includeTaskHidden: true }),
+      assistantStore.proposalCounts(),
+      workspace ? assistantStore.workspaceCounts(workspace) : null,
+    ]);
     const limit = 150;
     const total = filteredCounts ? (Object.hasOwn(filteredCounts, workspace.tab) ? filteredCounts[workspace.tab]
       : Object.values(filteredCounts).reduce((sum, count) => sum + count, 0)) : counts.total;
@@ -2757,6 +2853,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
       connectors: connectors.status(),
       proposals,
       briefings,
+      briefingVersions,
       traceState: getTraceState(),
       counts,
       ...(filteredCounts ? { filteredCounts } : {}),

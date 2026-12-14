@@ -735,6 +735,10 @@
       const hiddenStart = 1;
       const hiddenEnd = Math.max(hiddenStart, timeline.length - 3);
       const hiddenCount = !expandedAll ? Math.max(0, hiddenEnd - hiddenStart) : 0;
+      const primaryEv = timeline.find((entry) => !entry.localOnly && entry.chatId) || timeline[0];
+      const primaryChatKey = primaryEv?.chatId ? `${primaryEv.provider || ''}:${primaryEv.chatId}` : '';
+      const isSameChatAsOrigin = (entry) => !primaryChatKey || !entry?.chatId
+        || `${entry.provider || ''}:${entry.chatId}` === primaryChatKey;
       let prevDay = '';
       let foldInserted = false;
 
@@ -769,7 +773,7 @@
 
         const isOrigin = index === 0;
         const isResolvedEnd = index === timeline.length - 1 && prop.status === 'auto_resolved' && !ev.localOnly;
-        const isCross = ev.localOnly === true;
+        const isCross = ev.localOnly === true && !isSameChatAsOrigin(ev);
         const role = isOrigin ? 'origin' : isResolvedEnd ? 'resolved' : isCross ? 'cross' : 'progress';
         const roleLabel = isOrigin ? '起点' : isResolvedEnd ? '完结依据' : isCross ? '跨群参考' : '';
 
@@ -1703,20 +1707,49 @@
       opt.value = value;
       return opt;
     };
-    const syncBriefingView = (briefings = latestState?.briefings || []) => {
+    const formatBriefingClock = (ms) => {
+      if (!ms) return '';
+      const d = new Date(ms);
+      const pad = (v) => String(v).padStart(2, '0');
+      return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    };
+    const triggerLabel = (src) => ({ manual: '手动生成', bot: '微信机器人', schedule: '定时生成' })[src] || '自动沉淀';
+    const syncBriefingView = (briefings = latestState?.briefings || [], versions = latestState?.briefingVersions || []) => {
       const sel = byId('assistantBriefingSelect');
       const pre = byId('assistantBriefingContent');
       if (!sel || !pre) return;
       sel.replaceChildren();
-      if (!briefings.length) {
+      const entries = [];
+      const versionDays = new Set();
+      for (const v of (Array.isArray(versions) ? versions : [])) {
+        if (v.status === 'failed' && !v.digestMarkdown) continue;
+        versionDays.add(v.dayKey);
+        const clock = formatBriefingClock(v.createdAt);
+        entries.push({
+          key: `v:${v.id}`,
+          label: `${v.dayKey}${clock ? ` ${clock}` : ''} · ${triggerLabel(v.triggerSource)} · ${v.title || '每日简报'}`,
+          text: v.digestMarkdown || (v.status === 'running' ? '正在生成该版本简报…' : '暂无正文'),
+        });
+      }
+      for (const b of (Array.isArray(briefings) ? briefings : [])) {
+        if (versionDays.has(b.dayKey) && !b.digestMarkdown) continue;
+        if (!versionDays.has(b.dayKey)) {
+          entries.push({
+            key: `d:${b.dayKey}`,
+            label: `${b.dayKey} · 后台汇总 · ${b.title || '每日简报'}`,
+            text: b.digestMarkdown || b.highlights?.join('\n') || '暂无正文',
+          });
+        }
+      }
+      if (!entries.length) {
         sel.append(makeOption('暂无历史简报', ''));
         pre.textContent = '暂无简报记录，点击上方「生成今日最新简报」即可汇总今日日程、待办与授权群聊要点。';
         return;
       }
-      for (const b of briefings) sel.append(makeOption(`${b.dayKey} · ${b.title || '每日简报'}`, b.dayKey));
+      for (const item of entries) sel.append(makeOption(item.label, item.key));
       const drawSelected = () => {
-        const picked = briefings.find((b) => b.dayKey === sel.value) || briefings[0];
-        pre.textContent = picked?.digestMarkdown || picked?.highlights?.join('\n') || '暂无正文';
+        const picked = entries.find((item) => item.key === sel.value) || entries[0];
+        pre.textContent = picked?.text || '暂无正文';
       };
       sel.onchange = drawSelected;
       drawSelected();
@@ -1724,7 +1757,7 @@
     if (byId('btnAssistantBriefing')) {
       byId('btnAssistantBriefing').onclick = () => {
         if (byId('assistantBriefingNote')) byId('assistantBriefingNote').textContent = '';
-        syncBriefingView(latestState?.briefings || []);
+        syncBriefingView(latestState?.briefings || [], latestState?.briefingVersions || []);
         openDialog(byId('assistantBriefingDialog'));
       };
     }
@@ -1742,8 +1775,10 @@
             return;
           }
           if (latestState && Array.isArray(res.briefings)) latestState.briefings = res.briefings;
-          syncBriefingView(res.briefings || []);
-          if (note) note.textContent = '今日最新简报已生成并保存。';
+          if (latestState && Array.isArray(res.briefingVersions)) latestState.briefingVersions = res.briefingVersions;
+          syncBriefingView(res.briefings || [], res.briefingVersions || []);
+          window.refreshSummaryTasks?.(true);
+          if (note) note.textContent = '今日最新简报已生成并保留版本记录。';
         } finally {
           if (btn) btn.disabled = false;
         }
