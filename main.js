@@ -1161,8 +1161,21 @@ function registerIpc() {
         const { primary, backup } = store.resolveScene('assistant');
         const supported = (record) => record?.type === 'ollama' || (settings.allowCloud && record?.type !== 'agent'
           && !!record && connectionRoute(record).base.startsWith('https://'));
-        return { primary: supported(primary) ? primary : null, backup: supported(backup) ? backup : null };
-      } catch { return { primary: null, backup: null }; }
+        const resolvedPrimary = supported(primary) ? primary : null;
+        const resolvedBackup = supported(backup) ? backup : null;
+        const primaryCloud = !!primary && primary.type !== 'agent' && primary.type !== 'ollama'
+          && connectionRoute(primary).base.startsWith('https://');
+        const reason = resolvedPrimary ? 'ready'
+          : !primary ? 'unconfigured'
+            : (primaryCloud && !settings.allowCloud) ? 'cloud_disabled'
+              : 'unsupported';
+        return {
+          primary: resolvedPrimary,
+          backup: resolvedBackup,
+          reason,
+          configuredName: primary?.name || primary?.model || '',
+        };
+      } catch { return { primary: null, backup: null, reason: 'unconfigured', configuredName: '' }; }
     },
     infer: async (models, instruction, data, signal, onModelAttempt) => (await askModelWithFallback({ ...models, instruction, data, onModelAttempt,
       getKey: (record) => store.credentials(record), options: { signal, instructionOnly: true, timeoutMs: 35_000 } })).text,

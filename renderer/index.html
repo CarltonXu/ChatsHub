@@ -642,7 +642,43 @@
                 <button type="button" id="wechatBotTest" hidden>发送测试通知</button>
                 <button type="button" id="wechatBotDisconnect" class="quiet danger" hidden>断开并清除授权</button>
               </div>
-              <div class="bot-scan" id="wechatBotScan" hidden><img id="wechatBotQr" width="176" height="176" alt="微信机器人连接二维码" hidden><div><p>用微信扫一扫，在手机上确认。</p><button type="button" id="wechatBotCancel" class="quiet" hidden>取消扫码</button></div></div>
+              <div class="bot-scan" id="wechatBotScan" data-stage="scan" hidden>
+                <div class="bot-stage-steps" id="wechatBotStageSteps" aria-label="连接进度">
+                  <div class="bot-stage-step" data-step="1" data-state="active"><span class="bot-stage-dot">1</span><span>扫码授权</span></div>
+                  <div class="bot-stage-step" data-step="2" data-state="idle"><span class="bot-stage-dot">2</span><span>建立通道</span></div>
+                  <div class="bot-stage-step" data-step="3" data-state="idle"><span class="bot-stage-dot">3</span><span>就绪可用</span></div>
+                </div>
+                <div class="bot-stage-body">
+                  <div class="bot-scan-qr-view" id="wechatBotQrView">
+                    <div class="bot-qr-wrap" id="wechatBotQrWrap">
+                      <img id="wechatBotQr" width="176" height="176" alt="微信机器人连接二维码" hidden>
+                      <div class="bot-scan-overlay" id="wechatBotScanOverlay" hidden>
+                        <span class="bot-scan-pulse" aria-hidden="true">✓</span>
+                        <span>已扫码</span>
+                      </div>
+                    </div>
+                    <div class="bot-scan-copy">
+                      <strong id="wechatBotScanTitle">请使用微信扫一扫</strong>
+                      <p class="hint" id="wechatBotScanHint">打开手机微信扫描二维码，并在手机上点击确认登录。</p>
+                      <button type="button" id="wechatBotCancel" class="quiet" hidden>取消扫码</button>
+                    </div>
+                  </div>
+                  <div class="bot-stage-progress" id="wechatBotStageProgress" hidden>
+                    <span class="bot-spinner-ring" aria-hidden="true"></span>
+                    <strong id="wechatBotProgressTitle">正在建立微信消息通道…</strong>
+                    <p class="hint" id="wechatBotProgressHint">扫码确认已通过，正在同步账号与消息通道，通常只需 1–3 秒。</p>
+                  </div>
+                  <div class="bot-stage-success" id="wechatBotStageSuccess" hidden>
+                    <span class="bot-check-circle" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 13l4 4L19 7"/></svg></span>
+                    <strong id="wechatBotSuccessTitle">微信机器人连接成功，可以开始操作</strong>
+                    <p class="hint" id="wechatBotSuccessHint"></p>
+                    <div class="actions bot-stage-success-actions">
+                      <button type="button" id="wechatBotStageTest" class="primary" hidden>发送测试通知</button>
+                      <button type="button" id="wechatBotStageDismiss" class="quiet">收起提示</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
               <p id="wechatBotDelivery" class="hint" role="status"></p>
             </section>
             <section class="bot-panel" aria-labelledby="wechatBotRecordsTitle">
@@ -664,7 +700,58 @@
             </section>
           </div>
           <aside class="bot-side" aria-label="能力与权限">
-            <section class="bot-panel bot-settings bot-capability-card" aria-labelledby="wechatBotCapabilities"><h3 id="wechatBotCapabilities">机器人能力</h3><p class="hint">在微信私聊机器人，可自由对话、查询工作台待办，或总结已授权的聊天。符合条件的新待办也可主动推送。</p><p class="hint" id="wechatBotModelState" hidden></p></section>
+            <section class="bot-panel bot-settings bot-capability-card" aria-labelledby="wechatBotCapabilities">
+              <div class="bot-cap-header">
+                <div>
+                  <h3 id="wechatBotCapabilities">机器人能力</h3>
+                  <p class="hint">在微信私聊机器人即可使用以下能力，所有数据仅来自已授权会话。</p>
+                </div>
+              </div>
+              <div class="bot-ai-banner" id="wechatBotAiBanner" data-state="warn">
+                <div class="bot-ai-banner-top">
+                  <span class="bot-ai-banner-status"><span class="bot-ai-dot" aria-hidden="true"></span><span id="wechatBotAiTitle">AI 能力状态</span></span>
+                  <span class="bot-ai-route" id="wechatBotAiPath">设置 → AI 能力</span>
+                </div>
+                <p class="hint" id="wechatBotModelState"></p>
+                <div class="bot-ai-banner-actions">
+                  <button type="button" id="wechatBotEnableCloud" hidden>开启外部模型</button>
+                  <button type="button" id="wechatBotGoAi" class="primary">前往配置 AI 模型 →</button>
+                </div>
+              </div>
+              <div class="bot-cap-groups" id="wechatBotCapGroups">
+                <div class="bot-cap-group">
+                  <div class="bot-cap-group-head">
+                    <strong>工作台待办管理</strong>
+                    <em class="bot-tag" data-tone="ok">本地规则 · 无需 AI</em>
+                  </div>
+                  <div class="bot-cap-examples">
+                    <div class="bot-cap-example"><code>「我的待办」</code><span>查看授权范围内未完成待办</span></div>
+                    <div class="bot-cap-example"><code>「把第 1 项移到跟进中」</code><span>微信二次确认后推进待办状态</span></div>
+                    <div class="bot-cap-example"><code>新待办主动推送</code><span>发现重要新待办时主动私信提醒</span></div>
+                  </div>
+                </div>
+                <div class="bot-cap-group bot-cap-ai-group" data-ai-locked="true">
+                  <div class="bot-cap-group-head">
+                    <strong>群聊总结与历史检索</strong>
+                    <em class="bot-tag" data-tone="model" data-ai-badge>需先配置 AI</em>
+                  </div>
+                  <div class="bot-cap-examples">
+                    <div class="bot-cap-example"><code>「总结研发群今天聊了什么」</code><span>按群聊与日期提炼聊天重点</span></div>
+                    <div class="bot-cap-example"><code>「汇总最近各群的进展和待办」</code><span>跨已授权群生成结构化日报</span></div>
+                  </div>
+                </div>
+                <div class="bot-cap-group bot-cap-ai-group" data-ai-locked="true">
+                  <div class="bot-cap-group-head">
+                    <strong>自由对话与信息问答</strong>
+                    <em class="bot-tag" data-tone="model" data-ai-badge>需先配置 AI</em>
+                  </div>
+                  <div class="bot-cap-examples">
+                    <div class="bot-cap-example"><code>「热线最近反馈了什么问题？」</code><span>检索授权聊天原文并归纳回答</span></div>
+                    <div class="bot-cap-example"><code>「帮我润色一段回复客户的说明」</code><span>自由对话交流（不读取本机数据）</span></div>
+                  </div>
+                </div>
+              </div>
+            </section>
             <section class="bot-panel bot-settings" aria-labelledby="wechatBotPolicyTitle">
               <h3 id="wechatBotPolicyTitle">权限与会话范围</h3>
               <p id="wechatBotPolicyLocked" class="hint">绑定接收人后，可分别开启微信里的对话、通知与查询。</p>

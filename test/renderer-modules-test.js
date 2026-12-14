@@ -1303,3 +1303,126 @@ test('initResizablePanes binds draggable handles with min/max clamping, storage 
   assert.equal(chatsHost.style.getPropertyValue('--chats-rail-width'), '');
   assert.equal(storageMap.has('chatshub.rail.chats'), false);
 });
+
+test('wechat bot scan-to-online flow keeps progress visible through connecting and shows green check stage', async () => {
+  const { $, document, make } = createFakeDom();
+  $('wechatBotCard').getClientRects = () => [{}];
+  $('wechatBotQr').removeAttribute = () => {};
+  for (let i = 0; i < 3; i++) {
+    const step = make('div');
+    step.append(make('span'));
+    $('wechatBotStageSteps').append(step);
+  }
+  const timeouts = [];
+  let state = { ok: true, bound: false, connected: false, loginPending: false, phase: 'disconnected', settings: {}, transcriptRevision: 0, logRevision: 0 };
+  const window = { bridge: { wechatBot: async (action) => {
+    if (action === 'connect') {
+      state = { ok: true, bound: false, connected: false, loginPending: true, phase: 'scan', qr: 'data:image/png;base64,QR1', settings: {}, transcriptRevision: 0, logRevision: 0 };
+      return state;
+    }
+    if (action === 'scopes') return { ok: true, scopes: [] };
+    if (action === 'conversation') return { ok: true, revision: 0, messages: [] };
+    if (action === 'logs') return { ok: true, revision: 0, requests: [], entries: [] };
+    return state;
+  } } };
+  const ctx = vm.createContext({
+    window, document, setInterval: () => {},
+    setTimeout: (fn) => { timeouts.push(fn); return { unref() {} }; },
+    clearTimeout: () => {},
+  });
+  vm.runInContext(read('wechat-bot-ui.js'), ctx);
+  document.dispatch('DOMContentLoaded');
+
+  await window.refreshWechatBot();
+  assert.equal($('wechatBotScan').hidden, true);
+
+  await $('wechatBotConnect').onclick();
+  assert.equal($('wechatBotScan').hidden, false);
+  assert.equal($('wechatBotScan').dataset.stage, 'scan');
+  assert.equal($('wechatBotScanOverlay').hidden, true);
+  assert.equal($('wechatBotQrView').hidden, false);
+  assert.equal($('wechatBotStageProgress').hidden, true);
+
+  state = { ...state, phase: 'confirm' };
+  await window.refreshWechatBot();
+  assert.equal($('wechatBotScan').dataset.stage, 'confirm');
+  assert.equal($('wechatBotQrWrap').dataset.scanned, 'true');
+  assert.equal($('wechatBotScanOverlay').hidden, false);
+
+  state = { ...state, loginPending: false, connected: true, bound: true, qr: '', phase: 'connecting', ownerId: 'wxid_1' };
+  await window.refreshWechatBot();
+  assert.equal($('wechatBotScan').hidden, false, 'connecting stays visible after phone confirmation');
+  assert.equal($('wechatBotScan').dataset.stage, 'connecting');
+  assert.equal($('wechatBotQrView').hidden, true);
+  assert.equal($('wechatBotStageProgress').hidden, false);
+  assert.equal($('wechatBotStageSteps').children[0].dataset.state, 'done');
+  assert.equal($('wechatBotStageSteps').children[1].dataset.state, 'active');
+
+  state = { ...state, phase: 'online', recipientReady: true };
+  await window.refreshWechatBot();
+  assert.equal($('wechatBotScan').hidden, false, 'online celebrates with checkmark circle');
+  assert.equal($('wechatBotScan').dataset.stage, 'online');
+  assert.equal($('wechatBotStageProgress').hidden, true);
+  assert.equal($('wechatBotStageSuccess').hidden, false);
+  assert.equal($('wechatBotStageTest').hidden, false);
+  assert.equal($('wechatBotStageSteps').children[2].dataset.state, 'done');
+  assert.ok(timeouts.length >= 1);
+
+  $('wechatBotStageDismiss').onclick();
+  assert.equal($('wechatBotScan').hidden, true);
+});
+
+test('wechat bot capability card displays AI status, enable-cloud hint, examples, and Settings AI navigation', async () => {
+  const { $, document, make } = createFakeDom();
+  $('wechatBotCard').getClientRects = () => [{}];
+  $('wechatBotQr').removeAttribute = () => {};
+  const badge1 = make('em');
+  const badge2 = make('em');
+  const group1 = make('div');
+  const group2 = make('div');
+  group1.querySelector = (sel) => sel === '[data-ai-badge]' ? badge1 : null;
+  group2.querySelector = (sel) => sel === '[data-ai-badge]' ? badge2 : null;
+  const modelTabClicks = [];
+  const modelsTabBtn = { click: () => modelTabClicks.push('models') };
+  document.querySelectorAll = (sel) => sel === '#wechatBotCapGroups .bot-cap-ai-group' ? [group1, group2] : [];
+  document.querySelector = (sel) => sel === '[data-setting="models"]' ? modelsTabBtn : null;
+  const pageSwitches = [];
+  let state = { ok: true, bound: true, connected: true, phase: 'online', modelReady: false, modelStatus: 'unconfigured', settings: {}, transcriptRevision: 0, logRevision: 0 };
+  const window = { bridge: { wechatBot: async (action) => {
+    if (action === 'scopes') return { ok: true, scopes: [] };
+    if (action === 'conversation') return { ok: true, revision: 0, messages: [] };
+    if (action === 'logs') return { ok: true, revision: 0, requests: [], entries: [] };
+    return state;
+  } } };
+  const ctx = vm.createContext({ window, document, setInterval: () => {}, switchPage: (page) => pageSwitches.push(page) });
+  vm.runInContext(read('wechat-bot-ui.js'), ctx);
+  document.dispatch('DOMContentLoaded');
+
+  // Even before first poll completes, AI banner & navigation are wired
+  assert.equal($('wechatBotModelState').hidden, false);
+  assert.equal($('wechatBotAiBanner').dataset.state, 'warn');
+  $('wechatBotGoAi').onclick();
+  assert.deepEqual(pageSwitches, ['settings']);
+  assert.deepEqual(modelTabClicks, ['models']);
+
+  state = { ...state, modelStatus: 'cloud_disabled', modelName: 'DeepSeek-V3' };
+  await window.refreshWechatBot();
+  assert.equal($('wechatBotAiBanner').dataset.state, 'info');
+  assert.match($('wechatBotAiTitle').textContent, /DeepSeek-V3/);
+  assert.equal($('wechatBotEnableCloud').hidden, false);
+  assert.equal(group1.dataset.aiLocked, 'true');
+  assert.equal(badge1.textContent, '需开启外部模型');
+  $('wechatBotEnableCloud').onclick();
+  assert.equal($('wechatBotCloud').checked, true);
+
+  state = { ...state, modelReady: true, modelStatus: 'ready', modelName: 'DeepSeek-V3' };
+  await window.refreshWechatBot();
+  assert.equal($('wechatBotAiBanner').dataset.state, 'ready');
+  assert.equal($('wechatBotEnableCloud').hidden, true);
+  assert.equal(group1.dataset.aiLocked, 'false');
+  assert.equal(badge1.textContent, 'AI 驱动 · 已就绪');
+
+  const html = read('index.html');
+  assert.match(html, /id="wechatBotStageSteps"[\s\S]*id="wechatBotStageProgress"[\s\S]*id="wechatBotStageSuccess"/);
+  assert.match(html, /id="wechatBotAiBanner"[\s\S]*id="wechatBotGoAi"[\s\S]*id="wechatBotCapGroups"/);
+});

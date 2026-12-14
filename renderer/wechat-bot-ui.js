@@ -16,6 +16,7 @@
   let liveRevision = -1, liveMessages = [], logRevision = -1, logEntries = [], scopePage = 0, scopeOnly = false, scopeMode = 'all';
   let requestEntries = [], flowEntries = [];
   let ownerProfile = { name: '', avatarUrl: null }, ownerFetchPromise = null, ownerFetchedKey = null;
+  let loginFlowActive = false, successHoldUntil = 0, successDismissed = false, successHideTimer = null;
   const expandedRequests = new Set();
   const expandedFlows = new Set();
   const expandedSteps = new Set();
@@ -374,6 +375,184 @@
     const summary = element('ScopeSummary');
     if (summary) summary.textContent = selectedMode ? `已选 ${selected.size}/${MAX_SCOPES} 项（按最近活跃排序）` : '已启用全部会话模式';
   }
+  function clearSuccessHold(dismissed = false) {
+    successHoldUntil = 0;
+    successDismissed = dismissed;
+    if (successHideTimer && typeof clearTimeout === 'function') clearTimeout(successHideTimer);
+    successHideTimer = null;
+  }
+  function setStageSteps(states) {
+    const container = element('StageSteps');
+    const nodes = container?.children || [];
+    for (let index = 0; index < nodes.length; index++) {
+      const node = nodes[index];
+      const state = states[index] || 'idle';
+      if (node.dataset) node.dataset.state = state;
+      const dot = node.children?.[0];
+      if (dot) dot.textContent = state === 'done' ? '✓' : String(index + 1);
+    }
+  }
+  function renderConnectionStage(result) {
+    const scanEl = element('Scan');
+    if (!scanEl) return;
+    if (result?.loginPending || result?.phase === 'connecting') {
+      loginFlowActive = true;
+      clearSuccessHold();
+    } else if (result?.phase === 'online' && loginFlowActive) {
+      loginFlowActive = false;
+      successDismissed = false;
+      successHoldUntil = Date.now() + 3600;
+      if (successHideTimer && typeof clearTimeout === 'function') clearTimeout(successHideTimer);
+      if (typeof setTimeout === 'function') {
+        successHideTimer = setTimeout(() => {
+          successHideTimer = null;
+          if (latest) renderConnectionStage(latest);
+        }, 3650);
+        successHideTimer.unref?.();
+      }
+    } else if ((!result?.connected && !result?.loginPending) || result?.phase === 'error') {
+      loginFlowActive = false;
+      clearSuccessHold();
+    }
+
+    const preparingQr = !!result?.loginPending && !result?.qr;
+    const waitingQr = !!result?.loginPending && !!result?.qr;
+    const isConnectingChannel = !result?.loginPending && (result?.phase === 'connecting' || (result?.connected && result?.phase === 'reconnecting' && loginFlowActive));
+    const showSuccess = !result?.loginPending && result?.phase === 'online' && !successDismissed && Date.now() < successHoldUntil;
+    const showStage = !!result?.loginPending || isConnectingChannel || showSuccess;
+
+    scanEl.hidden = !showStage;
+    if (!showStage) {
+      if (scanEl.dataset) scanEl.dataset.stage = 'hidden';
+      element('Cancel').hidden = true;
+      element('Qr').hidden = true;
+      element('Qr').removeAttribute('src');
+      return;
+    }
+
+    const qrView = element('QrView');
+    const qrWrap = element('QrWrap');
+    const overlay = element('ScanOverlay');
+    const progressEl = element('StageProgress');
+    const successEl = element('StageSuccess');
+    const isConfirm = waitingQr && result.phase === 'confirm';
+
+    if (waitingQr) {
+      if (scanEl.dataset) scanEl.dataset.stage = isConfirm ? 'confirm' : 'scan';
+      setStageSteps(['active', 'idle', 'idle']);
+      if (qrView) qrView.hidden = false;
+      if (progressEl) progressEl.hidden = true;
+      if (successEl) successEl.hidden = true;
+      if (qrWrap?.dataset) qrWrap.dataset.scanned = String(isConfirm);
+      if (overlay) overlay.hidden = !isConfirm;
+      const scanTitle = element('ScanTitle');
+      const scanHint = element('ScanHint');
+      if (scanTitle) scanTitle.textContent = isConfirm ? '已在微信扫码，请在手机确认' : '请使用微信扫一扫';
+      if (scanHint) scanHint.textContent = isConfirm ? '检测到二维码已被扫描，请在手机微信点击「确认登录」。' : '打开手机微信扫描二维码，并在手机上点击确认登录。';
+      element('Cancel').textContent = isConfirm ? '取消登录' : '取消扫码';
+      element('Cancel').hidden = false;
+      element('Qr').hidden = false;
+      if (element('Qr').getAttribute('src') !== result.qr) element('Qr').src = result.qr;
+      return;
+    }
+
+    element('Qr').hidden = true;
+    element('Qr').removeAttribute('src');
+    if (qrView) qrView.hidden = true;
+    if (overlay) overlay.hidden = true;
+    if (qrWrap?.dataset) qrWrap.dataset.scanned = 'false';
+
+    if (preparingQr || isConnectingChannel) {
+      if (scanEl.dataset) scanEl.dataset.stage = preparingQr ? 'prepare' : 'connecting';
+      setStageSteps(preparingQr ? ['active', 'idle', 'idle'] : ['done', 'active', 'idle']);
+      if (progressEl) progressEl.hidden = false;
+      if (successEl) successEl.hidden = true;
+      const progressTitle = element('ProgressTitle');
+      const progressHint = element('ProgressHint');
+      if (progressTitle) progressTitle.textContent = preparingQr ? '正在获取微信登录二维码…' : '正在建立微信消息通道…';
+      if (progressHint) progressHint.textContent = preparingQr ? '正在请求平台分配扫码会话，请稍候。' : '扫码确认已通过，正在同步账号信息与消息游标，通常只需 1–3 秒。';
+      element('Cancel').textContent = '取消扫码';
+      element('Cancel').hidden = !result?.loginPending;
+      return;
+    }
+
+    if (scanEl.dataset) scanEl.dataset.stage = 'online';
+    setStageSteps(['done', 'done', 'done']);
+    if (progressEl) progressEl.hidden = true;
+    if (successEl) successEl.hidden = false;
+    element('Cancel').hidden = true;
+    const successHint = element('SuccessHint');
+    if (successHint) {
+      successHint.textContent = result.recipientReady
+        ? '通道与账号已就绪，可在右侧配置权限，或直接向微信机器人发消息。'
+        : '连接已建立。请在微信私聊机器人发送任意一句话（如「我的待办」），即可启用通知推送。';
+    }
+    const stageTest = element('StageTest');
+    if (stageTest) stageTest.hidden = !result.bound || !result.recipientReady;
+  }
+  function renderCapabilities(result) {
+    const modelReady = !!result?.modelReady;
+    const modelStatus = result?.modelStatus || (modelReady ? 'ready' : 'unconfigured');
+    const modelName = result?.modelName || '';
+    const banner = element('AiBanner');
+    const titleEl = element('AiTitle');
+    const pathEl = element('AiPath');
+    const stateEl = element('ModelState');
+    const goAiBtn = element('GoAi');
+    const enableCloudBtn = element('EnableCloud');
+
+    if (stateEl) {
+      stateEl.hidden = false;
+      if (modelReady) {
+        stateEl.textContent = '对话与总结模型已就绪，可执行自由对话、聊天汇总与本地待办操作。';
+      } else if (modelStatus === 'cloud_disabled') {
+        stateEl.textContent = '尚未配置可用 AI 模型：当前已配置云端模型，但未开启下方「允许外部模型」开关；开启后即可使用对话与总结，或前往「设置 → AI 能力」切换本地 Ollama。';
+      } else if (modelStatus === 'unsupported') {
+        stateEl.textContent = '当前尚未配置可用 AI 模型（当前场景主用模型为本地 Agent 或非 HTTPS 地址，暂不支持机器人调用）；请前往「设置 → AI 能力」配置 HTTPS 模型或 Ollama。';
+      } else {
+        stateEl.textContent = '当前尚未配置可用 AI 模型：自由对话与群聊总结暂不可用，但「推送新待办」「查询工作台待办」与「帮助」仍可本地运行。';
+      }
+    }
+    if (banner?.dataset) {
+      banner.dataset.state = modelReady ? 'ready' : modelStatus === 'cloud_disabled' ? 'info' : 'warn';
+    }
+    if (titleEl) {
+      titleEl.textContent = modelReady
+        ? (modelName ? `AI 模型已就绪 · ${modelName}` : 'AI 模型已就绪')
+        : modelStatus === 'cloud_disabled'
+          ? (modelName ? `已配置云端模型 · ${modelName}` : '已配置云端模型 · 待授权')
+          : modelStatus === 'unsupported'
+            ? '当前 AI 模型暂不支持机器人调用'
+            : '尚未配置 AI 能力模型';
+    }
+    if (pathEl) {
+      pathEl.textContent = modelStatus === 'cloud_disabled' ? '下方权限 → 允许外部模型' : '设置 → AI 能力';
+    }
+    if (enableCloudBtn) {
+      enableCloudBtn.hidden = !(modelStatus === 'cloud_disabled' && result?.bound && !result?.loginPending);
+    }
+    if (goAiBtn) {
+      goAiBtn.hidden = false;
+      goAiBtn.textContent = modelReady ? '管理模型' : modelStatus === 'cloud_disabled' ? '切换本地/其他模型' : '前往配置 AI 模型 →';
+      goAiBtn.className = modelReady || modelStatus === 'cloud_disabled' ? 'quiet' : 'primary';
+    }
+    const aiGroups = document.querySelectorAll?.('#wechatBotCapGroups .bot-cap-ai-group') || [];
+    for (const group of aiGroups) {
+      if (group.dataset) group.dataset.aiLocked = String(!modelReady);
+      const badge = group.querySelector?.('[data-ai-badge]');
+      if (badge) {
+        badge.textContent = modelReady ? 'AI 驱动 · 已就绪' : modelStatus === 'cloud_disabled' ? '需开启外部模型' : '需先配置 AI';
+      }
+    }
+  }
+  function openAiModelSettings() {
+    if (typeof window.openSummaryModelSettings === 'function') {
+      window.openSummaryModelSettings();
+      return;
+    }
+    if (typeof switchPage === 'function') switchPage('settings');
+    document.querySelector?.('[data-setting="models"]')?.click?.();
+  }
   function render(result, { reset = false, keepDraft = false } = {}) {
     if (!result?.ok) return;
     const bindingChanged = latest?.bound !== result.bound;
@@ -388,19 +567,12 @@
     element('Connect').textContent = result.connected ? '重新扫码' : '扫码登录微信机器人';
     element('Connect').hidden = !!result.loginPending;
     element('Resume').hidden = !result.connected || !['error', 'disconnected'].includes(result.phase);
-    element('Scan').hidden = !result.loginPending;
-    element('Cancel').hidden = !result.loginPending;
-    element('Qr').hidden = !result.qr;
-    if (result.qr) { if (element('Qr').getAttribute('src') !== result.qr) element('Qr').src = result.qr; }
-    else element('Qr').removeAttribute('src');
+    renderConnectionStage(result);
     element('Test').hidden = !result.bound || !!result.loginPending;
     element('Test').disabled = result.phase !== 'online' || !result.recipientReady;
     element('Policies').hidden = !result.bound || !!result.loginPending;
     element('PolicyLocked').hidden = result.bound && !result.loginPending;
-    element('ModelState').hidden = !result.bound;
-    element('ModelState').textContent = result.modelReady
-      ? '对话与总结模型已就绪，可执行自由对话、聊天汇总与本地待办操作。'
-      : '当前尚未配置可用 AI 模型：自由对话与群聊总结暂不可用，但「推送新待办」「查询工作台待办」与「帮助」仍可本地运行。';
+    renderCapabilities(result);
     renderOwnerBadge();
     void ensureOwnerIdentity();
     if (reset || bindingChanged) { liveMessages = []; liveRevision = -1; renderTranscript(); }
@@ -438,6 +610,11 @@
           scopesLoaded = true; choices = result.scopes || []; drawScopes();
           if (!choices.length) feedback.textContent = '没有可授权会话，请检查数据源后刷新。';
         } else {
+          if (action === 'connect' || action === 'resume') loginFlowActive = true;
+          if (action === 'disconnect' || action === 'cancel') {
+            loginFlowActive = false;
+            clearSuccessHold();
+          }
           if (action === 'disconnect') {
             choices = [];
             scopesLoaded = false;
@@ -455,10 +632,26 @@
     element('OpenPage').onclick = () => switchPage('api', { accessTab: 'bot' });
     element('Cancel').onclick = () => act('cancel');
     element('Resume').onclick = () => act('resume');
+    if (element('StageDismiss')) element('StageDismiss').onclick = () => {
+      clearSuccessHold(true);
+      if (latest) renderConnectionStage(latest);
+    };
+    if (element('StageTest')) element('StageTest').onclick = () => act('test');
+    if (element('GoAi')) element('GoAi').onclick = openAiModelSettings;
+    if (element('EnableCloud')) element('EnableCloud').onclick = () => {
+      const cloud = element('Cloud');
+      if (cloud) {
+        cloud.checked = true;
+        cloud.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+        cloud.focus?.();
+      }
+      if (element('Feedback')) element('Feedback').textContent = '已勾选「允许外部模型」，点击「保存机器人权限」后生效。';
+    };
     element('Disconnect').onclick = async () => {
       if (await confirmAction({ title: '断开微信机器人？', message: '将清除本机机器人凭据和权限。', confirmText: '断开并清除', danger: true })) await act('disconnect');
     };
     element('Test').onclick = () => act('test');
+    renderCapabilities(null);
     element('LogFilter').onchange = renderLogs;
     function monitorMode(events) {
       element('RequestsMode').setAttribute('aria-pressed', String(!events));

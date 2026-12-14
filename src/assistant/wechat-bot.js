@@ -101,9 +101,13 @@ function createWechatBot({ transport, storage, qrEncode, candidates, authorize, 
   }
   function status() {
     const settings = state?.settings || {};
+    const resolvedModels = modelFor?.(settings) || {};
+    const modelReady = !!resolvedModels.primary;
+    const modelStatus = resolvedModels.reason || (modelReady ? 'ready' : 'unconfigured');
+    const modelName = clean(resolvedModels.configuredName || resolvedModels.primary?.name || resolvedModels.primary?.model || '', 80);
     return { ok: true, phase, error, qr, loginPending: !!login, connected: !!state?.account, bound: !!state?.recipient,
       ownerId: state?.recipient?.id || null,
-      settings, modelReady: !!modelFor?.(settings)?.primary, recipientReady: !!state?.recipient?.context,
+      settings, modelReady, modelStatus, modelName, recipientReady: !!state?.recipient?.context,
       lastDelivery, transcriptRevision, logRevision };
   }
   async function connect() {
