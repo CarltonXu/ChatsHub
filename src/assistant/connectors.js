@@ -283,6 +283,37 @@ const JXA_EXEC = {
     }
     return JSON.stringify({ updated: false });
   }`,
+  reminderReopen: `function run(argv) {
+    var p = JSON.parse(argv[0]);
+    var lists = Application('Reminders').lists();
+    for (var i = 0; i < lists.length; i++) {
+      var items = lists[i].reminders.whose({ id: p.externalId })();
+      if (items && items.length) {
+        if (items[0].completed()) items[0].completed = false;
+        if (p.noteLine) {
+          var cur = String(items[0].body() || '');
+          items[0].body = cur ? (cur + '\\n\\n' + p.noteLine) : p.noteLine;
+        }
+        return JSON.stringify({ reopened: true });
+      }
+    }
+    return JSON.stringify({ reopened: false });
+  }`,
+  reminderReadStates: `function run(argv) {
+    var p = JSON.parse(argv[0]);
+    var wanted = {};
+    for (var k = 0; k < (p.externalIds || []).length; k++) wanted[p.externalIds[k]] = true;
+    var states = {};
+    var lists = Application('Reminders').lists();
+    for (var i = 0; i < lists.length; i++) {
+      var items = lists[i].reminders();
+      for (var j = 0; j < items.length; j++) {
+        var id = String(items[j].id());
+        if (wanted[id]) states[id] = !!items[j].completed();
+      }
+    }
+    return JSON.stringify({ states: states });
+  }`,
 };
 
 function createConnectorManager(configFile, { platform = process.platform, runScript = runOsascriptJxa } = {}) {
@@ -599,6 +630,50 @@ function createConnectorManager(configFile, { platform = process.platform, runSc
     }
   }
 
+  async function reopenExternal(externalRef, noteLine = '') {
+    if (!externalRef) return { reopened: false };
+    const line = noteLine ? String(noteLine).slice(0, 300) : '';
+    if (externalRef.connector === 'markdown' && externalRef.filePath) {
+      try {
+        const text = await fsp.readFile(externalRef.filePath, 'utf8');
+        let next = text.replace(/^- \[x\]/m, '- [ ]');
+        if (line) next += `\n\n> [重新打开] ${line}\n`;
+        await fsp.writeFile(externalRef.filePath, next, 'utf8');
+        return { reopened: true };
+      } catch {
+        return { reopened: false };
+      }
+    }
+    if (!isMac || !externalRef.externalId) return { reopened: false };
+    if (externalRef.connector === 'reminders') {
+      try {
+        const res = await runScript(JXA_EXEC.reminderReopen, { externalId: externalRef.externalId, noteLine: line });
+        return { reopened: !!res?.reopened };
+      } catch {
+        return { reopened: false };
+      }
+    }
+    if (line) {
+      const updated = await appendOutcomeNote(externalRef, `[重新打开] ${line}`, { completed: false });
+      return { reopened: !!updated?.updated };
+    }
+    return { reopened: false };
+  }
+
+  async function readExternalCompletionStates(refs = []) {
+    if (!isMac || !state.connectors.reminders?.enabled || !state.connectors.reminders?.authorized) return {};
+    const externalIds = [...new Set((Array.isArray(refs) ? refs : [])
+      .filter((ref) => ref?.connector === 'reminders' && typeof ref.externalId === 'string' && ref.externalId)
+      .map((ref) => ref.externalId))];
+    if (!externalIds.length) return {};
+    try {
+      const res = await runScript(JXA_EXEC.reminderReadStates, { externalIds });
+      return res?.states && typeof res.states === 'object' ? res.states : {};
+    } catch {
+      return {};
+    }
+  }
+
   return {
     status,
     isBlacklisted,
@@ -608,6 +683,8 @@ function createConnectorManager(configFile, { platform = process.platform, runSc
     validateDelivery,
     undo,
     appendOutcomeNote,
+    reopenExternal,
+    readExternalCompletionStates,
     readUpcomingCalendarEvents,
   };
 }

@@ -592,7 +592,7 @@
 
         const sub = document.createElement('p');
         sub.className = 'triage-card-sub';
-        sub.textContent = prop.payload?.resolutionNote || prop.summary || prop.payload?.analysisReason || '';
+        sub.textContent = prop.payload?.resolutionNote || prop.payload?.dynamicSummary || prop.summary || prop.payload?.analysisReason || '';
 
         btn.append(top, title, sub);
         body.append(btn);
@@ -633,6 +633,29 @@
     if (byId('inspectorStatusTag')) {
       byId('inspectorStatusTag').textContent = statusLabel(prop.status);
     }
+    const awaitingTag = byId('inspectorAwaitingTag');
+    if (awaitingTag) {
+      const party = prop.status === 'auto_resolved'
+        ? 'none'
+        : prop.status === 'dismissed'
+          ? ''
+          : (prop.payload?.tracking?.awaitingParty || '');
+      if (party === 'me') {
+        awaitingTag.hidden = false;
+        awaitingTag.className = 'proposal-awaiting-tag is-me-turn';
+        awaitingTag.textContent = '待我回复处理';
+      } else if (party === 'other') {
+        awaitingTag.hidden = false;
+        awaitingTag.className = 'proposal-awaiting-tag is-other-turn';
+        awaitingTag.textContent = '等待对方确认';
+      } else if (party === 'none') {
+        awaitingTag.hidden = false;
+        awaitingTag.className = 'proposal-awaiting-tag is-done-turn';
+        awaitingTag.textContent = '已闭环';
+      } else {
+        awaitingTag.hidden = true;
+      }
+    }
     const idTag = byId('inspectorProposalId');
     if (idTag) {
       idTag.hidden = !prop.displayId;
@@ -657,6 +680,7 @@
     const conflictBox = byId('inspectorConflictBox');
     const reasonText = byId('inspectorReasonText');
     const summaryText = byId('inspectorSummaryText');
+    const dynamicSummaryText = byId('inspectorDynamicSummaryText');
     const timelineEl = byId('inspectorEvidenceList');
     const timelineCount = byId('inspectorTimelineCount');
     const directiveInput = byId('inspectorDirectiveInput');
@@ -686,9 +710,9 @@
     }
 
     if (resNotice) {
-      const note = prop.payload?.resolutionNote || '';
+      const note = (prop.status === 'auto_resolved' ? (prop.payload?.tracking?.closureReason || prop.payload?.resolutionNote) : prop.payload?.resolutionNote) || '';
       resNotice.hidden = !note;
-      if (note) resNotice.textContent = `${prop.status === 'auto_resolved' ? '✓ 进展完结备注' : '↻ 最新动态备注'}：${note}`;
+      if (note) resNotice.textContent = `${prop.status === 'auto_resolved' ? '✓ 完结依据' : '↻ 最新动态进展'}：${note}`;
     }
 
     if (conflictBox) {
@@ -703,6 +727,12 @@
       if (reason) reasonText.textContent = `研判依据：${reason}`;
     }
     if (summaryText) summaryText.textContent = prop.summary || '';
+    if (dynamicSummaryText) {
+      const dyn = prop.payload?.dynamicSummary || '';
+      const showDyn = !!dyn && dyn !== (prop.summary || '');
+      dynamicSummaryText.hidden = !showDyn;
+      if (showDyn) dynamicSummaryText.textContent = `↻ 动态跟进汇总：${dyn}`;
+    }
 
     const timeline = [...(prop.evidence || [])].sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
     const uniqueChats = new Set(timeline.map((ev) => `${ev.provider || 'wechat'}:${ev.chatId || ''}`));
@@ -772,10 +802,12 @@
         }
 
         const isOrigin = index === 0;
-        const isResolvedEnd = index === timeline.length - 1 && prop.status === 'auto_resolved' && !ev.localOnly;
+        const closureEvId = prop.payload?.tracking?.closureEvidenceId;
+        const isResolvedEnd = prop.status === 'auto_resolved'
+          && (closureEvId ? ev.id === closureEvId : (index === timeline.length - 1 && !ev.localOnly));
         const isCross = ev.localOnly === true && !isSameChatAsOrigin(ev);
         const role = isOrigin ? 'origin' : isResolvedEnd ? 'resolved' : isCross ? 'cross' : 'progress';
-        const roleLabel = isOrigin ? '起点' : isResolvedEnd ? '完结依据' : isCross ? '跨群参考' : '';
+        const roleLabel = isOrigin ? '起点' : isResolvedEnd ? '完结依据' : isCross ? '跨消息参考' : '';
 
         const nodeEl = document.createElement('article');
         nodeEl.className = `timeline-node is-${role}${ev.fromMe ? ' is-me' : ''}`;
@@ -1004,6 +1036,27 @@
           await loadAssistantState();
         };
         leftGroup.append(undoBtn);
+      }
+
+      if (prop.status === 'auto_resolved' || prop.status === 'dismissed') {
+        const reopenBtn = document.createElement('button');
+        reopenBtn.type = 'button';
+        reopenBtn.className = 'quiet';
+        reopenBtn.textContent = '↺ 重新打开';
+        reopenBtn.title = '重新激活该事项并继续追踪后续消息';
+        reopenBtn.onclick = async () => {
+          reopenBtn.disabled = true;
+          try {
+            const res = await window.bridge?.assistantReopen?.(prop.id);
+            if (!res?.ok) {
+              if (typeof notifyApp === 'function') notifyApp(res?.error || '重新打开失败。', 'error');
+              return;
+            }
+            if (typeof notifyApp === 'function') notifyApp('已重新打开该事项，恢复持续跟进。');
+            await loadAssistantState();
+          } finally { reopenBtn.disabled = false; }
+        };
+        leftGroup.append(reopenBtn);
       }
 
       const awaitingCompletionSync = prop.status === 'auto_resolved' && prop.externalRef && prop.payload?.completionSyncPending;

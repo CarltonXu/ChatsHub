@@ -1025,6 +1025,10 @@ button.access-action[data-action='revoke']:hover:not(:disabled) { background: va
 .proposal-kind.is-calendar { background: color-mix(in srgb, #2563eb 13%, transparent); color: #1d4ed8; }
 .proposal-kind.is-meeting { background: color-mix(in srgb, #7c3aed 13%, transparent); color: #6d28d9; }
 .proposal-confidence { font-size: 11px; color: var(--ink-faint); font-variant-numeric: tabular-nums; }
+.proposal-awaiting-tag { font-size: 11px; font-weight: 550; padding: 2px 9px; border-radius: 999px; background: var(--ui-accent-wash); color: var(--ui-accent-ink); }
+.proposal-awaiting-tag.is-me-turn { background: var(--amber-wash); color: var(--amber); }
+.proposal-awaiting-tag.is-other-turn { background: var(--ui-accent-wash); color: var(--ui-accent-ink); }
+.proposal-awaiting-tag.is-done-turn { background: var(--success-wash); color: var(--success-ink); }
 .proposal-status-tag { margin-inline-start: auto; font-size: 11px; color: var(--ink-soft); padding: 2px 9px; border-radius: 999px; border: 1px solid var(--line); background: var(--paper); }
 .matter-inspector { display: flex; flex-direction: column; gap: 12px; flex: 0 0 auto; min-height: 0; }
 .inspector-hero { display: grid; gap: 10px; }
@@ -1040,6 +1044,7 @@ button.access-action[data-action='revoke']:hover:not(:disabled) { background: va
 .inspector-analysis-card { display: grid; gap: 8px; padding: 13px 15px; border-radius: 11px; background: color-mix(in srgb, var(--ui-accent-wash) 45%, var(--paper)); border: 1px solid color-mix(in srgb, var(--ui-accent) 22%, transparent); }
 .inspector-card-label { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; font-weight: 600; color: var(--ui-accent-ink); }
 .inspector-summary-text { margin: 0; font-size: 13.5px; line-height: 1.62; color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; }
+.inspector-dynamic-summary { margin: 0; padding: 8px 10px; border-radius: 8px; background: color-mix(in srgb, var(--surface) 78%, transparent); border: 1px solid color-mix(in srgb, var(--ui-accent) 18%, transparent); font-size: 12.5px; line-height: 1.55; color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; }
 .inspector-reason-text { margin: 0; padding-top: 7px; border-top: 1px dashed color-mix(in srgb, var(--ui-accent) 20%, transparent); font-size: 12.5px; line-height: 1.55; color: var(--ink-soft); white-space: pre-wrap; overflow-wrap: anywhere; }
 .inspector-timeline-section { display: flex; flex-direction: column; gap: 10px; flex: 0 0 auto; min-height: 0; }
 .timeline-toggle-all { min-height: 24px; height: auto; padding: 2px 10px; font-size: 11.5px; border-radius: 999px; border: 1px solid var(--control-line); background: var(--paper); color: var(--ink-soft); }

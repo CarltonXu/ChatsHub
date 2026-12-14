@@ -2016,3 +2016,290 @@ test('assistant store preserves multiple same-day briefing versions even after h
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('new cards triggered by an @me message automatically retain the sender contiguous opening problem burst from context and merge later PPT/reply follow-ups', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chatshub-opening-burst-'));
+  const originalFetch = global.fetch;
+  const store = await openAssistantStore(path.join(dir, 'assistant.db'));
+  try {
+    const now = Math.floor(Date.now() / 1000), chatId = 'huawei-hkt@chatroom';
+    const otherSpeaker = { id: 'burst-0', body: '上午的测试记录已经归档了', senderName: '其他同事', timestamp: now - 140 };
+    const bg1 = { id: 'burst-1', body: 'OnePro 同事好, 我是HUAWEI HKT 這個項目的BD + SA，現在在攻堅HKT 這個客戶的重點在於: 1) 能否源用同一個EIP 2) 跟能否完成反向保護等', senderName: 'Eric Chan', timestamp: now - 110 };
+    const bg2 = { id: 'burst-2', body: '我查看了一下, 想請教一下能否用ELB + EIP + 手工腳本做同步', senderName: 'Eric Chan', timestamp: now - 90 };
+    const bg3 = { id: 'burst-3', body: '來解決HKT 現在的問題', senderName: 'Eric Chan', timestamp: now - 80 };
+    const mentionMsg = { id: 'burst-4', body: '@CarltonXu , 我做了個PPT 想找時間跟你對一下', senderName: 'Eric Chan', mentionsMe: true, timestamp: now - 60 };
+    const pptMsg = { id: 'burst-5', body: 'onepro-dr-tech-confirm_2026-12-14.pptx', senderName: 'Eric Chan', timestamp: now - 40 };
+    const slideMsg = { id: 'burst-6', body: '主要在第2,第3 , 第4 頁', senderName: 'Eric Chan', timestamp: now - 30 };
+    const askLook = { id: 'burst-7', body: '有時間請看一下 [Salute]', senderName: 'Eric Chan', timestamp: now - 20 };
+    const myReply = { id: 'burst-8', body: '晚点我看下', fromMe: true, timestamp: now - 10 };
+
+    // Watermark passed burst-3 (as if earlier messages without @me were scanned first)
+    await store.setWatermark('proactive_last_ts_v3', bg3.timestamp);
+    const messages = [otherSpeaker, bg1, bg2, bg3, mentionMsg];
+
+    const engine = createProactiveEngine({
+      assistantStore: store,
+      connectors: createConnectorManager(path.join(dir, 'connectors.json')),
+      modelStore: {
+        list: () => ({ defaultId: 'burst-model' }),
+        get: () => ({ id: 'burst-model', type: 'openai', tested: true, model: 'test', base: 'https://fixture.example/v1' }),
+        credentials: () => 'fixture-key',
+      },
+      getWechat: () => ({
+        account: 'fixture',
+        readyAt: 'fixture',
+        service: {
+          ready: () => true,
+          profile: async () => ({ name: 'CarltonXu' }),
+          conversations: async () => ({ chats: [{ id: chatId, name: '华为云香港onepro技术交流', isGroup: true }] }),
+          messages: async () => ({ ok: true, messages }),
+        },
+      }),
+    });
+
+    global.fetch = async (_url, options) => {
+      const data = JSON.parse(JSON.parse(options.body).input[1].content);
+      const byId = new Map(data.newMessages.map((entry) => [entry.id, entry]));
+      const existingCard = data.existingChatEvents?.[0];
+      if (!existingCard) {
+        const ref = byId.get(mentionMsg.id).ref;
+        if (!data.reviewCandidates) {
+          return new Response(JSON.stringify({ output_text: JSON.stringify({ events: [{ kind: 'reminder_todo', mergeIntoId: null, title: '与 Eric Chan 对齐 HKT PPT 方案', summary: ' alignments', refs: [ref] }], droppedRefs: [] }) }));
+        }
+        return new Response(JSON.stringify({ output_text: JSON.stringify({ decisions: [{ candidate: 1, mergeIntoId: null, refs: [ref], links: [{ ref, excerpt: mentionMsg.body }], status: 'pending', title: '与 Eric Chan 对齐 HKT PPT 方案', summary: '对齐 Eric Chan 的 HKT EIP/ELB/反向保护方案 PPT' }] }) }));
+      }
+      if (!data.reviewCandidates) {
+        const refs = [pptMsg.id, slideMsg.id, askLook.id, myReply.id].filter((id) => byId.has(id)).map((id) => byId.get(id).ref);
+        return new Response(JSON.stringify({ output_text: JSON.stringify({ events: [{ kind: 'reminder_todo', mergeIntoId: existingCard.id, title: existingCard.title, refs }], droppedRefs: [] }) }));
+      }
+      const pptRef = byId.get(pptMsg.id).ref;
+      return new Response(JSON.stringify({
+        output_text: JSON.stringify({
+          decisions: [{
+            candidate: 1,
+            mergeIntoId: existingCard.id,
+            refs: [pptRef],
+            links: [{ ref: pptRef, excerpt: pptMsg.body, contextId: mentionMsg.id, contextExcerpt: '我做了個PPT', relation: 'continuation' }],
+            status: 'progressing',
+            outcomeNote: '已收到 PPT，我晚点查看第 2-4 页',
+          }],
+        }),
+      }));
+    };
+
+    const firstRun = await engine.runCycle({ force: true });
+    assert.equal(firstRun.insertedCount, 1);
+    const created = (await store.listProposals({ status: 'all' }))[0];
+    assert.deepEqual(created.evidence.map((e) => [e.id, !!e.localOnly]), [
+      ['burst-1', true],
+      ['burst-2', true],
+      ['burst-3', true],
+      ['burst-4', false],
+    ]);
+
+    messages.push(pptMsg, slideMsg, askLook, myReply);
+    const secondRun = await engine.runCycle({ force: true });
+    assert.equal(secondRun.evolvedCount, 1);
+    const updated = await store.getProposal(created.id);
+    assert.deepEqual(updated.evidence.map((e) => e.id), [
+      'burst-1', 'burst-2', 'burst-3', 'burst-4', 'burst-5', 'burst-6', 'burst-7', 'burst-8',
+    ]);
+  } finally {
+    global.fetch = originalFetch;
+    await store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Phase 1 & 3: tracks awaitingParty/dynamicSummary across days via short acronyms and auto-resolves Q&A delivery + confirmation even when candidate refs are reduced', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chatshub-lifecycle-qa-'));
+  const originalFetch = global.fetch;
+  const store = await openAssistantStore(path.join(dir, 'assistant.db'));
+  try {
+    const now = Math.floor(Date.now() / 1000), chatId = 'hkt-eip@chatroom';
+    const day0Ask = { id: 'lc-1', body: '请问 HKT 项目支持同一个 EIP 复用方案吗？', senderName: 'Eric Chan', timestamp: now - 2 * 86400 };
+    const { inserted: [card] } = await store.upsertProposals([{
+      dedupKey: 'hkt-eip-reuse',
+      title: '确认 HKT 项目 EIP 复用方案',
+      summary: 'Eric Chan 询问 HKT 项目是否支持同一个 EIP 复用',
+      payload: { tracking: { awaitingParty: 'me', topicEntities: ['HKT', 'EIP'] } },
+      evidence: [{ id: day0Ask.id, provider: 'wechat', chatId, sender: day0Ask.senderName, timestamp: day0Ask.timestamp, text: day0Ask.body }],
+    }]);
+    await store.setWatermark('proactive_last_ts_v3', day0Ask.timestamp);
+
+    const day2Reply = { id: 'lc-2', body: '可以复用，已测试通过 EIP 方案可以直接接入 OBS。', fromMe: true, timestamp: now - 120 };
+    const chatter = { id: 'lc-3', body: '中午大家去哪吃饭呀', senderName: '路人甲', timestamp: now - 90 };
+    const day2Ack = { id: 'lc-4', body: '收到，明白感谢！', senderName: 'Eric Chan', timestamp: now - 60 };
+    const messages = [day0Ask, day2Reply, chatter, day2Ack];
+
+    const engine = createProactiveEngine({
+      assistantStore: store,
+      connectors: createConnectorManager(path.join(dir, 'connectors.json')),
+      modelStore: {
+        list: () => ({ defaultId: 'lc-model' }),
+        get: () => ({ id: 'lc-model', type: 'openai', tested: true, model: 'test', base: 'https://fixture.example/v1' }),
+        credentials: () => 'fixture-key',
+      },
+      getWechat: () => ({
+        account: 'fixture',
+        readyAt: 'fixture',
+        service: {
+          ready: () => true,
+          conversations: async () => ({ chats: [{ id: chatId, name: 'HKT 技术群', isGroup: true }] }),
+          messages: async () => ({ ok: true, messages }),
+        },
+      }),
+    });
+
+    global.fetch = async (_url, options) => {
+      const data = JSON.parse(JSON.parse(options.body).input[1].content);
+      const byId = new Map(data.newMessages.map((entry) => [entry.id, entry]));
+      if (!data.reviewCandidates) {
+        return new Response(JSON.stringify({
+          output_text: JSON.stringify({
+            events: [{ kind: 'reminder_todo', mergeIntoId: card.id, title: card.title, refs: [byId.get(day2Reply.id).ref, byId.get(chatter.id).ref, byId.get(day2Ack.id).ref] }],
+            droppedRefs: [],
+          }),
+        }));
+      }
+      assert.deepEqual(data.existingChatEvents[0].tracking.topicEntities.slice(0, 2), ['HKT', 'EIP']);
+      const rReply = byId.get(day2Reply.id).ref;
+      const rAck = byId.get(day2Ack.id).ref;
+      return new Response(JSON.stringify({
+        output_text: JSON.stringify({
+          decisions: [{
+            candidate: 1,
+            mergeIntoId: card.id,
+            refs: [rReply, rAck],
+            links: [
+              { ref: rReply, excerpt: '可以复用，已测试通过 EIP 方案', subject: 'EIP', contextId: day0Ask.id, contextExcerpt: 'EIP 复用方案' },
+              { ref: rAck, excerpt: '收到，明白感谢', contextId: day2Reply.id, contextExcerpt: '可以复用' },
+            ],
+            status: 'resolved',
+            awaitingParty: 'none',
+            rollingSummary: '已答复 HKT 项目支持 EIP 复用，对方确认已知悉。',
+            closureReason: '我方给出 EIP 方案后对方回复收到致谢',
+            outcomeNote: '已答复 EIP 复用方案并获确认收悉',
+          }],
+        }),
+      }));
+    };
+
+    const res = await engine.runCycle({ force: true });
+    assert.equal(res.evolvedCount, 1);
+    const updated = await store.getProposal(card.id);
+    assert.equal(updated.status, 'auto_resolved');
+    assert.equal(updated.summary, card.summary);
+    assert.match(updated.payload.dynamicSummary, /EIP 复用/);
+    assert.equal(updated.payload.tracking.awaitingParty, 'none');
+    assert.match(updated.payload.tracking.closureReason, /对方回复收到/);
+    assert.equal(updated.payload.tracking.closureEvidenceId, day2Ack.id);
+    assert.deepEqual(updated.evidence.map((e) => e.id), ['lc-1', 'lc-2', 'lc-4']);
+  } finally {
+    global.fetch = originalFetch;
+    await store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Phase 2 & 3: cross-chat closure completes master card & external reminder safely, reopen restores active tracking, and reminder checkoff syncs back', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chatshub-cross-close-reopen-'));
+  const originalFetch = global.fetch;
+  const store = await openAssistantStore(path.join(dir, 'assistant.db'));
+  try {
+    const now = Math.floor(Date.now() / 1000);
+    const publicAnchor = '把最终报价单周五前发给客户确认';
+    const { inserted: [card] } = await store.upsertProposals([{
+      dedupKey: 'cross-close-card',
+      title: '发送客户最终报价单',
+      summary: '周五前发给客户确认',
+      status: 'approved',
+      externalRef: { connector: 'reminders', externalId: 'rem-42', targetName: '工作' },
+      evidence: [{ id: 'pub-1', provider: 'wechat', chatId: 'cust@chatroom', chatName: '客户群', sender: '客户', timestamp: now - 200, text: publicAnchor }],
+    }]);
+    await store.setWatermark('proactive_last_ts_v3', now - 150);
+
+    const completedCalls = [];
+    const reopenCalls = [];
+    let externalCompletedState = false;
+    const connectors = {
+      status: () => ({ autopilot: true, crossChatCloudAllowed: true, connectors: { reminders: { enabled: true, authorized: true } } }),
+      isBlacklisted: () => false,
+      appendOutcomeNote: async (ref, line, opts) => {
+        completedCalls.push({ ref, line, opts });
+        if (opts?.completed) externalCompletedState = true;
+        return { updated: true };
+      },
+      reopenExternal: async (ref, reason) => {
+        reopenCalls.push({ ref, reason });
+        externalCompletedState = false;
+        return { reopened: true };
+      },
+      readExternalCompletionStates: async (refs) => Object.fromEntries(refs.map((r) => [r.externalId, externalCompletedState])),
+    };
+
+    const internalMsgs = [{ id: 'int-1', body: '最终报价单我已经核对并发给客户了', senderName: '张总', timestamp: now - 30 }];
+    const engine = createProactiveEngine({
+      assistantStore: store,
+      connectors,
+      modelStore: {
+        list: () => ({ defaultId: 'cc-model' }),
+        get: () => ({ id: 'cc-model', type: 'openai', tested: true, model: 'test', base: 'https://fixture.example/v1' }),
+        credentials: () => 'fixture-key',
+      },
+      getWechat: () => ({
+        account: 'fixture',
+        readyAt: 'fixture',
+        service: {
+          ready: () => true,
+          conversations: async () => ({ chats: [{ id: 'internal@chatroom', name: '内部群' }] }),
+          messages: async () => ({ ok: true, messages: internalMsgs }),
+        },
+      }),
+    });
+
+    global.fetch = async (_url, options) => {
+      const data = JSON.parse(JSON.parse(options.body).input[1].content);
+      if (!data.crossChatReview) return new Response(JSON.stringify({ output_text: JSON.stringify({ events: [], droppedRefs: [1] }) }));
+      return new Response(JSON.stringify({
+        output_text: JSON.stringify({
+          matches: [{
+            targetId: card.id,
+            anchorRef: 1,
+            anchorExcerpt: publicAnchor,
+            status: 'resolved',
+            outcomeNote: '跨会话已确认报价单发出',
+            messages: [{ ref: 1, excerpt: internalMsgs[0].body }],
+          }],
+          deferredRefs: [],
+        }),
+      }));
+    };
+
+    const crossRun = await engine.runCycle({ force: true });
+    assert.equal(crossRun.evolvedCount, 1);
+    const closedCard = await store.getProposal(card.id);
+    assert.equal(closedCard.status, 'auto_resolved');
+    assert.equal(closedCard.evidence.at(-1).localOnly, true);
+    assert.equal(completedCalls.length, 1);
+    assert.equal(completedCalls[0].opts.completed, true);
+    assert.equal(externalCompletedState, true);
+
+    const reopened = await engine.reopenProposal(card.id, '客户要求调整报价');
+    assert.equal(reopened.proposal.status, 'approved');
+    assert.equal(reopened.proposal.payload.tracking.awaitingParty, 'me');
+    assert.equal(reopenCalls.length, 1);
+    assert.equal(externalCompletedState, false);
+
+    // Simulate user manually checking off the reminder in Apple Reminders app
+    externalCompletedState = true;
+    await engine.runCycle({ force: true });
+    const syncedBack = await store.getProposal(card.id);
+    assert.equal(syncedBack.status, 'auto_resolved');
+    assert.match(syncedBack.payload.resolutionNote, /Apple 提醒事项/);
+  } finally {
+    global.fetch = originalFetch;
+    await store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

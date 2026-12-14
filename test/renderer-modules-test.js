@@ -581,24 +581,32 @@ test('opening a workbench item preserves both scroll containers and resets only 
 
 test('workbench correlated timeline renders milestone markers, avatars, cross-chat tags, and folds early items when > 4', async () => {
   const { $, document, make, byId } = createFakeDom(['page-assistant', 'assistantProposalsList',
-    'inspectorEvidenceList', 'inspectorTimelineCount', 'btnToggleTimelineAll']);
+    'inspectorEvidenceList', 'inspectorTimelineCount', 'btnToggleTimelineAll',
+    'inspectorAwaitingTag', 'inspectorDynamicSummaryText', 'inspectorResolutionNotice', 'inspectorFooterActions']);
   document.getElementById = (id) => byId.get(id) || null;
   document.createDocumentFragment = () => make('fragment');
   const doneTab = make('button');
   doneTab.dataset = { proposalTab: 'done' };
   $('page-assistant').querySelectorAll = (sel) => sel === '[data-proposal-tab]' ? [doneTab] : [];
   const avatarCalls = [];
+  const reopenCalls = [];
   const nowSec = Math.floor(Date.now() / 1000);
   const window = {
     setAvatar: (el, name, url) => avatarCalls.push({ name, url }),
     wechatSidebarAccount: () => ({ profile: { name: '我', avatarUrl: 'https://example.com/me.jpg' } }),
     bridge: {
+      assistantReopen: async (id) => { reopenCalls.push(id); return { ok: true }; },
       assistantState: async () => ({
         ok: true,
         proposals: [{
           id: 'p-timeline',
           status: 'auto_resolved',
           title: '客户部署验证',
+          summary: '客户请求部署验证',
+          payload: {
+            dynamicSummary: '我方已协助完成部署，客户已确认验收。',
+            tracking: { awaitingParty: 'none', closureReason: '已部署并获确认', closureEvidenceId: 'm5' },
+          },
           evidence: [
             { id: 'm1', provider: 'wechat', chatId: 'g1@chatroom', chatName: '项目群', sender: '产品', timestamp: nowSec - 500, text: '起点问题' },
             { id: 'm2', provider: 'wechat', chatId: 'g1@chatroom', chatName: '项目群', sender: '张三', timestamp: nowSec - 400, text: '中间跟进 1', localOnly: true },
@@ -616,6 +624,9 @@ test('workbench correlated timeline renders milestone markers, avatars, cross-ch
   doneTab.onclick();
   await flush();
   assert.equal($('inspectorTimelineCount').textContent, '共 5 条 · 2 个会话');
+  assert.equal($('inspectorAwaitingTag').textContent, '已闭环');
+  assert.match($('inspectorDynamicSummaryText').textContent, /动态跟进汇总/);
+  assert.match($('inspectorResolutionNotice').textContent, /完结依据：已部署并获确认/);
   assert.equal($('btnToggleTimelineAll').hidden, false);
   const items = $('inspectorEvidenceList').children[0].children;
   const foldRow = items.find((el) => el.className === 'timeline-fold-row');
@@ -630,7 +641,13 @@ test('workbench correlated timeline renders milestone markers, avatars, cross-ch
   assert.equal(expandedNodes.length, 5);
   const crossNodes = expandedNodes.filter((el) => el.className.includes('is-cross'));
   assert.equal(crossNodes.length, 1);
+  const readTexts = (el) => [el?.textContent || '', ...(el?.children || []).flatMap(readTexts)].join(' ');
+  assert.equal(readTexts(crossNodes[0]).includes('跨消息参考'), true);
   assert.equal(expandedNodes[1].className.includes('is-progress'), true);
+  const reopenBtn = $('inspectorFooterActions').children[0].children.find((el) => el.textContent === '↺ 重新打开');
+  assert.ok(reopenBtn);
+  await reopenBtn.onclick();
+  assert.deepEqual(reopenCalls, ['p-timeline']);
 });
 
 test('confirmAction settles cleanly, cleans listeners, restores focus, and binds shortcuts', async () => {

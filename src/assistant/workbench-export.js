@@ -73,8 +73,11 @@ function formatWorkbenchExport(proposals = [], { format = 'md', includeEvidence 
         title: p.title,
         scheduledOrDueAt: p.payload?.startIso || p.payload?.dueIso || null,
         summary: p.summary || '',
+        dynamicSummary: p.payload?.dynamicSummary || '',
         analysisReason: p.payload?.analysisReason || '',
         resolutionNote: p.payload?.resolutionNote || '',
+        closureReason: p.payload?.tracking?.closureReason || '',
+        awaitingParty: p.payload?.tracking?.awaitingParty || '',
         sources: uniqueSourceNames(p),
         createdAt: p.createdAt ? new Date(p.createdAt).toISOString() : null,
         updatedAt: p.updatedAt ? new Date(p.updatedAt).toISOString() : null,
@@ -136,7 +139,9 @@ function formatWorkbenchExport(proposals = [], { format = 'md', includeEvidence 
       out.push(`### [${kind}] ${p.title || '未命名事件'}`, '');
       out.push(`- **状态**：${status}${when ? ` · **计划/截止时间**：${when}` : ''}${sources.length ? ` · **来源**：${sources.join('、')}` : ''}`);
       if (p.summary) out.push(`- **摘要与建议**：${p.summary.replace(/\r?\n/g, ' ')}`);
+      if (p.payload?.dynamicSummary && p.payload.dynamicSummary !== p.summary) out.push(`- **最新汇总**：${p.payload.dynamicSummary.replace(/\r?\n/g, ' ')}`);
       if (p.payload?.resolutionNote) out.push(`- **最新进展**：${p.payload.resolutionNote.replace(/\r?\n/g, ' ')}`);
+      if (p.status === 'auto_resolved' && p.payload?.tracking?.closureReason) out.push(`- **完结依据**：${p.payload.tracking.closureReason.replace(/\r?\n/g, ' ')}`);
       if (includeEvidence) {
         const lines = summarizeEvidence(p, 10);
         if (lines.length) {

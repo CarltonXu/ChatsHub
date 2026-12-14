@@ -1654,6 +1654,11 @@ function registerIpc() {
     const { proactiveEngine: eng } = await ensureAssistant();
     return eng.resolveProposal(id, note || '');
   }, { ok: false });
+  handleMain('bridge:assistant-reopen', async (_event, id, reason) => {
+    const { proactiveEngine: eng } = await ensureAssistant();
+    try { return await eng.reopenProposal(id, reason || ''); }
+    catch (e) { return { ok: false, error: e?.message || '重新打开失败。' }; }
+  }, { ok: false });
   handleMain('bridge:assistant-delete', async (_event, id) => {
     const { proactiveEngine: eng } = await ensureAssistant();
     return eng.deleteProposal(id);

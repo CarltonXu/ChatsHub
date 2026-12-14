@@ -170,6 +170,7 @@ contextBridge.exposeInMainWorld('bridge', {
   saveBriefingVersionFile: (id) => invoke('bridge:assistant-save-briefing-file', id),
   copyBriefingVersion: (id) => invoke('bridge:assistant-copy-briefing', id),
   assistantResolve: (id, note) => invoke('bridge:assistant-resolve', id, note),
+  assistantReopen: (id, reason) => invoke('bridge:assistant-reopen', id, reason),
   assistantUndo: (id) => invoke('bridge:assistant-undo', id),
   assistantDismiss: (id, opts) => invoke('bridge:assistant-dismiss', id, opts),
   assistantDelete: (id) => invoke('bridge:assistant-delete', id),
