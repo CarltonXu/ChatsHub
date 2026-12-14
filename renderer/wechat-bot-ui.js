@@ -3,7 +3,7 @@
   const element = (id) => document.getElementById(`wechatBot${id}`);
   const invoke = (action, data) => window.bridge.wechatBot(action, data);
   const phases = { disconnected: '尚未连接', connecting: '正在连接', scan: '等待扫码', confirm: '等待手机确认', online: '已连接', reconnecting: '正在重连', error: '连接异常' };
-  const options = { Push: 'push', Chat: 'chat', Workbench: 'workbench', WorkbenchWrite: 'workbenchWrite', History: 'history', Cloud: 'allowCloud' };
+  const options = { Push: 'push', Workbench: 'workbench', History: 'history' };
   const logSources = { connection: '微信连接', access: '接收人与权限', message: '消息处理', push: '待办推送' };
   const stages = { inbound: '接收与排队', route: '识别意图', access: '权限', workbench: '工作台', action: '待办操作', plan: '查询计划', lookup: '检索', model: '模型生成', result: '结果', delivery: '投递', connection: '微信连接', push: '待办推送' };
   const outcomes = { queued: '排队', running: '处理中', ok: '成功', empty: '无结果', blocked: '已跳过', error: '失败', unknown: '状态未知', partial: '部分完成' };
@@ -161,8 +161,8 @@
         atTime.textContent = clock(message.at).slice(0, 5);
         meta.append(atTime);
       }
-      const kindLabel = message.kind === 'notification' ? '待办推送' : message.kind === 'test' ? '测试通知' : '';
-      if (kindLabel) meta.append(tag(kindLabel, message.kind === 'notification' ? 'push' : 'connection'));
+      const kindLabel = message.kind === 'notification' ? '待办/订阅推送' : message.kind === 'test' ? '测试通知' : message.kind === 'voice' ? '语音指令' : '';
+      if (kindLabel) meta.append(tag(kindLabel, message.kind === 'notification' ? 'push' : message.kind === 'voice' ? 'model' : 'connection'));
       if (deliveryLabels[message.delivery]) {
         const deliveryTone = message.delivery === 'accepted' ? 'ok' : message.delivery === 'failed' ? 'error' : message.delivery === 'queued' ? 'running' : 'unknown';
         meta.append(tag(deliveryLabels[message.delivery], deliveryTone));
@@ -363,8 +363,8 @@
     const hint = element('ScopeModeHint');
     if (hint) {
       hint.textContent = selectedMode
-        ? '仅允许机器人访问下方勾选的会话（同时作用于待办推送、待办查询与聊天检索）。'
-        : '自动包含所有未在「设置」中屏蔽的微信与 WhatsApp 会话（同时作用于待办推送、待办查询与聊天检索）。';
+        ? '仅允许机器人访问下方勾选的会话（勾选完成后点击「保存指定会话」生效）。'
+        : '默认包含所有未在「设置」中屏蔽的微信与 WhatsApp 会话（无需手动勾选即可使用）。';
     }
     const drawer = element('ScopeDrawer');
     if (drawer) {
@@ -372,6 +372,8 @@
       if (force) drawer.open = selectedMode;
       drawer.dataset.enabled = String(selectedMode);
     }
+    const policyActions = element('PolicyActions');
+    if (policyActions) policyActions.hidden = !selectedMode;
     const summary = element('ScopeSummary');
     if (summary) summary.textContent = selectedMode ? `已选 ${selected.size}/${MAX_SCOPES} 项（按最近活跃排序）` : '已启用全部会话模式';
   }
@@ -499,14 +501,11 @@
     const pathEl = element('AiPath');
     const stateEl = element('ModelState');
     const goAiBtn = element('GoAi');
-    const enableCloudBtn = element('EnableCloud');
 
     if (stateEl) {
       stateEl.hidden = false;
       if (modelReady) {
         stateEl.textContent = '对话与总结模型已就绪，可执行自由对话、聊天汇总与本地待办操作。';
-      } else if (modelStatus === 'cloud_disabled') {
-        stateEl.textContent = '尚未配置可用 AI 模型：当前已配置云端模型，但未开启下方「允许外部模型」开关；开启后即可使用对话与总结，或前往「设置 → AI 能力」切换本地 Ollama。';
       } else if (modelStatus === 'unsupported') {
         stateEl.textContent = '当前尚未配置可用 AI 模型（当前场景主用模型为本地 Agent 或非 HTTPS 地址，暂不支持机器人调用）；请前往「设置 → AI 能力」配置 HTTPS 模型或 Ollama。';
       } else {
@@ -514,34 +513,27 @@
       }
     }
     if (banner?.dataset) {
-      banner.dataset.state = modelReady ? 'ready' : modelStatus === 'cloud_disabled' ? 'info' : 'warn';
+      banner.dataset.state = modelReady ? 'ready' : 'warn';
     }
     if (titleEl) {
       titleEl.textContent = modelReady
         ? (modelName ? `AI 模型已就绪 · ${modelName}` : 'AI 模型已就绪')
-        : modelStatus === 'cloud_disabled'
-          ? (modelName ? `已配置云端模型 · ${modelName}` : '已配置云端模型 · 待授权')
-          : modelStatus === 'unsupported'
-            ? '当前 AI 模型暂不支持机器人调用'
-            : '尚未配置 AI 能力模型';
+        : modelStatus === 'unsupported'
+          ? '当前 AI 模型暂不支持机器人调用'
+          : '尚未配置 AI 能力模型';
     }
-    if (pathEl) {
-      pathEl.textContent = modelStatus === 'cloud_disabled' ? '下方权限 → 允许外部模型' : '设置 → AI 能力';
-    }
-    if (enableCloudBtn) {
-      enableCloudBtn.hidden = !(modelStatus === 'cloud_disabled' && result?.bound && !result?.loginPending);
-    }
+    if (pathEl) pathEl.textContent = '设置 → AI 能力';
     if (goAiBtn) {
       goAiBtn.hidden = false;
-      goAiBtn.textContent = modelReady ? '管理模型' : modelStatus === 'cloud_disabled' ? '切换本地/其他模型' : '前往配置 AI 模型 →';
-      goAiBtn.className = modelReady || modelStatus === 'cloud_disabled' ? 'quiet' : 'primary';
+      goAiBtn.textContent = modelReady ? '管理模型' : '前往配置 AI 模型 →';
+      goAiBtn.className = modelReady ? 'quiet' : 'primary';
     }
     const aiGroups = document.querySelectorAll?.('#wechatBotCapGroups .bot-cap-ai-group') || [];
     for (const group of aiGroups) {
       if (group.dataset) group.dataset.aiLocked = String(!modelReady);
       const badge = group.querySelector?.('[data-ai-badge]');
       if (badge) {
-        badge.textContent = modelReady ? 'AI 驱动 · 已就绪' : modelStatus === 'cloud_disabled' ? '需开启外部模型' : '需先配置 AI';
+        badge.textContent = modelReady ? 'AI 驱动 · 已就绪' : '需先配置 AI';
       }
     }
   }
@@ -561,7 +553,7 @@
     element('Status').dataset.online = String(result.phase === 'online');
     element('Card').dataset.empty = String(!result.connected && !result.loginPending);
     element('ConnectionState').textContent = result.error || (result.bound
-      ? (result.recipientReady ? '扫码账号已确认 · 可接收通知' : '扫码账号已确认。请用该微信账号先给机器人发一条普通消息，以启用投递。')
+      ? (result.recipientReady ? '扫码账号已确认 · 可接收通知与处理指令' : '扫码账号已确认 · 基础能力已默认开启。因微信协议限制，请先用该微信向机器人发一条消息（如「你好」），即可解锁测试通知与推送。')
       : result.connected ? '平台未返回可验证的扫码账号。请重新扫码；账号确认前不会开放查询或推送。' : '用微信扫码并在手机上确认。无需绑定码。');
     element('Disconnect').hidden = !result.connected || !!result.loginPending;
     element('Connect').textContent = result.connected ? '重新扫码' : '扫码登录微信机器人';
@@ -570,6 +562,9 @@
     renderConnectionStage(result);
     element('Test').hidden = !result.bound || !!result.loginPending;
     element('Test').disabled = result.phase !== 'online' || !result.recipientReady;
+    element('Test').title = !result.recipientReady
+      ? '微信协议机制限制：扫码后需先用手机向机器人发送任意消息，微信才会下发可推送凭证'
+      : '';
     element('Policies').hidden = !result.bound || !!result.loginPending;
     element('PolicyLocked').hidden = result.bound && !result.loginPending;
     renderCapabilities(result);
@@ -589,6 +584,60 @@
       drawScopes();
     }
     const delivery = result.lastDelivery; element('Delivery').textContent = delivery ? deliveryLabels[delivery.status] + (delivery.error ? ` · ${delivery.error}` : '') : '';
+  }
+  function renderSubscriptions(items = []) {
+    const list = element('SubList');
+    if (!list) return;
+    list.replaceChildren();
+    if (!items.length) {
+      const empty = document.createElement('li');
+      empty.className = 'hint';
+      empty.textContent = '暂无订阅规则。添加关键词后，命中授权会话新消息将自动提醒。';
+      list.append(empty);
+      return;
+    }
+    for (const item of items) {
+      const row = document.createElement('li');
+      row.className = 'bot-sub-row';
+      const info = document.createElement('div');
+      info.className = 'bot-sub-info';
+      const title = document.createElement('span');
+      title.className = 'bot-sub-title';
+      title.textContent = item.kind === 'chat' ? `会话：${item.chatName || item.chatId}` : `关键词：「${item.keyword}」`;
+      const meta = document.createElement('span');
+      meta.className = 'bot-sub-meta';
+      meta.textContent = `${item.enabled ? '已开启' : '已暂停'} · 命中 ${item.hitCount || 0} 次`;
+      info.append(title, meta);
+
+      const actions = document.createElement('div');
+      actions.className = 'bot-sub-actions';
+      const toggleBtn = document.createElement('button');
+      toggleBtn.type = 'button';
+      toggleBtn.className = 'quiet';
+      toggleBtn.textContent = item.enabled ? '暂停' : '开启';
+      toggleBtn.onclick = async () => {
+        const res = await window.bridge?.assistantSubscriptionToggle?.(item.id, !item.enabled);
+        if (res?.ok && Array.isArray(res.subscriptions)) renderSubscriptions(res.subscriptions);
+      };
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'quiet danger';
+      delBtn.textContent = '移除';
+      delBtn.onclick = async () => {
+        const res = await window.bridge?.assistantSubscriptionDelete?.(item.id);
+        if (res?.ok && Array.isArray(res.subscriptions)) renderSubscriptions(res.subscriptions);
+      };
+      actions.append(toggleBtn, delBtn);
+      row.append(info, actions);
+      list.append(row);
+    }
+  }
+  async function refreshSubscriptions() {
+    if (!element('SubList') || !window.bridge?.assistantSubscriptions) return;
+    try {
+      const res = await window.bridge.assistantSubscriptions();
+      if (res?.ok && Array.isArray(res.subscriptions)) renderSubscriptions(res.subscriptions);
+    } catch {}
   }
   async function refreshTranscript() { if (!latest || latest.transcriptRevision === liveRevision) return; const stamp = revision; const result = await invoke('conversation'); if (!result?.ok || stamp !== revision || result.revision < liveRevision) return; liveRevision = result.revision; liveMessages = result.messages; renderTranscript(); }
   async function refreshLogs() { if (!latest || latest.logRevision === logRevision) return; const stamp = revision; const result = await invoke('logs'); if (!result?.ok || stamp !== revision || result.revision < logRevision) return; logRevision = result.revision; logEntries = result.entries; requestEntries = result.requests || []; flowEntries = result.flows || [];
@@ -622,11 +671,26 @@
             ownerFetchedKey = null;
           }
           render(result, { reset: action === 'disconnect', keepDraft: action === 'configure' });
-          if (action === 'configure') feedback.textContent = '权限已保存。';
+          if (action === 'configure') feedback.textContent = '配置已保存。';
           await Promise.all([refreshTranscript(), refreshLogs()]);
         }
       } catch { feedback.textContent = '操作未完成，请重试。'; }
       finally { busy = false; }
+    }
+    function collectPolicyPayload() {
+      const push = !!element('Push')?.checked;
+      const workbench = !!element('Workbench')?.checked;
+      const history = !!element('History')?.checked;
+      return {
+        push,
+        chat: true,
+        workbench,
+        workbenchWrite: workbench,
+        history,
+        allowCloud: true,
+        scopeMode,
+        scopes: scopeMode === 'selected' ? [...selected] : [],
+      };
     }
     element('Connect').onclick = () => act('connect');
     element('OpenPage').onclick = () => switchPage('api', { accessTab: 'bot' });
@@ -638,20 +702,28 @@
     };
     if (element('StageTest')) element('StageTest').onclick = () => act('test');
     if (element('GoAi')) element('GoAi').onclick = openAiModelSettings;
-    if (element('EnableCloud')) element('EnableCloud').onclick = () => {
-      const cloud = element('Cloud');
-      if (cloud) {
-        cloud.checked = true;
-        cloud.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
-        cloud.focus?.();
-      }
-      if (element('Feedback')) element('Feedback').textContent = '已勾选「允许外部模型」，点击「保存机器人权限」后生效。';
-    };
     element('Disconnect').onclick = async () => {
       if (await confirmAction({ title: '断开微信机器人？', message: '将清除本机机器人凭据和权限。', confirmText: '断开并清除', danger: true })) await act('disconnect');
     };
     element('Test').onclick = () => act('test');
     renderCapabilities(null);
+    void refreshSubscriptions();
+    if (element('SubForm')) {
+      element('SubForm').onsubmit = async (event) => {
+        event.preventDefault();
+        const input = element('SubInput');
+        const keyword = String(input?.value || '').trim();
+        if (!keyword || !window.bridge?.assistantSubscriptionUpsert) return;
+        const res = await window.bridge.assistantSubscriptionUpsert({ kind: 'keyword', keyword, provider: 'all', enabled: true });
+        if (res?.ok) {
+          if (input) input.value = '';
+          if (Array.isArray(res.subscriptions)) renderSubscriptions(res.subscriptions);
+        }
+      };
+    }
+    window.bridge?.onAssistantUpdated?.((ev) => {
+      if (ev?.type === 'subscriptions-updated') void refreshSubscriptions();
+    });
     element('LogFilter').onchange = renderLogs;
     function monitorMode(events) {
       element('RequestsMode').setAttribute('aria-pressed', String(!events));
@@ -666,19 +738,32 @@
     element('ScopeOnly').onclick = () => { scopeOnly = !scopeOnly; element('ScopeOnly').setAttribute('aria-pressed', String(scopeOnly)); resetPage(); };
     element('ScopePrev').onclick = () => { scopePage--; drawScopes(); element('Scopes').scrollTop = 0; };
     element('ScopeNext').onclick = () => { scopePage++; drawScopes(); element('Scopes').scrollTop = 0; };
-    if (element('ScopeModeAll')) element('ScopeModeAll').onclick = () => { scopeMode = 'all'; syncScopeDrawer({ force: true }); };
+    const autoSavePolicy = () => {
+      if (!latest?.bound || latest?.loginPending) return;
+      if (scopeMode === 'selected' && element('History')?.checked && !selected.size) {
+        if (element('Feedback')) element('Feedback').textContent = '请在下方勾选至少一个会话并点击「保存指定会话」。';
+        return;
+      }
+      void act('configure', collectPolicyPayload());
+    };
+    for (const id of Object.keys(options)) {
+      const control = element(id);
+      if (control) control.onchange = autoSavePolicy;
+    }
+    if (element('ScopeModeAll')) element('ScopeModeAll').onclick = () => {
+      scopeMode = 'all';
+      syncScopeDrawer({ force: true });
+      autoSavePolicy();
+    };
     if (element('ScopeModeSelected')) element('ScopeModeSelected').onclick = () => {
       scopeMode = 'selected';
       syncScopeDrawer({ force: true });
       if (!scopesLoaded && latest?.bound && !latest?.loginPending) void act('scopes');
+      if (element('Feedback') && !selected.size) element('Feedback').textContent = '请勾选要开放的会话，然后点击「保存指定会话」。';
     };
     element('Policies').onsubmit = (event) => {
       event.preventDefault();
-      void act('configure', {
-        ...Object.fromEntries(Object.entries(options).map(([id, key]) => [key, element(id).checked])),
-        scopeMode,
-        scopes: scopeMode === 'selected' ? [...selected] : [],
-      });
+      void act('configure', collectPolicyPayload());
     };
     window.refreshWechatBot = async () => {
       if (busy || refreshing || !element('Card').getClientRects().length) return;
@@ -687,7 +772,7 @@
         const result = await invoke('status');
         if (stamp !== revision) return;
         render(result);
-        await Promise.all([refreshTranscript(), refreshLogs()]);
+        await Promise.all([refreshTranscript(), refreshLogs(), refreshSubscriptions()]);
         if (stamp === revision && latest?.bound && !latest.loginPending && !scopesLoaded) await act('scopes');
       } catch {} finally { refreshing = false; }
     };

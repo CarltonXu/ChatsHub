@@ -8,6 +8,9 @@
   let searchQuery = '';
   let sourceFilter = 'all';
   let kindFilter = 'all';
+  let sortMode = 'active';
+  let batchMode = false;
+  const batchSelected = new Set();
   let selectedProposalId = '';
   let renderedProposalId = '';
   let updating = false;
@@ -76,11 +79,31 @@
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   }
 
+  function scheduledTimestampMs(prop) {
+    const ms = Date.parse(prop?.payload?.startIso || prop?.payload?.dueIso || '');
+    return Number.isFinite(ms) ? ms : null;
+  }
+
   function eventTimestampMs(prop) {
+    if (sortMode === 'scheduled') {
+      const sched = scheduledTimestampMs(prop);
+      if (sched) return sched;
+    }
     const lastEv = prop?.evidence?.length
       ? Math.max(...prop.evidence.map((e) => Number(e.timestamp || 0)))
       : 0;
     return (lastEv > 0 ? lastEv * 1000 : 0) || Number(prop?.updatedAt || prop?.createdAt || Date.now());
+  }
+
+  function dueBadgeMeta(prop) {
+    if (['auto_resolved', 'dismissed'].includes(prop?.status)) return null;
+    const ms = scheduledTimestampMs(prop);
+    if (!ms) return null;
+    const diff = ms - Date.now();
+    const label = formatShortTime(Math.floor(ms / 1000));
+    if (diff < 0) return { text: `已逾期 · ${label}`, cls: 'is-overdue' };
+    if (diff <= 86400_000) return { text: `即将到期 · ${label}`, cls: 'is-soon' };
+    return { text: `排期 · ${label}`, cls: 'is-planned' };
   }
 
   function formatDayGroupTitle(dayKey, count) {
@@ -142,6 +165,7 @@
     for (const ev of evidence) {
       if (ev.provider === 'wechat') set.add('微信');
       else if (ev.provider === 'whatsapp') set.add('WhatsApp');
+      else if (ev.provider === 'platform') set.add('工作台');
     }
     return [...set];
   }
@@ -237,7 +261,16 @@
         }
         return true;
       })
-      .sort((a, b) => eventTimestampMs(b) - eventTimestampMs(a));
+      .sort((a, b) => {
+        if (sortMode === 'scheduled') {
+          const sa = scheduledTimestampMs(a);
+          const sb = scheduledTimestampMs(b);
+          if (sa !== null && sb !== null) return sa - sb;
+          if (sa !== null) return -1;
+          if (sb !== null) return 1;
+        }
+        return eventTimestampMs(b) - eventTimestampMs(a);
+      });
   }
 
   function hasActiveSecondaryFilter() {
@@ -245,7 +278,7 @@
   }
 
   function workspaceFilters() {
-    const filters = { tab: activeTab, source: sourceFilter, kind: kindFilter, query: searchQuery.trim(), resultIds };
+    const filters = { tab: activeTab, source: sourceFilter, kind: kindFilter, sort: sortMode, query: searchQuery.trim(), resultIds };
     const midnight = new Date();
     midnight.setHours(0, 0, 0, 0);
     if (dateFilter === 'custom' && customDate) {
@@ -347,10 +380,27 @@
     };
   }
 
+  function syncBatchBar() {
+    const bar = byId('assistantBatchBar');
+    const modeBtn = byId('btnAssistantBatchMode');
+    if (modeBtn) modeBtn.setAttribute('aria-pressed', String(batchMode));
+    if (!bar) return;
+    bar.hidden = !batchMode;
+    const countEl = byId('assistantBatchCount');
+    if (countEl) countEl.textContent = `已选 ${batchSelected.size} 项`;
+    for (const id of ['btnBatchProgress', 'btnBatchResolve', 'btnBatchDismiss', 'btnBatchExport']) {
+      const btn = byId(id);
+      if (btn) btn.disabled = !batchSelected.size;
+    }
+  }
+
   function renderTriageList({ preserveScroll = false } = {}) {
     const listEl = byId('assistantProposalsList');
     const summaryEl = byId('proposalsSummary');
     if (!listEl) return;
+    const visibleIds = new Set((latestState?.proposals || []).map((item) => item.id));
+    for (const id of batchSelected) if (!visibleIds.has(id)) batchSelected.delete(id);
+    syncBatchBar();
     const restoreScroll = captureWorkbenchScroll(listEl);
     const activeElement = document.activeElement;
     const focused = activeElement?.dataset;
@@ -420,7 +470,7 @@
     const groups = [];
     const byDay = new Map();
     for (const prop of rows) {
-      const dk = toLocalDayKey(eventTimestampMs(prop));
+      const dk = sortMode === 'scheduled' && !scheduledTimestampMs(prop) ? 'unscheduled' : toLocalDayKey(eventTimestampMs(prop));
       if (!byDay.has(dk)) {
         const g = { dayKey: dk, items: [] };
         byDay.set(dk, g);
@@ -441,7 +491,9 @@
       dayHead.className = 'triage-day-group-head';
       dayHead.dataset.triageDay = groupKey;
       dayHead.style.setProperty('--triage-day-index', String(index));
-      dayHead.textContent = formatDayGroupTitle(group.dayKey, group.items.length);
+      dayHead.textContent = group.dayKey === 'unscheduled'
+        ? `未指定排期时间 (${group.items.length})`
+        : formatDayGroupTitle(group.dayKey, group.items.length);
       dayHead.setAttribute('aria-controls', body.id);
       dayHead.setAttribute('aria-expanded', String(!body.hidden));
       dayHead.onclick = () => {
@@ -461,15 +513,22 @@
 
       for (const prop of group.items) {
         const meta = KIND_META[prop.kind] || { label: prop.kind, tone: '' };
+        const checked = batchMode && batchSelected.has(prop.id);
         const btn = document.createElement('button');
         btn.type = 'button';
-        btn.className = `quiet triage-card status-${prop.status}${prop.id === selectedProposalId ? ' is-selected' : ''}`;
+        btn.className = `quiet triage-card status-${prop.status}${prop.id === selectedProposalId ? ' is-selected' : ''}${checked ? ' is-batch-checked' : ''}`;
         btn.dataset.triageProposal = prop.id;
         btn.setAttribute('aria-pressed', String(prop.id === selectedProposalId));
         if (prop.id === selectedProposalId) selectedCard = btn;
         if (focused?.triageProposal === prop.id) focusTarget = btn;
         btn.onclick = () => {
           const restoreSelectionScroll = captureWorkbenchScroll(listEl);
+          if (batchMode) {
+            if (batchSelected.has(prop.id)) batchSelected.delete(prop.id);
+            else batchSelected.add(prop.id);
+            btn.classList?.toggle?.('is-batch-checked', batchSelected.has(prop.id));
+            syncBatchBar();
+          }
           selectedCard?.classList.toggle('is-selected', false);
           selectedCard?.setAttribute('aria-pressed', 'false');
           selectedProposalId = prop.id;
@@ -483,14 +542,29 @@
 
         const top = document.createElement('div');
         top.className = 'triage-card-head';
+        if (batchMode) {
+          const box = document.createElement('span');
+          box.className = 'triage-batch-check';
+          box.setAttribute('aria-hidden', 'true');
+          box.textContent = checked ? '✓' : '';
+          top.append(box);
+        }
         const badge = document.createElement('span');
         badge.className = `proposal-kind ${meta.tone}`;
         badge.textContent = meta.label;
         top.append(badge);
 
+        const dueMeta = dueBadgeMeta(prop);
+        if (dueMeta) {
+          const duePill = document.createElement('span');
+          duePill.className = `triage-due-pill ${dueMeta.cls}`;
+          duePill.textContent = dueMeta.text;
+          top.append(duePill);
+        }
+
         for (const pName of uniquePlatforms(prop.evidence)) {
           const pTag = document.createElement('span');
-          pTag.className = `platform-pill is-${pName === '微信' ? 'wx' : 'wa'}`;
+          pTag.className = `platform-pill is-${pName === '微信' ? 'wx' : pName === 'WhatsApp' ? 'wa' : 'wx'}`;
           pTag.textContent = pName;
           top.append(pTag);
         }
@@ -603,7 +677,10 @@
       targetSelect.replaceChildren();
       for (const id of ['calendar', 'reminders', 'notes', 'markdown']) {
         const auth = latestState?.connectors?.connectors?.[id]?.authorized;
-        targetSelect.append(new Option(`${CONNECTOR_NAMES[id]}${auth ? '' : '（未授权）'}`, id));
+        const opt = document.createElement('option');
+        opt.textContent = `${CONNECTOR_NAMES[id]}${auth ? '' : '（未授权）'}`;
+        opt.value = id;
+        targetSelect.append(opt);
       }
       targetSelect.value = preferredConnectorForProposal(prop, latestState?.connectors);
     }
@@ -848,10 +925,32 @@
       const rightGroup = document.createElement('div');
       rightGroup.className = 'inspector-footer-group';
 
+      if (prop.status === 'pending') {
+        const hasAnyAuthorized = Object.values(latestState?.connectors?.connectors || {}).some((c) => c?.authorized && c?.enabled);
+        const progressBtn = document.createElement('button');
+        progressBtn.type = 'button';
+        progressBtn.className = hasAnyAuthorized ? 'quiet' : 'primary';
+        progressBtn.textContent = '▶ 移入跟进中';
+        progressBtn.onclick = async () => {
+          progressBtn.disabled = true;
+          try {
+            const res = await window.bridge?.assistantProgress?.(prop.id);
+            if (!res?.ok) {
+              if (typeof notifyApp === 'function') notifyApp(res?.error || '操作失败。', 'error');
+              return;
+            }
+            if (typeof notifyApp === 'function') notifyApp('已移入跟进中。');
+            await loadAssistantState();
+          } finally { progressBtn.disabled = false; }
+        };
+        leftGroup.append(progressBtn);
+      }
+
       if (prop.status === 'pending' || prop.status === 'progressing') {
         const approveBtn = document.createElement('button');
         approveBtn.type = 'button';
-        approveBtn.className = 'primary';
+        const hasAnyAuthorized = Object.values(latestState?.connectors?.connectors || {}).some((c) => c?.authorized && c?.enabled);
+        approveBtn.className = hasAnyAuthorized ? 'primary' : 'quiet';
         let needsDeliveryCheck = false;
         const syncApproveLabel = () => {
           const chosen = targetSelect?.value || preferredConnectorForProposal(prop, latestState?.connectors);
@@ -923,6 +1022,16 @@
         leftGroup.append(doneBtn);
       }
 
+      const exportOneBtn = document.createElement('button');
+      exportOneBtn.type = 'button';
+      exportOneBtn.className = 'quiet';
+      exportOneBtn.textContent = '↗ 复制 Markdown';
+      exportOneBtn.onclick = async () => {
+        const res = await window.bridge?.assistantExport?.({ scope: 'ids', ids: [prop.id], format: 'md', includeEvidence: true, clipboardOnly: true });
+        if (res?.ok && typeof notifyApp === 'function') notifyApp('已将本条事件与时间线复制为 Markdown。');
+      };
+      leftGroup.append(exportOneBtn);
+
       if (prop.status !== 'dismissed') {
         const ignoreBtn = document.createElement('button');
         ignoreBtn.type = 'button';
@@ -968,7 +1077,7 @@
       .filter(([, v]) => v.enabled && v.authorized)
       .map(([k]) => CONNECTOR_NAMES[k]);
     const blCount = (connState.blacklist || []).length;
-    bar.textContent = `已排除 ${blCount} 个黑名单会话 · ${enabled.length ? `已接入：${enabled.join('、')}` : '暂未授权外部应用，可在右上角设置接入日历/提醒事项'}`;
+    bar.textContent = `已排除 ${blCount} 个黑名单会话 · ${enabled.length ? `已接入：${enabled.join('、')}` : '支持工作台原生跟进、语音互通与台账导出'}`;
   };
 
   let latestTraceState = null;
@@ -1432,6 +1541,220 @@
       kindSel.onchange = () => {
         kindFilter = kindSel.value || 'all';
         refreshProposalFilters();
+      };
+    }
+
+    const sortSel = byId('assistantSortSelect');
+    if (sortSel) {
+      sortSel.onchange = () => {
+        sortMode = sortSel.value === 'scheduled' ? 'scheduled' : 'active';
+        refreshProposalFilters();
+      };
+    }
+
+    const batchToggle = byId('btnAssistantBatchMode');
+    if (batchToggle) {
+      batchToggle.onclick = () => {
+        batchMode = !batchMode;
+        if (!batchMode) batchSelected.clear();
+        renderTriageList({ preserveScroll: true });
+      };
+    }
+    const batchExit = byId('btnBatchExit');
+    if (batchExit) {
+      batchExit.onclick = () => {
+        batchMode = false;
+        batchSelected.clear();
+        renderTriageList({ preserveScroll: true });
+      };
+    }
+    const batchSelectAll = byId('btnBatchSelectAll');
+    if (batchSelectAll) {
+      batchSelectAll.onclick = () => {
+        const rows = filteredProposals();
+        const allPicked = rows.length > 0 && rows.every((item) => batchSelected.has(item.id));
+        if (allPicked) rows.forEach((item) => batchSelected.delete(item.id));
+        else rows.forEach((item) => batchSelected.add(item.id));
+        renderTriageList({ preserveScroll: true });
+      };
+    }
+    const runBatch = async (action, label) => {
+      if (!batchSelected.size || !window.bridge?.assistantBatch) return;
+      const res = await window.bridge.assistantBatch({ ids: [...batchSelected], action });
+      if (res?.ok) {
+        if (typeof notifyApp === 'function') notifyApp(`已批量${label} ${res.updated} 项${res.failed ? `（跳过 ${res.failed} 项）` : ''}。`);
+        batchSelected.clear();
+        batchMode = false;
+        await loadAssistantState();
+      } else if (typeof notifyApp === 'function') {
+        notifyApp(res?.error || '批量操作失败。', 'error');
+      }
+    };
+    if (byId('btnBatchProgress')) byId('btnBatchProgress').onclick = () => void runBatch('progress', '移入跟进');
+    if (byId('btnBatchResolve')) byId('btnBatchResolve').onclick = () => void runBatch('resolve', '标为完成');
+    if (byId('btnBatchDismiss')) byId('btnBatchDismiss').onclick = () => void runBatch('dismiss', '忽略');
+
+    const openDialog = (dlg) => { if (!dlg) return; if (typeof dlg.showModal === 'function') dlg.showModal(); else dlg.hidden = false; };
+    const closeDialog = (dlg) => { if (!dlg) return; if (typeof dlg.close === 'function' && dlg.open) dlg.close(); else dlg.hidden = true; };
+
+    const openExportModal = (preferIds = false) => {
+      const dlg = byId('assistantExportDialog');
+      if (!dlg) return;
+      const idsWrap = byId('assistantExportIdsLabel');
+      const idsText = byId('assistantExportIdsText');
+      if (idsWrap && idsText) {
+        const hasIds = batchSelected.size > 0;
+        idsWrap.hidden = !hasIds;
+        idsText.textContent = `已勾选的 ${batchSelected.size} 项`;
+        const radioIds = dlg.querySelector?.('input[name="assistantExportScope"][value="ids"]');
+        if (radioIds && preferIds && hasIds) radioIds.checked = true;
+      }
+      if (byId('assistantExportNote')) byId('assistantExportNote').textContent = '';
+      openDialog(dlg);
+    };
+    if (byId('btnAssistantExport')) byId('btnAssistantExport').onclick = () => openExportModal(false);
+    if (byId('btnBatchExport')) byId('btnBatchExport').onclick = () => openExportModal(true);
+    if (byId('assistantExportClose')) byId('assistantExportClose').onclick = () => closeDialog(byId('assistantExportDialog'));
+
+    const runExport = async (clipboardOnly) => {
+      const dlg = byId('assistantExportDialog');
+      const form = byId('assistantExportForm');
+      const note = byId('assistantExportNote');
+      const scope = form?.querySelector?.('input[name="assistantExportScope"]:checked')?.value || 'filtered';
+      const format = form?.querySelector?.('input[name="assistantExportFormat"]:checked')?.value || 'md';
+      const includeEvidence = byId('assistantExportEvidence')?.checked !== false;
+      const payload = {
+        scope,
+        format,
+        includeEvidence,
+        clipboardOnly: !!clipboardOnly,
+        ...(scope === 'ids' ? { ids: [...batchSelected] } : {}),
+        ...(scope === 'filtered' ? { filters: workspaceFilters() } : {}),
+      };
+      const res = await window.bridge?.assistantExport?.(payload);
+      if (!res?.ok) {
+        if (!res?.canceled && note) note.textContent = res?.error || '导出未完成，请重试。';
+        return;
+      }
+      if (clipboardOnly) {
+        if (note) note.textContent = `已复制 ${res.count} 项到剪贴板。`;
+        if (typeof notifyApp === 'function') notifyApp(`已复制 ${res.count} 项工作台记录到剪贴板。`);
+      } else {
+        closeDialog(dlg);
+        if (typeof notifyApp === 'function') notifyApp(`已成功导出 ${res.count} 项记录。`);
+      }
+    };
+    if (byId('assistantExportForm')) {
+      byId('assistantExportForm').onsubmit = (e) => { e.preventDefault(); void runExport(false); };
+    }
+    if (byId('btnAssistantExportCopy')) {
+      byId('btnAssistantExportCopy').onclick = () => void runExport(true);
+    }
+
+    if (byId('btnAssistantCreate')) {
+      byId('btnAssistantCreate').onclick = () => {
+        if (byId('assistantCreateTitleInput')) byId('assistantCreateTitleInput').value = '';
+        if (byId('assistantCreateTimeInput')) byId('assistantCreateTimeInput').value = '';
+        if (byId('assistantCreateLocationInput')) byId('assistantCreateLocationInput').value = '';
+        if (byId('assistantCreateSummaryInput')) byId('assistantCreateSummaryInput').value = '';
+        if (byId('assistantCreateNote')) byId('assistantCreateNote').textContent = '';
+        openDialog(byId('assistantCreateDialog'));
+      };
+    }
+    if (byId('assistantCreateClose')) byId('assistantCreateClose').onclick = () => closeDialog(byId('assistantCreateDialog'));
+    if (byId('assistantCreateKind')) {
+      byId('assistantCreateKind').onchange = () => {
+        const wrap = byId('assistantCreateLocationWrap');
+        if (wrap) wrap.hidden = byId('assistantCreateKind').value !== 'calendar_event';
+      };
+    }
+    if (byId('assistantCreateForm')) {
+      byId('assistantCreateForm').onsubmit = async (e) => {
+        e.preventDefault();
+        const kind = byId('assistantCreateKind')?.value || 'reminder_todo';
+        const title = byId('assistantCreateTitleInput')?.value?.trim() || '';
+        const timeVal = byId('assistantCreateTimeInput')?.value || '';
+        const ms = timeVal ? Date.parse(timeVal) : NaN;
+        const location = byId('assistantCreateLocationInput')?.value?.trim() || '';
+        const summary = byId('assistantCreateSummaryInput')?.value?.trim() || '';
+        const note = byId('assistantCreateNote');
+        const res = await window.bridge?.assistantCreate?.({
+          kind,
+          title,
+          summary,
+          location,
+          ...(Number.isFinite(ms) ? { scheduledIso: new Date(ms).toISOString() } : {}),
+        });
+        if (!res?.ok) {
+          if (note) note.textContent = res?.error || '创建失败，请检查输入。';
+          return;
+        }
+        closeDialog(byId('assistantCreateDialog'));
+        selectedProposalId = res.proposal?.id || '';
+        selectProposalTab('pending');
+        await loadAssistantState({ open: true });
+        if (typeof notifyApp === 'function') notifyApp('已添加到工作台。');
+      };
+    }
+
+    const makeOption = (label, value) => {
+      const opt = document.createElement('option');
+      opt.textContent = label;
+      opt.value = value;
+      return opt;
+    };
+    const syncBriefingView = (briefings = latestState?.briefings || []) => {
+      const sel = byId('assistantBriefingSelect');
+      const pre = byId('assistantBriefingContent');
+      if (!sel || !pre) return;
+      sel.replaceChildren();
+      if (!briefings.length) {
+        sel.append(makeOption('暂无历史简报', ''));
+        pre.textContent = '暂无简报记录，点击上方「生成今日最新简报」即可汇总今日日程、待办与授权群聊要点。';
+        return;
+      }
+      for (const b of briefings) sel.append(makeOption(`${b.dayKey} · ${b.title || '每日简报'}`, b.dayKey));
+      const drawSelected = () => {
+        const picked = briefings.find((b) => b.dayKey === sel.value) || briefings[0];
+        pre.textContent = picked?.digestMarkdown || picked?.highlights?.join('\n') || '暂无正文';
+      };
+      sel.onchange = drawSelected;
+      drawSelected();
+    };
+    if (byId('btnAssistantBriefing')) {
+      byId('btnAssistantBriefing').onclick = () => {
+        if (byId('assistantBriefingNote')) byId('assistantBriefingNote').textContent = '';
+        syncBriefingView(latestState?.briefings || []);
+        openDialog(byId('assistantBriefingDialog'));
+      };
+    }
+    if (byId('assistantBriefingClose')) byId('assistantBriefingClose').onclick = () => closeDialog(byId('assistantBriefingDialog'));
+    if (byId('btnAssistantGenBriefing')) {
+      byId('btnAssistantGenBriefing').onclick = async () => {
+        const btn = byId('btnAssistantGenBriefing');
+        const note = byId('assistantBriefingNote');
+        if (btn) btn.disabled = true;
+        if (note) note.textContent = '正在汇聚今日工作台与授权群聊要点…';
+        try {
+          const res = await window.bridge?.assistantGenerateBriefing?.();
+          if (!res?.ok) {
+            if (note) note.textContent = res?.error || '生成失败。';
+            return;
+          }
+          if (latestState && Array.isArray(res.briefings)) latestState.briefings = res.briefings;
+          syncBriefingView(res.briefings || []);
+          if (note) note.textContent = '今日最新简报已生成并保存。';
+        } finally {
+          if (btn) btn.disabled = false;
+        }
+      };
+    }
+    if (byId('btnAssistantCopyBriefing')) {
+      byId('btnAssistantCopyBriefing').onclick = async () => {
+        const text = byId('assistantBriefingContent')?.textContent || '';
+        if (!text) return;
+        await navigator?.clipboard?.writeText?.(text).catch(() => {});
+        if (byId('assistantBriefingNote')) byId('assistantBriefingNote').textContent = '已复制简报全文到剪贴板。';
       };
     }
 

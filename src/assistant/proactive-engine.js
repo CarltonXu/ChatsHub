@@ -978,7 +978,7 @@ function decodeGatekeeperResponse(raw, evidence, existingIds = new Set()) {
   };
 }
 
-function createProactiveEngine({ assistantStore, connectors, modelStore, searchIndex, getWechat, getWhatsapp, sourceIdForConnection, notify, onInserted }) {
+function createProactiveEngine({ assistantStore, connectors, modelStore, searchIndex, getWechat, getWhatsapp, sourceIdForConnection, notify, onInserted, onSubscriptionHits }) {
   let inflight = null;
   let timer = null;
   let scanQueueTimer = null;
@@ -993,6 +993,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
   const observedActivity = new Map();
   const deliveryJobs = new Map();
   const completionSyncs = new Map();
+  const subscriptionNotified = new Set();
   const completable = ACTIVE_PROPOSAL_STATUSES;
   const recordChatFailure = (provider, chatId) => {
     const key = liveKey(provider, chatId);
@@ -1005,6 +1006,59 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
     chatFailureBackoff.set(key, { failures, until: waitMs ? Date.now() + waitMs : 0 });
   };
   const clearChatFailure = (provider, chatId) => chatFailureBackoff.delete(liveKey(provider, chatId));
+
+  async function evaluateSubscriptions(completeThreads = []) {
+    if (!assistantStore.listSubscriptions) return;
+    const active = (await assistantStore.listSubscriptions().catch(() => [])).filter((item) => item?.enabled);
+    if (!active.length || !completeThreads.length) return;
+    const hits = [];
+    const matchedSubIds = [];
+    for (const thread of completeThreads) {
+      if (connectors?.isBlacklisted?.(thread.provider, thread.chatId)) continue;
+      for (const message of thread.messages || []) {
+        if (message.fromMe || !isScanCandidate(message, thread) || thread.receipts?.has(message.id)) continue;
+        const body = String(message.body || '').trim();
+        if (!body) continue;
+        const normalizedBody = body.normalize('NFKC').toLowerCase();
+        for (const sub of active) {
+          if (sub.provider && sub.provider !== 'all' && sub.provider !== thread.provider) continue;
+          if (sub.chatId && sub.chatId !== thread.chatId) continue;
+          let matched = false;
+          if (sub.kind === 'chat') {
+            matched = !!sub.chatId || (!!sub.chatName && thread.chatName === sub.chatName);
+          } else {
+            const kw = String(sub.keyword || '').normalize('NFKC').trim().toLowerCase();
+            matched = !!kw && normalizedBody.includes(kw);
+          }
+          if (!matched) continue;
+          const dedupKey = `${sub.id}:${thread.provider}:${thread.chatId}:${message.id}`;
+          if (subscriptionNotified.has(dedupKey)) continue;
+          subscriptionNotified.add(dedupKey);
+          if (subscriptionNotified.size > 4000) {
+            subscriptionNotified.delete(subscriptionNotified.values().next().value);
+          }
+          matchedSubIds.push(sub.id);
+          hits.push({
+            subscriptionId: sub.id,
+            kind: sub.kind,
+            keyword: sub.keyword,
+            provider: thread.provider,
+            connection: thread.connection,
+            chatId: thread.chatId,
+            chatName: thread.chatName,
+            sender: message.senderName || '成员',
+            messageId: message.id,
+            text: body.slice(0, 300),
+            timestamp: Number(message.timestamp || 0),
+          });
+        }
+      }
+    }
+    if (!hits.length) return;
+    await assistantStore.recordSubscriptionHits?.(matchedSubIds, Date.now()).catch(() => {});
+    notify?.({ type: 'subscriptions-updated' });
+    try { onSubscriptionHits?.(hits); } catch { /* Channel delivery failures never abort scan cycles. */ }
+  }
 
   async function syncCompletion(proposal) {
     if (!proposal?.externalRef || !proposal.payload?.completionSyncPending) return proposal;
@@ -1648,6 +1702,9 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
           assistantStore.listIgnoredPatterns(10).catch(() => []),
         ]);
         const completeThreads = threads.filter((thread) => thread.complete);
+        if (!force && !bootstrap && !backfill && completeThreads.length) {
+          await evaluateSubscriptions(completeThreads);
+        }
         const catalog = await assistantStore.listProposalCatalog(completeThreads);
         if (backfill) for (const thread of completeThreads) {
           for (const proposal of catalog) for (const entry of proposal.evidence) {
@@ -2490,6 +2547,78 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
     return { ok: true, proposal: updated };
   }
 
+  async function progressProposal(id, note = '') {
+    let updated;
+    for (let attempt = 0; attempt < 2 && !updated; attempt++) {
+      const prop = await assistantStore.getProposal(id);
+      if (!prop) throw new Error('找不到该事件。');
+      if (prop.status === 'dismissed') throw new Error('已忽略的事项无法移入跟进中。');
+      if (prop.status === 'progressing') return { ok: true, proposal: prop };
+      const nextPayload = note ? { ...(prop.payload || {}), resolutionNote: note } : prop.payload;
+      updated = await saveProposalProgress(prop, { status: 'progressing', payload: nextPayload });
+    }
+    if (!updated) throw new Error('事项已变更，请刷新后重试。');
+    notify?.({ type: 'proposal-updated', proposal: updated });
+    return { ok: true, proposal: updated };
+  }
+
+  async function createManualProposal({ kind = 'reminder_todo', title = '', summary = '', scheduledIso = '', location = '' } = {}) {
+    const cleanTitle = String(title || '').trim().slice(0, 200);
+    if (!cleanTitle) throw new Error('请填写待办或日程标题。');
+    const safeKind = kind === 'calendar_event' ? 'calendar_event' : 'reminder_todo';
+    const ms = scheduledIso ? Date.parse(String(scheduledIso)) : NaN;
+    const validIso = Number.isFinite(ms) ? new Date(ms).toISOString() : '';
+    const endIso = safeKind === 'calendar_event' && validIso ? new Date(ms + 3600_000).toISOString() : '';
+    const cleanSummary = String(summary || '').trim().slice(0, 2400)
+      || `由你在 ChatsHub 智能工作台手动创建的${safeKind === 'calendar_event' ? '日程' : '待办'}。`;
+    const tsSec = Math.floor(Date.now() / 1000);
+    const { inserted } = await assistantStore.upsertProposals([{
+      dedupKey: `manual:${safeKind}:${stableHash(`${cleanTitle}:${Date.now()}:${Math.random()}`)}`,
+      kind: safeKind,
+      status: 'pending',
+      confidence: 0.95,
+      title: cleanTitle,
+      summary: cleanSummary,
+      payload: safeKind === 'calendar_event'
+        ? { title: cleanTitle, ...(validIso ? { startIso: validIso, endIso } : {}), ...(location ? { location: String(location).slice(0, 140) } : {}), analysisReason: '由你在工作台手动创建。' }
+        : { title: cleanTitle, ...(validIso ? { dueIso: validIso } : {}), analysisReason: '由你在工作台手动创建。' },
+      evidence: [{
+        id: `manual-${tsSec}-${Math.random().toString(36).slice(2, 8)}`,
+        provider: 'platform',
+        chatId: 'direct',
+        chatName: '工作台手动创建',
+        sender: '我',
+        fromMe: true,
+        timestamp: tsSec,
+        text: `${cleanTitle}${validIso ? `（${new Date(ms).toLocaleString('zh-CN', { hour12: false })}）` : ''}`,
+      }],
+    }]);
+    if (!inserted[0]) throw new Error('创建事项失败，请重试。');
+    notify?.({ type: 'proposal-updated', proposal: inserted[0] });
+    return { ok: true, proposal: inserted[0] };
+  }
+
+  async function batchProposals({ ids = [], action = '' } = {}) {
+    const cleanIds = [...new Set((Array.isArray(ids) ? ids : []).filter((id) => typeof id === 'string' && id))].slice(0, 150);
+    if (!cleanIds.length) throw new Error('请先选择要处理的事项。');
+    if (!['progress', 'resolve', 'dismiss', 'delete'].includes(action)) throw new Error('不支持的批量操作类型。');
+    let updated = 0;
+    let failed = 0;
+    for (const id of cleanIds) {
+      try {
+        if (action === 'progress') await progressProposal(id);
+        else if (action === 'resolve') await resolveProposal(id);
+        else if (action === 'dismiss') await dismissProposal(id, { blacklistChat: false });
+        else if (action === 'delete') await deleteProposal(id);
+        updated++;
+      } catch {
+        failed++;
+      }
+    }
+    notify?.({ type: 'proposal-updated' });
+    return { ok: true, updated, failed };
+  }
+
   async function resolveProposal(id, note = '') {
     let updated;
     for (let attempt = 0; attempt < 2 && !updated; attempt++) {
@@ -2734,6 +2863,9 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
     runCycle,
     reanalyzeProposal,
     approveProposal,
+    progressProposal,
+    createManualProposal,
+    batchProposals,
     resolveProposal,
     undoProposal,
     dismissProposal,

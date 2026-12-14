@@ -8,6 +8,16 @@ const { botOrigin } = require('./wechat-bot-transport');
 const TODO_KINDS = new Set(['reminder_todo', 'open_loop']);
 const PERMISSIONS = ['push', 'chat', 'workbench', 'workbenchWrite', 'history', 'allowCloud'];
 const SCOPE_MODES = new Set(['all', 'selected']);
+const DEFAULT_SETTINGS = {
+  push: true,
+  chat: true,
+  workbench: true,
+  workbenchWrite: true,
+  history: true,
+  allowCloud: true,
+  scopeMode: 'all',
+  scopes: [],
+};
 function botFailure(error) {
   if (/超时|timed?\s*out|timeout/i.test(error?.message || '')) return '模型请求超时';
   if (error?.status === 429) return '模型服务限流或额度不足';
@@ -46,12 +56,17 @@ function openBotStorage(file, storage) {
   };
 }
 
-function createWechatBot({ transport, storage, qrEncode, candidates, authorize, answer, modelFor, now = Date.now, pushDelay = 2500 }) {
+function createWechatBot({ transport, storage, qrEncode, candidates, authorize, answer, modelFor, transcribeVoice, now = Date.now, pushDelay = 2500 }) {
   let state, phase = 'disconnected', error = '', qr = '', login, loop, grants = new AbortController(), memory;
   let replies = [], notices = [], timer, sending = false, lastDelivery, lastQuestion = -Infinity;
   let transcript = [], transcriptRevision = 0, dialogue = [], dialogueUntil = 0, lastExplanation;
   let events = [], requests = [], flows = [], connectionFlow, logRevision = 0;
-  try { state = storage.load(); } catch (failure) { error = errorText(failure); log('connection', 'error', error); }
+  try {
+    state = storage.load();
+    if (state?.recipient && state.settings && !Object.keys(state.settings).length) {
+      state = { ...state, settings: { ...DEFAULT_SETTINGS } };
+    }
+  } catch (failure) { error = errorText(failure); log('connection', 'error', error); }
 
   function log(source, level, message, flow = source === 'connection' ? connectionFlow : null) {
     if (events.length === 100) events.shift();
@@ -133,9 +148,12 @@ function createWechatBot({ transport, storage, qrEncode, candidates, authorize, 
           if (!safeId(next.ilink_bot_id) || typeof next.bot_token !== 'string' || !/^[\x21-\x7e]{1,4096}$/.test(next.bot_token)) throw new Error('bot_login_unsupported');
           const owner = safeId(next.ilink_user_id) ? next.ilink_user_id : null;
           const sameOwner = owner && state?.account?.id === next.ilink_bot_id && state.recipient?.id === owner;
+          const initialSettings = owner
+            ? (sameOwner ? (Object.keys(state.settings || {}).length ? state.settings : { ...DEFAULT_SETTINGS }) : { ...DEFAULT_SETTINGS })
+            : {};
           save({ account: { id: next.ilink_bot_id, token: next.bot_token, origin: botOrigin(next.baseurl) },
             recipient: owner ? { id: owner, context: '' } : undefined, cursor: sameOwner ? state.cursor : '',
-            seen: sameOwner ? state.seen : [], settings: sameOwner ? state.settings : {}, notified: sameOwner ? state.notified : [] });
+            seen: sameOwner ? state.seen : [], settings: initialSettings, notified: sameOwner ? state.notified : [] });
           log('connection', 'info', '扫码确认成功，开始连接消息通道。');
           log('access', owner ? 'info' : 'warn', owner ? '已使用平台返回的扫码账号，无需再绑定。' : '平台未返回可验证的扫码账号，已关闭问答和推送。');
           login = undefined; qr = ''; lastDelivery = undefined; clearTranscript(); listen(); return;
@@ -201,26 +219,78 @@ function createWechatBot({ transport, storage, qrEncode, candidates, authorize, 
     return status();
   }
 
+  function enqueueInbound(text, context, { kind = 'question', viaVoice = false } = {}) {
+    recordMessage('in', kind, text);
+    log('message', 'info', viaVoice ? '已识别微信语音指令，等待处理。' : '已接收绑定接收人的消息，等待处理。');
+    const trace = { id: randomUUID(), at: now(), question: clean(text, 600), status: 'queued', steps: [] };
+    requests = [...requests.slice(-29), trace];
+    step(trace, 'inbound', 'ok', viaVoice ? '已验证发送者并识别语音，进入队列。' : '已验证发送者，消息进入队列。');
+    replies.push({ text, context, trace, viaVoice, enqueued: now(), signal: grants.signal });
+    void drain();
+  }
+
+  function enqueueFallbackNotice(label, hintText, context) {
+    recordMessage('in', 'question', label);
+    const trace = { id: randomUUID(), at: now(), question: label, status: 'queued', steps: [] };
+    requests = [...requests.slice(-29), trace];
+    step(trace, 'inbound', 'ok', '已接收非文字消息，准备返回操作指引。');
+    replies.push({ directReply: hintText, context, trace, enqueued: now(), signal: grants.signal });
+    void drain();
+  }
+
+  async function processVoiceMedia(voiceItem, context, signal) {
+    try {
+      if (!voiceItem?.media || !transport?.downloadMedia || !transcribeVoice) {
+        enqueueFallbackNotice('[语音消息]', '收到你的语音消息。当前端暂未配置语音转文字能力，请先使用微信自带「转文字」或直接发送文字指令。', context);
+        return;
+      }
+      const bytes = await transport.downloadMedia(voiceItem.media, signal);
+      signal.throwIfAborted();
+      const transcriptText = clean(await transcribeVoice(bytes, voiceItem), 1000);
+      signal.throwIfAborted();
+      if (!transcriptText) {
+        enqueueFallbackNotice('[语音消息]', '收到你的语音消息，但未能识别出清晰文字，请再试一次或改为文字发送。', context);
+        return;
+      }
+      enqueueInbound(transcriptText, context, { kind: 'voice', viaVoice: true });
+    } catch (err) {
+      if (signal.aborted) return;
+      log('message', 'warn', `语音消息识别失败：${clean(err?.message || '', 80) || '转写异常'}`);
+      enqueueFallbackNotice('[语音消息]', '收到你的语音消息，本机转写未成功；可先用微信转文字后发送，或直接打字告诉我。', context);
+    }
+  }
+
   function receive(message) {
-    const text = clean((Array.isArray(message.item_list) ? message.item_list : [])
-      .filter((item) => item?.type === 1).map((item) => clean(item.text_item?.text, 1000)).join('\n'), 1000);
+    const items = Array.isArray(message.item_list) ? message.item_list : [];
+    const text = clean(items.filter((item) => item?.type === 1).map((item) => clean(item.text_item?.text, 1000)).join('\n'), 1000);
+    const voiceItems = items.filter((item) => item?.type === 3 && item?.voice_item);
+    const voiceText = clean(voiceItems.map((item) => clean(item.voice_item?.text, 1000)).join('\n'), 1000);
     const context = message.context_token;
     const sender = message.from_user_id;
-    if (!text || typeof context !== 'string' || !context || context.length > 4096) return;
+    if (typeof context !== 'string' || !context || context.length > 4096) return;
     if (/^绑定\s+\d{8}$/.test(text)) return;
     if (!state.recipient?.id || sender !== state.recipient.id) return;
+    if (!text && !voiceText && !items.length) return;
     if (context !== state.recipient.context) {
       const first = !state.recipient.context;
       persist({ recipient: { ...state.recipient, context } });
       if (first) log('access', 'info', '已收到扫码账号消息，通知投递已就绪。');
     }
     if (now() - lastQuestion < 2500 || replies.length >= 8) return;
-    recordMessage('in', 'question', text);
-    log('message', 'info', '已接收绑定接收人的消息，等待处理。');
-    const trace = { id: randomUUID(), at: now(), question: clean(text, 600), status: 'queued', steps: [] };
-    requests = [...requests.slice(-29), trace];
-    step(trace, 'inbound', 'ok', '已验证发送者，消息进入队列。');
-    lastQuestion = now(); replies.push({ text, context, trace, enqueued: now(), signal: grants.signal }); void drain();
+    lastQuestion = now();
+    if (text) {
+      enqueueInbound(text, context, { kind: 'question', viaVoice: false });
+      return;
+    }
+    if (voiceText) {
+      enqueueInbound(voiceText, context, { kind: 'voice', viaVoice: true });
+      return;
+    }
+    if (voiceItems.length) {
+      void processVoiceMedia(voiceItems[0].voice_item, context, grants.signal);
+      return;
+    }
+    enqueueFallbackNotice('[非文字消息]', '已收到图片/文件等非文字消息。目前支持通过文字或语音指令管理待办、日程、订阅与搜索聊天记录。', context);
   }
   async function configure(input) {
     if (!state?.recipient || login) return { ok: false, error: '请先完成扫码并确认接收账号。' };
@@ -232,8 +302,10 @@ function createWechatBot({ transport, storage, qrEncode, candidates, authorize, 
     }
     const existing = before.settings.scopes || [];
     const available = new Map(existing.map((item) => [item.key, item]));
-    const scopeMode = Object.hasOwn(input, 'scopeMode') ? input.scopeMode : (before.settings.scopeMode || 'selected');
     const requested = Object.hasOwn(input, 'scopes') ? [...new Set(input.scopes)] : [...available.keys()];
+    const scopeMode = Object.hasOwn(input, 'scopeMode')
+      ? input.scopeMode
+      : (Object.hasOwn(input, 'scopes') ? 'selected' : (before.settings.scopeMode || (existing.length ? 'selected' : 'all')));
     if (requested.length > 500) return { ok: false, error: '最多授权 500 个会话，请减少选择后再保存。' };
     const settings = Object.fromEntries(PERMISSIONS.map((key) => [key, Object.hasOwn(input, key) ? input[key] : before.settings[key] === true]));
     if (scopeMode !== 'all' && settings.history && !requested.length) return { ok: false, error: '请选择仍可用的授权会话。' };
@@ -290,7 +362,10 @@ function createWechatBot({ transport, storage, qrEncode, candidates, authorize, 
           const started = now();
           trace.status = 'running'; step(trace, 'inbound', 'ok', '请求出队，开始处理。', undefined, [['队列等待', `${Math.max(0, started - request.enqueued)} ms`]]);
           try {
-            if (!settings.chat && !settings.workbench && !settings.history && !isCapabilityQuestion(request.text)) {
+            if (request.directReply) {
+              step(trace, 'access', 'ok', '返回非文字消息处理说明。');
+              result = { text: request.directReply };
+            } else if (!settings.chat && !settings.workbench && !settings.history && !isCapabilityQuestion(request.text)) {
               step(trace, 'access', 'blocked', '尚未开启机器人对话或查询权限，已返回配置指引。');
               result = {
                 text: '已收到你的消息。目前桌面端尚未开启机器人回复与查询权限。\n请在 ChatsHub「接入中心 → 微信机器人」开启所需权限并保存；你也可以发送「帮助」查看支持的能力。',
@@ -306,7 +381,7 @@ function createWechatBot({ transport, storage, qrEncode, candidates, authorize, 
                   log('message', detail.status === 'error' ? 'warn' : 'info', message);
                   step(trace, detail.stage || 'result', detail.status || 'ok', message, detail.duration, detail.facts);
                 }
-              });
+              }, { viaVoice: !!request.viaVoice });
             }
           }
           catch (error) {
@@ -344,7 +419,8 @@ function createWechatBot({ transport, storage, qrEncode, candidates, authorize, 
           }
         } else {
           const pending = notices.splice(0, 8);
-          const batch = pending.filter(({ proposal, at }) => phase === 'online' && now() - at < 60_000 && authorize(proposal, state.settings));
+          const batch = pending.filter((entry) => phase === 'online' && now() - entry.at < 60_000
+            && (entry.kind === 'subscription' ? entry.authorized !== false : authorize(entry.proposal, state.settings)));
           const activeFlows = new Set(pending.map(({ flow }) => flow));
           for (const flow of activeFlows) {
             const approved = batch.filter((item) => item.flow === flow).length;
@@ -353,12 +429,27 @@ function createWechatBot({ transport, storage, qrEncode, candidates, authorize, 
             step(flow, 'access', approved ? 'ok' : 'blocked', '投递前复核。', undefined, [['复核', `${queued} 项`], ['通过', `${approved} 项`], ['跳过', `${queued - approved} 项`]]);
           }
           if (batch.length !== pending.length) log('push', 'warn', `投递前跳过 ${pending.length - batch.length} 项：已离线、过期或授权已变更。`);
-          if (batch.length) log('push', 'info', `将 ${batch.length} 项待办合并为一条通知。`);
+          if (batch.length) log('push', 'info', `将 ${batch.length} 项提醒合并为一条通知。`);
+          const todoEntries = batch.filter((entry) => entry.kind !== 'subscription');
+          const subEntries = batch.filter((entry) => entry.kind === 'subscription');
+          const lines = [];
+          if (todoEntries.length) {
+            lines.push(`ChatsHub · 新待办 ${todoEntries.length} 项`);
+            for (const { proposal } of todoEntries) {
+              const due = Date.parse(proposal.payload?.dueIso || '');
+              lines.push(`• ${clean(proposal.title, 130)}${Number.isFinite(due) ? `（截止 ${new Date(due).toLocaleString('zh-CN')}）` : ''}`);
+            }
+          }
+          if (subEntries.length) {
+            if (lines.length) lines.push('');
+            lines.push(`ChatsHub · 订阅命中 ${subEntries.length} 条`);
+            for (const { hit } of subEntries) {
+              const label = hit.kind === 'chat' ? `关注会话「${hit.chatName || hit.chatId}」` : `关键词「${hit.keyword}」`;
+              lines.push(`• [${hit.chatName || '会话'} · ${hit.sender || '成员'}]（${label}）${clean(hit.text, 140)}`);
+            }
+          }
           const started = now();
-          const delivery = batch.length ? await deliver(`ChatsHub · 新待办 ${batch.length} 项\n${batch.map(({ proposal }) => {
-            const due = Date.parse(proposal.payload?.dueIso || '');
-            return `• ${clean(proposal.title, 130)}${Number.isFinite(due) ? `（截止 ${new Date(due).toLocaleString('zh-CN')}）` : ''}`;
-          }).join('\n')}`, signal, 'notification') : { status: 'blocked', error: '未调用微信。' };
+          const delivery = batch.length ? await deliver(lines.join('\n'), signal, 'notification') : { status: 'blocked', error: '未调用微信。' };
           const delivered = delivery.status === 'accepted';
           if (!signal.aborted) for (const flow of activeFlows) {
             const count = batch.filter((item) => item.flow === flow).length;
@@ -400,7 +491,7 @@ function createWechatBot({ transport, storage, qrEncode, candidates, authorize, 
     catch {
       step(flow, 'result', 'error', '无法保存待办去重状态，未加入推送队列。'); finishFlow(flow, 'error'); return;
     }
-    notices.push(...fresh.map((proposal) => ({ proposal, at: now(), flow })));
+    notices.push(...fresh.map((proposal) => ({ kind: 'todo', proposal, at: now(), flow })));
     flow.status = 'queued'; log('push', 'info', `${fresh.length} 项新待办已排队。`, flow);
     if (!timer) {
       lastDelivery = { status: 'queued', at: now() };
@@ -408,7 +499,34 @@ function createWechatBot({ transport, storage, qrEncode, candidates, authorize, 
       timer.unref?.();
     }
   }
-  return { status, connect, listen, stop, configure, candidates, onInserted,
+  function onSubscriptionHits(hits = []) {
+    if (!state?.settings.push || !Array.isArray(hits) || !hits.length) return;
+    if (phase !== 'online' || !state.recipient?.context) return;
+    const notified = new Set(state.notified || []);
+    const fresh = [];
+    for (const hit of hits) {
+      const subDedupId = `sub_${hit.subscriptionId}_${hit.messageId}`;
+      if (notified.has(subDedupId)) continue;
+      const scopeEvidence = { evidence: [{ provider: hit.provider, connection: hit.connection, chatId: hit.chatId }] };
+      if (!authorize(scopeEvidence, state.settings)) continue;
+      if (fresh.length + notices.length >= 40) break;
+      notified.add(subDedupId);
+      fresh.push(hit);
+    }
+    if (!fresh.length) return;
+    try { persist({ notified: [...notified].slice(-1000) }); }
+    catch { return; }
+    const flow = startFlow('push', '平台订阅提醒');
+    step(flow, 'access', 'ok', `${fresh.length} 条订阅命中消息进入投递队列。`);
+    notices.push(...fresh.map((hit) => ({ kind: 'subscription', hit, authorized: true, at: now(), flow })));
+    flow.status = 'queued'; log('push', 'info', `${fresh.length} 条订阅提醒已排队。`, flow);
+    if (!timer) {
+      lastDelivery = { status: 'queued', at: now() };
+      timer = setTimeout(() => { timer = undefined; void drain(); }, pushDelay);
+      timer.unref?.();
+    }
+  }
+  return { status, connect, listen, stop, configure, candidates, onInserted, onSubscriptionHits,
     conversation: () => ({ ok: true, revision: transcriptRevision, messages: transcript }),
     logs: () => ({ ok: true, revision: logRevision, entries: events.slice(), requests: requests.slice(), flows: flows.slice() }),
     cancelLogin() { if (login) { stop(); log('connection', 'info', '扫码已取消。'); finishFlow(connectionFlow, 'blocked'); } return status(); },

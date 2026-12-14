@@ -103,6 +103,21 @@ CREATE TABLE IF NOT EXISTS proposal_sources (
 );
 CREATE INDEX IF NOT EXISTS idx_proposal_sources_chat ON proposal_sources(provider, chat_id);
 CREATE INDEX IF NOT EXISTS idx_proposal_sources_prop ON proposal_sources(proposal_id);
+
+CREATE TABLE IF NOT EXISTS subscriptions (
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL DEFAULT 'keyword',
+  keyword TEXT NOT NULL DEFAULT '',
+  provider TEXT NOT NULL DEFAULT 'all',
+  chat_id TEXT NOT NULL DEFAULT '',
+  chat_name TEXT NOT NULL DEFAULT '',
+  enabled INTEGER NOT NULL DEFAULT 1,
+  hit_count INTEGER NOT NULL DEFAULT 0,
+  last_hit_at INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_subscriptions_updated ON subscriptions(updated_at DESC);
 `;
 
 function safeJsonParse(raw, fallback) {
@@ -311,7 +326,7 @@ async function openAssistantStore(file, { execute: customExecute } = {}) {
   }
 
   async function listProposals({ status = 'all', limit = 100, offset = 0, completionSyncPending = false, workspace } = {}) {
-    const safeLimit = Math.max(1, Math.min(300, Number(limit) || 100));
+    const safeLimit = Math.max(1, Math.min(1000, Number(limit) || 100));
     const conditions = [];
     if (status === 'active') conditions.push("status IN ('pending','progressing','approved','auto_executed')");
     else if (status && status !== 'all') conditions.push(`status=${sql(String(status))}`);
@@ -321,7 +336,13 @@ async function openAssistantStore(file, { execute: customExecute } = {}) {
       if (Object.hasOwn(workspaceTabs, workspace.tab)) conditions.push(workspaceTabs[workspace.tab]);
     }
     const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
-    const order = completionSyncPending ? 'updated_at ASC, created_at ASC, id' : workspace && !workspace.sharedSources ? `${eventTimeSql} DESC, updated_at DESC, id` : 'updated_at DESC, created_at DESC, id';
+    const order = completionSyncPending
+      ? 'updated_at ASC, created_at ASC, id'
+      : workspace?.sort === 'scheduled'
+        ? `CASE WHEN ${scheduledTimeSql} IS NULL THEN 1 ELSE 0 END ASC, ${scheduledTimeSql} ASC, updated_at DESC, id`
+        : workspace && !workspace.sharedSources
+          ? `${eventTimeSql} DESC, updated_at DESC, id`
+          : 'updated_at DESC, created_at DESC, id';
     const skip = Number.isSafeInteger(offset) && offset >= 0 ? offset : 0;
     const rows = await read(`SELECT * FROM proposals ${where} ORDER BY ${order} LIMIT ${safeLimit} OFFSET ${skip};`);
     return rows.map(hydrateProposal);
@@ -583,6 +604,79 @@ async function openAssistantStore(file, { execute: customExecute } = {}) {
     return rows.map((r) => safeJsonParse(r.trace_json, null)).filter(Boolean);
   }
 
+  const hydrateSubscription = (row) => !row ? null : ({
+    id: row.id,
+    kind: row.kind || 'keyword',
+    keyword: row.keyword || '',
+    provider: row.provider || 'all',
+    chatId: row.chat_id || '',
+    chatName: row.chat_name || '',
+    enabled: !!row.enabled,
+    hitCount: Number(row.hit_count || 0),
+    lastHitAt: Number(row.last_hit_at || 0),
+    createdAt: Number(row.created_at || 0),
+    updatedAt: Number(row.updated_at || 0),
+  });
+
+  async function listSubscriptions() {
+    const rows = await read('SELECT * FROM subscriptions ORDER BY updated_at DESC, created_at DESC;');
+    return rows.map(hydrateSubscription);
+  }
+
+  async function upsertSubscription({ id, kind = 'keyword', keyword = '', provider = 'all', chatId = '', chatName = '', enabled = true } = {}) {
+    const safeKind = kind === 'chat' ? 'chat' : 'keyword';
+    const cleanKeyword = String(keyword || '').trim().slice(0, 80);
+    const safeProvider = ['wechat', 'whatsapp'].includes(provider) ? provider : 'all';
+    const cleanChatId = String(chatId || '').trim().slice(0, 256);
+    const cleanChatName = String(chatName || '').trim().slice(0, 120);
+    if (safeKind === 'keyword' && !cleanKeyword) throw new Error('请填写订阅关键词。');
+    if (safeKind === 'chat' && !cleanChatId && !cleanChatName) throw new Error('请指定要订阅的会话。');
+    const existing = await listSubscriptions();
+    const matched = existing.find((item) => (id && item.id === id) || (
+      item.kind === safeKind
+      && item.provider === safeProvider
+      && item.chatId === cleanChatId
+      && item.keyword.normalize('NFKC').toLowerCase() === cleanKeyword.normalize('NFKC').toLowerCase()
+      && (!cleanChatId || item.chatName === cleanChatName || true)
+    ));
+    const now = Date.now();
+    const nextId = matched?.id || String(id || randomUUID());
+    if (matched) {
+      await write(
+        `UPDATE subscriptions SET keyword=${sql(cleanKeyword || matched.keyword)}, provider=${sql(safeProvider)}, `
+        + `chat_id=${sql(cleanChatId)}, chat_name=${sql(cleanChatName || matched.chatName)}, `
+        + `enabled=${enabled ? 1 : 0}, updated_at=${now} WHERE id=${sql(nextId)};`,
+      );
+    } else {
+      await write(
+        `INSERT INTO subscriptions(id,kind,keyword,provider,chat_id,chat_name,enabled,hit_count,last_hit_at,created_at,updated_at) `
+        + `VALUES(${sql(nextId)},${sql(safeKind)},${sql(cleanKeyword)},${sql(safeProvider)},${sql(cleanChatId)},${sql(cleanChatName)},${enabled ? 1 : 0},0,0,${now},${now});`,
+      );
+    }
+    const [row] = await read(`SELECT * FROM subscriptions WHERE id=${sql(nextId)} LIMIT 1;`);
+    return hydrateSubscription(row);
+  }
+
+  async function toggleSubscription(id, enabled) {
+    if (!id) return null;
+    await write(`UPDATE subscriptions SET enabled=${enabled ? 1 : 0}, updated_at=${Date.now()} WHERE id=${sql(String(id))};`);
+    const [row] = await read(`SELECT * FROM subscriptions WHERE id=${sql(String(id))} LIMIT 1;`);
+    return hydrateSubscription(row);
+  }
+
+  async function deleteSubscription(id) {
+    if (!id) return false;
+    await write(`DELETE FROM subscriptions WHERE id=${sql(String(id))};`);
+    return true;
+  }
+
+  async function recordSubscriptionHits(ids = [], hitAt = Date.now()) {
+    const clean = [...new Set((Array.isArray(ids) ? ids : []).filter((id) => typeof id === 'string' && id))];
+    if (!clean.length) return;
+    const at = Number(hitAt) || Date.now();
+    await write(`UPDATE subscriptions SET hit_count=hit_count+1, last_hit_at=MAX(last_hit_at,${at}), updated_at=${Date.now()} WHERE id IN (${clean.map(sql).join(',')});`);
+  }
+
   async function close() {
     await tail.catch(() => {});
     await Promise.all([rwSession?.close?.(), roSession?.close?.()]);
@@ -620,6 +714,11 @@ async function openAssistantStore(file, { execute: customExecute } = {}) {
     clearDelivery,
     saveTrace,
     listTraces,
+    listSubscriptions,
+    upsertSubscription,
+    toggleSubscription,
+    deleteSubscription,
+    recordSubscriptionHits,
     close,
   };
 }

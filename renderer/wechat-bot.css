@@ -376,9 +376,25 @@
 .bot-scope-selected button { min-height:26px; padding:2px 8px; border-radius:99px; font-size:12px; color:var(--ui-accent-ink); background:var(--ui-accent-wash); border-color:color-mix(in srgb,var(--ui-accent) 24%,transparent); }
 .bot-scope-footer { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px; }
 .bot-scope-footer .actions { margin-top:0; }
+.bot-subs-head h3 { font-size:var(--section-title-size); font-weight:600; line-height:1.45; }
+.bot-subs-head .hint { margin-top:2px; font-size:12px; }
+.bot-sub-form { display:flex; align-items:center; gap:8px; }
+.bot-sub-form input { flex:1 1 auto; min-width:0; min-height:32px; padding:4px 10px; font-size:12.5px; }
+.bot-sub-form button { flex:none; min-height:32px; padding:4px 12px; font-size:12px; }
+.bot-sub-list { margin:0; padding:0; list-style:none; display:grid; gap:6px; max-height:210px; overflow:auto; }
+.bot-sub-row {
+  display:flex; align-items:center; justify-content:space-between; gap:8px;
+  padding:8px 10px; border:1px solid var(--line); border-radius:9px; background:var(--paper);
+}
+.bot-sub-info { min-width:0; display:grid; gap:2px; }
+.bot-sub-title { font-size:13px; font-weight:600; color:var(--ink); overflow-wrap:anywhere; }
+.bot-sub-meta { font-size:11.5px; color:var(--ink-soft); }
+.bot-sub-actions { display:inline-flex; align-items:center; gap:6px; flex:none; }
+.bot-sub-actions button { min-height:26px; padding:2px 8px; font-size:11.5px; border-radius:7px; }
 @media (max-width:760px) {
   .bot-workspace { grid-template-columns:minmax(0,1fr); }
   .bot-main,.bot-side { display:contents; }
   .bot-workspace section[aria-labelledby='wechatBotCapabilities'] { grid-row:2; }
-  .bot-workspace section[aria-labelledby='wechatBotPolicyTitle'] { grid-row:3; }
+  .bot-workspace section[aria-labelledby='wechatBotSubsTitle'] { grid-row:3; }
+  .bot-workspace section[aria-labelledby='wechatBotPolicyTitle'] { grid-row:4; }
 }

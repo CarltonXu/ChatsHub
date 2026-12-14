@@ -1753,3 +1753,109 @@ test('unquoted rule completion resolves unique matching active todo and per-chat
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('assistant store persists platform subscriptions and proactive engine matches new messages and fires onSubscriptionHits', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chatshub-subs-'));
+  const store = await openAssistantStore(path.join(dir, 'assistant.db'));
+  const hitBatches = [];
+  const now = Math.floor(Date.now() / 1000);
+  try {
+    const sub1 = await store.upsertSubscription({ kind: 'keyword', keyword: '报价', provider: 'all' });
+    const sub2 = await store.upsertSubscription({ kind: 'chat', provider: 'wechat', chatId: 'vip@chatroom', chatName: 'VIP 客户群' });
+    assert.equal((await store.listSubscriptions()).length, 2);
+
+    const connectors = createConnectorManager(path.join(dir, 'connectors.json'));
+    const msgsByChat = {
+      'work@chatroom': [{ id: 's1', body: '请核对一下最新报价表', senderName: '张工', timestamp: now - 15, type: 'chat' }],
+      'vip@chatroom': [{ id: 's2', body: '下午两点开会', senderName: '李总', timestamp: now - 10, type: 'chat' }],
+    };
+    const engine = createProactiveEngine({
+      assistantStore: store,
+      connectors,
+      modelStore: { list: () => ({ defaultId: '' }), get: () => null },
+      getWechat: () => ({
+        account: 'acc-1',
+        readyAt: 'conn-1',
+        service: {
+          ready: () => true,
+          profile: async () => ({ name: '我' }),
+          conversations: async () => ({
+            chats: [
+              { id: 'work@chatroom', name: '项目工作群', isGroup: true, lastMessageTime: now - 15 },
+              { id: 'vip@chatroom', name: 'VIP 客户群', isGroup: true, lastMessageTime: now - 10 },
+            ],
+          }),
+          messages: async (id) => ({ ok: true, messages: msgsByChat[id] || [] }),
+        },
+      }),
+      onSubscriptionHits: (hits) => hitBatches.push(...hits),
+    });
+
+    await store.setWatermark('proactive_bootstrap_finished_v1', now - 100);
+    await engine.runCycle({ force: false });
+    assert.equal(hitBatches.length, 2);
+    assert.ok(hitBatches.some((h) => h.subscriptionId === sub1.id && h.chatId === 'work@chatroom'));
+    assert.ok(hitBatches.some((h) => h.subscriptionId === sub2.id && h.chatId === 'vip@chatroom'));
+
+    const updatedSubs = await store.listSubscriptions();
+    assert.equal(updatedSubs.find((s) => s.id === sub1.id).hitCount, 1);
+
+    // Pausing & deleting subscriptions persists cleanly
+    await store.toggleSubscription(sub1.id, false);
+    assert.equal((await store.listSubscriptions()).find((s) => s.id === sub1.id).enabled, false);
+    await store.deleteSubscription(sub2.id);
+    assert.equal((await store.listSubscriptions()).length, 1);
+  } finally {
+    await store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('workbench export formats MD/CSV/JSON with privacy toggle and engine supports createManualProposal, progressProposal, scheduled sort, and batchProposals', async () => {
+  const { formatWorkbenchExport } = require('../src/assistant/workbench-export');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chatshub-wb-'));
+  const store = await openAssistantStore(path.join(dir, 'assistant.db'));
+  try {
+    const engine = createProactiveEngine({
+      assistantStore: store,
+      connectors: createConnectorManager(path.join(dir, 'connectors.json')),
+      modelStore: { list: () => ({ defaultId: '' }), get: () => null },
+    });
+    const earlyDue = new Date(Date.now() + 2 * 3600_000).toISOString();
+    const lateDue = new Date(Date.now() + 48 * 3600_000).toISOString();
+    const createdCal = await engine.createManualProposal({ kind: 'calendar_event', title: '产品对齐会', scheduledIso: lateDue, location: '302 室', summary: '对齐下季度目标' });
+    const createdTodo = await engine.createManualProposal({ kind: 'reminder_todo', title: '核对对账单"含引号"', scheduledIso: earlyDue, summary: '急需核对' });
+    assert.equal(createdCal.ok, true);
+    assert.equal(createdTodo.ok, true);
+
+    // Scheduled sort orders earlier due/start first
+    const scheduled = await store.listProposals({ workspace: { tab: 'pending', sort: 'scheduled' } });
+    assert.equal(scheduled[0].id, createdTodo.proposal.id);
+    assert.equal(scheduled[1].id, createdCal.proposal.id);
+
+    // Progress single item directly without external connectors
+    const prog = await engine.progressProposal(createdTodo.proposal.id, '开始处理');
+    assert.equal(prog.proposal.status, 'progressing');
+
+    // Batch resolve remaining active item
+    const batchRes = await engine.batchProposals({ ids: [createdCal.proposal.id, createdTodo.proposal.id], action: 'resolve' });
+    assert.equal(batchRes.updated, 2);
+    assert.equal(batchRes.failed, 0);
+
+    const all = await store.listProposals({ status: 'all' });
+    const mdWithEv = formatWorkbenchExport(all, { format: 'md', includeEvidence: true });
+    assert.match(mdWithEv, /关联时间线/);
+    assert.match(mdWithEv, /产品对齐会/);
+    const mdNoEv = formatWorkbenchExport(all, { format: 'md', includeEvidence: false });
+    assert.doesNotMatch(mdNoEv, /关联时间线/);
+    const csv = formatWorkbenchExport(all, { format: 'csv', includeEvidence: false });
+    assert.ok(csv.startsWith('\uFEFF'));
+    assert.match(csv, /"核对对账单""含引号"""/);
+    const parsedJson = JSON.parse(formatWorkbenchExport(all, { format: 'json', includeEvidence: true }));
+    assert.equal(parsedJson.total, 2);
+    assert.equal(parsedJson.items[0].evidence.length >= 1, true);
+  } finally {
+    await store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

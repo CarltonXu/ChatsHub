@@ -51,8 +51,9 @@ test('bot uses the scanner identity, drops foreign and duplicate messages, and p
     assert.equal(bot.status().recipientReady, false);
     assert.equal((await bot.test()).ok, false);
     assert.equal(persisted.recipient.id, 'owner');
-    assert.equal((await bot.configure({ history: true, scopes: [] })).ok, false);
-    await bot.configure({ workbench: true, push: true, scopes: catalog.map((item) => item.key) });
+    assert.deepEqual(persisted.settings, { push: true, chat: true, workbench: true, workbenchWrite: true, history: true, allowCloud: true, scopeMode: 'all', scopes: [] });
+    assert.equal((await bot.configure({ scopeMode: 'selected', history: true, scopes: [] })).ok, false);
+    await bot.configure({ chat: false, history: false, workbench: true, push: true, scopeMode: 'selected', scopes: catalog.map((item) => item.key) });
     assert.equal(persisted.settings.scopes.length, catalog.length);
     assert.equal(JSON.stringify(bot.status()).includes(persisted.account.token), false);
     queued.push(message('foreign', 'stranger', '我的待办'), message('question', 'owner', '我的待办'), message('question', 'owner', '我的待办'));
@@ -116,7 +117,7 @@ test('bot uses the scanner identity, drops foreign and duplicate messages, and p
     assert.equal(persisted.settings.chat, true);
     await chat('casual-continued', '你好', 5);
     assert.equal(dialogueInputs.at(-1).length, 4);
-    await bot.configure({ allowCloud: true });
+    await bot.configure({ allowCloud: false });
     await chat('casual-reset', '重新开始', 6);
     assert.deepEqual(dialogueInputs.at(-1), []);
     holdAnswer = new Promise((resolve) => { finish = resolve; });
@@ -523,8 +524,8 @@ test('bot transport requires an explicit acknowledgment for sends', async () => 
   await send();
 });
 
-test('inbound owner messages without saved permissions are recorded and receive setup guidance, and configure preserves logs', async () => {
-  let persisted, queued = [], sent = [], cursor = 0, clock = Date.now();
+test('new connection starts with default-on permissions, and explicitly disabled permissions emit setup guidance while configure preserves logs', async () => {
+  let persisted, queued = [], sent = [], cursor = 0, clock = Date.now(), answerCalls = 0;
   const bot = createWechatBot({
     storage: { load: () => persisted, save: (value) => { persisted = value; }, forget: () => { persisted = null; } },
     transport: {
@@ -541,24 +542,44 @@ test('inbound owner messages without saved permissions are recorded and receive 
     now: () => clock,
     candidates: async () => [],
     authorize: () => true,
-    answer: async () => assert.fail('permissionless greeting should be handled with onboarding reply without calling answer'),
+    answer: async (question) => {
+      answerCalls++;
+      return { text: `回复:${question}`, conversational: true };
+    },
   });
   try {
     await bot.connect();
     await until(() => bot.status().phase === 'online');
+    assert.equal(persisted.settings.push, true);
+    assert.equal(persisted.settings.workbench, true);
+    assert.equal(persisted.settings.history, true);
+    assert.equal(persisted.settings.chat, true);
+    assert.equal(persisted.settings.scopeMode, 'all');
     queued.push({
-      message_id: 'hello-1', from_user_id: 'owner', to_user_id: 'bot-a',
+      message_id: 'hello-default', from_user_id: 'owner', to_user_id: 'bot-a',
       context_token: 'ctx-1', message_type: 1, create_time_ms: clock,
       item_list: [{ type: 1, text_item: { text: '你好' } }],
     });
     await until(() => sent.length === 1);
-    assert.match(sent[0].text, /尚未开启机器人回复与查询权限/);
-    assert.equal(bot.conversation().messages.length, 2);
-    assert.equal(bot.logs().requests.length, 1);
+    assert.equal(answerCalls, 1);
+    assert.equal(sent[0].text, '回复:你好');
+
+    await bot.configure({ push: false, chat: false, workbench: false, workbenchWrite: false, history: false, scopeMode: 'all', scopes: [] });
+    clock += 5000;
+    queued.push({
+      message_id: 'hello-disabled', from_user_id: 'owner', to_user_id: 'bot-a',
+      context_token: 'ctx-2', message_type: 1, create_time_ms: clock,
+      item_list: [{ type: 1, text_item: { text: '你好' } }],
+    });
+    await until(() => sent.length === 2);
+    assert.equal(answerCalls, 1);
+    assert.match(sent[1].text, /尚未开启机器人回复与查询权限/);
+    assert.equal(bot.conversation().messages.length, 4);
+    assert.equal(bot.logs().requests.length, 2);
     await bot.configure({ workbench: true, scopeMode: 'all', scopes: [] });
     assert.equal(persisted.settings.scopeMode, 'all');
-    assert.equal(bot.conversation().messages.length, 2);
-    assert.equal(bot.logs().requests.length, 1);
+    assert.equal(bot.conversation().messages.length, 4);
+    assert.equal(bot.logs().requests.length, 2);
   } finally { bot.stop(); }
 });
 
@@ -590,4 +611,198 @@ test('scopeMode=all allows non-excluded connected chats for workbench, push, and
   assert.match(historyRes.text, /work 进展正常/);
   const blockedRes = await queries.answer('私密群昨天讨论了什么', settings, null, signal);
   assert.match(blockedRes.text, /没有在当前可读的授权会话中匹配/);
+});
+
+test('assistant hub supports calendar/todo creation, detail drill-down, completion via voice confirmation, subscriptions, brief, and FTS search', async () => {
+  let excluded = new Set(['secret']);
+  const clock = new Date(2026, 11, 14, 10, 0).getTime();
+  const storeRows = [
+    {
+      id: 'todo-existing',
+      kind: 'reminder_todo',
+      status: 'pending',
+      title: '给张总发合同',
+      summary: '请在今天确认客户合同报价单并回传。',
+      payload: { dueIso: new Date(2026, 11, 14, 17, 0).toISOString() },
+      evidence: [{ id: 'ev-1', provider: 'wechat', chatId: 'work', chatName: '商务群', sender: '张总', timestamp: Math.floor(clock / 1000) - 600, text: '麻烦今天把正式合同发过来核对', connection: 'conn-1' }],
+      updatedAt: 100,
+    },
+  ];
+  const subs = [];
+  const ftsHits = [
+    { provider: 'wechat', chat: 'work', ts: Math.floor(clock / 1000) - 40 * 86400, body: '测试环境账号：admin / pass1234' },
+    { provider: 'wechat', chat: 'secret', ts: Math.floor(clock / 1000) - 40 * 86400, body: '私密密钥禁止泄露' },
+  ];
+  const queries = createBotQueries({
+    now: () => clock,
+    isExcluded: (_provider, id) => excluded.has(id),
+    sourceFor: (provider) => provider === 'wechat' ? {
+      account: 'acc-1',
+      connection: 'conn-1',
+      list: async () => [{ id: 'work', name: '商务群' }, { id: 'secret', name: '私密群' }],
+      read: async () => ({ ok: true, messages: [{ timestamp: Math.floor(clock / 1000) - 120, body: '今天合同审批顺利完成' }] }),
+    } : null,
+    listProposals: async () => storeRows,
+    getProposal: async (id) => storeRows.find((r) => r.id === id) || null,
+    createProposal: async (item) => {
+      const created = { ...item, id: `created-${storeRows.length + 1}`, updatedAt: clock + storeRows.length };
+      storeRows.push(created);
+      return created;
+    },
+    updateTodoStatus: async (proposal, nextStatus, resolutionNote, canUpdate) => {
+      if (!canUpdate()) return false;
+      const idx = storeRows.findIndex((r) => r.id === proposal.id);
+      storeRows[idx] = { ...storeRows[idx], status: nextStatus, payload: { ...storeRows[idx].payload, resolutionNote }, updatedAt: storeRows[idx].updatedAt + 1 };
+      return true;
+    },
+    searchAcross: async ({ q }) => ({ enabled: true, hits: ftsHits.filter((h) => h.body.includes(q)) }),
+    listSubscriptions: async () => subs,
+    upsertSubscription: async (sub) => {
+      const rec = { id: `sub-${subs.length + 1}`, hitCount: 0, ...sub };
+      subs.push(rec);
+      return rec;
+    },
+    deleteSubscription: async (id) => {
+      const idx = subs.findIndex((s) => s.id === id);
+      if (idx >= 0) subs.splice(idx, 1);
+      return idx >= 0;
+    },
+    modelFor: () => ({ primary: {} }),
+    infer: async (_models, _instruction, data) => {
+      if (data.evidence) return JSON.stringify({ answer: data.evidence[0].text, refs: [1] });
+      if (data.capabilities) return JSON.stringify({ route: 'history' });
+      return JSON.stringify({ chat: 0, days: 3, keyword: '测试环境' });
+    },
+  });
+  const settings = { chat: true, push: true, workbench: true, workbenchWrite: true, history: true, scopeMode: 'all', scopes: [] };
+  const signal = new AbortController().signal;
+
+  // 1) Create calendar event & query it back
+  const calCreated = await queries.answer('定个日程：明天下午三点半开项目评审会', settings, null, signal, [], undefined, { viaVoice: true });
+  assert.match(calCreated.text, /已加入 ChatsHub 日程/);
+  assert.match(calCreated.text, /项目评审会/);
+  const calList = await queries.answer('明天有什么日程', settings, null, signal);
+  assert.match(calList.text, /项目评审会/);
+
+  // 2) Create todo & inspect detail
+  const todoCreated = await queries.answer('提醒我周五提交季度对账单', settings, null, signal, [], undefined, { viaVoice: true });
+  assert.match(todoCreated.text, /已加入 ChatsHub 待办/);
+  const todos = await queries.answer('我的待办', settings, null, signal);
+  assert.match(todos.text, /给张总发合同/);
+  const detail = await queries.answer('第 1 项详情', settings, todos.memory, signal);
+  assert.match(detail.text, /正式合同发过来核对/);
+
+  // 3) Complete todo using voice bare confirmation (no hex code required for voice)
+  const askComplete = await queries.answer('完成第 1 项', settings, todos.memory, signal, [], undefined, { viaVoice: true });
+  assert.match(askComplete.text, /标记为已完成/);
+  const doneConfirm = await queries.answer('确认', settings, askComplete.memory, signal, [], undefined, { viaVoice: true });
+  assert.match(doneConfirm.text, /已完成「给张总发合同」/);
+  assert.equal(storeRows[0].status, 'auto_resolved');
+
+  // 4) Platform subscriptions add/list/remove
+  const addKw = await queries.answer('订阅 报价', settings, null, signal);
+  assert.match(addKw.text, /已订阅关键词「报价」/);
+  const addChat = await queries.answer('订阅 商务群消息', settings, null, signal);
+  assert.match(addChat.text, /已订阅会话「商务群」/);
+  const subList = await queries.answer('我的订阅', settings, null, signal);
+  assert.match(subList.text, /关键词：「报价」/);
+  assert.match(subList.text, /关注会话：商务群/);
+  const delSub = await queries.answer('取消第 1 个订阅', settings, subList.memory, signal);
+  assert.match(delSub.text, /已取消订阅/);
+  assert.equal(subs.length, 1);
+
+  // 5) On-demand daily brief
+  const brief = await queries.answer('今日简报', settings, null, signal);
+  assert.match(brief.text, /【ChatsHub 今日简报】/);
+  assert.match(brief.text, /未完成待办/);
+
+  // 6) Full-text index fallback for old history, respecting blacklist
+  const oldSearch = await queries.answer('上个月谁发过测试环境账号？', settings, null, signal);
+  assert.match(oldSearch.text, /admin \/ pass1234/);
+  assert.doesNotMatch(oldSearch.text, /私密密钥/);
+  assert.match(oldSearch.text, /本机全文索引/);
+});
+
+test('wechat bot processes voice_item text, decrypts CDN voice media for transcription, sends non-text fallback, and pushes subscription alerts', async () => {
+  const { createCipheriv, randomBytes } = require('node:crypto');
+  const rawKey = randomBytes(16);
+  const cipher = createCipheriv('aes-128-ecb', rawKey, null);
+  const plainSilk = Buffer.from('#!SILK_V3_FIXTURE_AUDIO');
+  const encryptedAudio = Buffer.concat([cipher.update(plainSilk), cipher.final()]);
+
+  let persisted, queued = [], sent = [], cursor = 0, clock = Date.now();
+  const seenVoiceFlag = [], downloadedUrls = [];
+  const bot = createWechatBot({
+    storage: { load: () => persisted, save: (value) => { persisted = value; }, forget: () => { persisted = null; } },
+    transport: {
+      start: async () => ({ qrcode: 'ticket', qrcode_img_content: 'qr' }),
+      login: async () => ({ status: 'confirmed', ilink_bot_id: 'bot-v', ilink_user_id: 'owner', bot_token: 'tok', baseurl: 'https://ilinkai.weixin.qq.com' }),
+      poll: async (_account, _cursor, signal) => {
+        if (!cursor) return { msgs: [], get_updates_buf: String(++cursor) };
+        while (!queued.length) await wait(10, undefined, { signal });
+        return { msgs: queued.splice(0), get_updates_buf: String(++cursor) };
+      },
+      downloadMedia: async (media) => {
+        downloadedUrls.push(media.encrypt_query_param);
+        const { decryptBotMedia } = require('../src/assistant/wechat-bot-transport');
+        return decryptBotMedia(encryptedAudio, media.aes_key);
+      },
+      send: async (_account, recipient, context, text) => { sent.push({ recipient, context, text }); },
+    },
+    transcribeVoice: async (bytes) => (bytes.equals(plainSilk) ? '帮我查看今日简报' : ''),
+    qrEncode: async () => 'data:image/png;base64,AAA=',
+    now: () => clock,
+    pushDelay: 10,
+    candidates: async () => [],
+    authorize: (_item, _settings) => true,
+    answer: async (question, _settings, _mem, _sig, _dlg, _rep, meta) => {
+      seenVoiceFlag.push(meta?.viaVoice);
+      return { text: `语音识别结果:${question}` };
+    },
+  });
+  try {
+    await bot.connect();
+    await until(() => bot.status().phase === 'online');
+
+    // 1) Pre-transcribed WeChat iLink voice_item.text
+    queued.push({
+      message_id: 'v-1', from_user_id: 'owner', to_user_id: 'bot-v', context_token: 'ctx-1', message_type: 1,
+      item_list: [{ type: 3, voice_item: { text: '我的待办' } }],
+    });
+    await until(() => sent.length === 1);
+    assert.equal(seenVoiceFlag[0], true);
+    assert.equal(sent[0].text, '语音识别结果:我的待办');
+    assert.equal(bot.conversation().messages[0].kind, 'voice');
+
+    // 2) Encrypted CDN voice media without voice_item.text
+    clock += 5000;
+    queued.push({
+      message_id: 'v-2', from_user_id: 'owner', to_user_id: 'bot-v', context_token: 'ctx-2', message_type: 1,
+      item_list: [{ type: 3, voice_item: { media: { encrypt_query_param: 'enc-voice-1', aes_key: rawKey.toString('base64') } } }],
+    });
+    await until(() => sent.length === 2);
+    assert.deepEqual(downloadedUrls, ['enc-voice-1']);
+    assert.equal(seenVoiceFlag[1], true);
+    assert.equal(sent[1].text, '语音识别结果:帮我查看今日简报');
+
+    // 3) Unsupported image/file returns friendly non-silent guidance
+    clock += 5000;
+    queued.push({
+      message_id: 'img-1', from_user_id: 'owner', to_user_id: 'bot-v', context_token: 'ctx-3', message_type: 1,
+      item_list: [{ type: 2, image_item: {} }],
+    });
+    await until(() => sent.length === 3);
+    assert.match(sent[2].text, /非文字消息/);
+
+    // 4) Platform subscription hit alert delivery
+    bot.onSubscriptionHits([{
+      subscriptionId: 'sub-1', kind: 'keyword', keyword: '合同',
+      provider: 'wechat', connection: 'conn-1', chatId: 'work', chatName: '商务群',
+      sender: '张总', messageId: 'm-99', text: '最新合同报价已发请确认',
+    }]);
+    await until(() => sent.length === 4);
+    assert.match(sent[3].text, /订阅命中 1 条/);
+    assert.match(sent[3].text, /关键词「合同」/);
+    assert.match(sent[3].text, /商务群 · 张总/);
+  } finally { bot.stop(); }
 });

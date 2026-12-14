@@ -43,6 +43,10 @@ const { createProactiveEngine } = require('./src/assistant/proactive-engine');
 const { createWechatBot, openBotStorage } = require('./src/assistant/wechat-bot');
 const { createWechatBotTransport } = require('./src/assistant/wechat-bot-transport');
 const { createBotQueries } = require('./src/assistant/wechat-bot-queries');
+const { formatWorkbenchExport } = require('./src/assistant/workbench-export');
+const { decodeVoiceInWorker } = require('./src/wechat/wechat-voice');
+const { transcribeWechatVoice } = require('./src/wechat/wechat-transcribe');
+const { decodeVoice: decodeGenericVoice, audioFormat } = require('./src/whatsapp/reader-media');
 const { defaultDesktopPath } = require('./src/whatsapp/desktop-source');
 const { loadReaderSkill, renderReaderSkill, apiConnectionInfo, DEFAULT_API_PORT } = require('./src/api/reader-skill');
 const {vpnOrigin,startReaderGateway,READER_GATEWAY_PORT}=require('./src/api/reader-gateway');
@@ -1150,25 +1154,47 @@ function registerIpc() {
     },
     listProposals: async (options) => (await ensureAssistant()).assistantStore.listProposals(options),
     getProposal: async (id) => (await ensureAssistant()).assistantStore.getProposal(id),
+    createProposal: async (item) => {
+      const { assistantStore: db } = await ensureAssistant();
+      const { inserted } = await db.upsertProposals([item]);
+      if (inserted[0]) push('bridge:assistant-updated', { type: 'proposal-updated', proposal: inserted[0] });
+      return inserted[0] || null;
+    },
+    updateTodoStatus: async (proposal, status, resolutionNote, canUpdate) => {
+      const { assistantStore: db } = await ensureAssistant();
+      const payload = resolutionNote ? { ...(proposal.payload || {}), resolutionNote } : proposal.payload;
+      const updated = await db.updateProposal(proposal.id, { status, payload }, { expected: proposal, canUpdate });
+      if (updated) push('bridge:assistant-updated', { type: 'proposal-updated', proposal: updated });
+      return !!updated;
+    },
     startFollowing: async (proposal, canUpdate) => {
       const { assistantStore: db } = await ensureAssistant();
       const updated = await db.updateProposal(proposal.id, { status: 'progressing' }, { expected: proposal, canUpdate });
       if (updated) push('bridge:assistant-updated', { type: 'proposal-updated', proposal: updated });
       return !!updated;
     },
-    modelFor(settings) {
+    searchAcross: async (opts) => searchIndex?.searchAcross?.(opts) || { enabled: false, hits: [] },
+    listSubscriptions: async () => (await ensureAssistant()).assistantStore.listSubscriptions(),
+    upsertSubscription: async (sub) => {
+      const { assistantStore: db } = await ensureAssistant();
+      const saved = await db.upsertSubscription(sub);
+      push('bridge:assistant-updated', { type: 'subscriptions-updated' });
+      return saved;
+    },
+    deleteSubscription: async (id) => {
+      const { assistantStore: db } = await ensureAssistant();
+      const removed = await db.deleteSubscription(id);
+      push('bridge:assistant-updated', { type: 'subscriptions-updated' });
+      return removed;
+    },
+    modelFor(_settings) {
       try {
         const { primary, backup } = store.resolveScene('assistant');
-        const supported = (record) => record?.type === 'ollama' || (settings.allowCloud && record?.type !== 'agent'
-          && !!record && connectionRoute(record).base.startsWith('https://'));
+        const supported = (record) => record?.type === 'ollama'
+          || (record?.type !== 'agent' && !!record && connectionRoute(record).base.startsWith('https://'));
         const resolvedPrimary = supported(primary) ? primary : null;
         const resolvedBackup = supported(backup) ? backup : null;
-        const primaryCloud = !!primary && primary.type !== 'agent' && primary.type !== 'ollama'
-          && connectionRoute(primary).base.startsWith('https://');
-        const reason = resolvedPrimary ? 'ready'
-          : !primary ? 'unconfigured'
-            : (primaryCloud && !settings.allowCloud) ? 'cloud_disabled'
-              : 'unsupported';
+        const reason = resolvedPrimary ? 'ready' : !primary ? 'unconfigured' : 'unsupported';
         return {
           primary: resolvedPrimary,
           backup: resolvedBackup,
@@ -1180,9 +1206,24 @@ function registerIpc() {
     infer: async (models, instruction, data, signal, onModelAttempt) => (await askModelWithFallback({ ...models, instruction, data, onModelAttempt,
       getKey: (record) => store.credentials(record), options: { signal, instructionOnly: true, timeoutMs: 35_000 } })).text,
   });
+  const voiceResourcesDir = () => (app.isPackaged ? path.join(process.resourcesPath, 'wechat-runtime') : path.join(__dirname, 'build', 'wechat-runtime'));
   wechatBot = createWechatBot({ ...botQueries, transport: createWechatBotTransport(),
     storage: openBotStorage(path.join(app.getPath('userData'), 'wechat-bot.bin'), safeStorage),
     qrEncode: (value) => require('qrcode').toDataURL(value, { width: 240, margin: 2 }),
+    transcribeVoice: process.platform === 'darwin' ? async (bytes) => {
+      const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes || []);
+      let wav;
+      if (buf.subarray(0, 12).toString('ascii').includes('#!SILK_V3')) {
+        wav = (await decodeVoiceInWorker(buf)).wav;
+      } else if (buf.subarray(0, 4).toString('ascii') === 'RIFF') {
+        wav = buf;
+      } else if (audioFormat(buf)) {
+        wav = await decodeGenericVoice(buf);
+      } else {
+        throw new Error('voice_format');
+      }
+      return transcribeWechatVoice(voiceResourcesDir(), wav);
+    } : null,
   });
   const assistantReady = openAssistantStore(path.join(app.getPath('userData'), 'assistant.db')).then((db) => {
     assistantStore = db;
@@ -1196,6 +1237,7 @@ function registerIpc() {
       getWhatsapp: () => serviceState === 'ready' ? { service, readyAt: liveInfo?.readyAt, pushname: liveInfo?.me?.pushname, account: liveInfo?.me?.wid } : null,
       notify: (ev) => push('bridge:assistant-updated', ev),
       onInserted: (items, context) => wechatBot?.onInserted(items, context),
+      onSubscriptionHits: (hits) => wechatBot?.onSubscriptionHits(hits),
     });
     proactiveEngine.startAutopilot();
     const initialRun = setTimeout(() => {
@@ -1279,6 +1321,28 @@ function registerIpc() {
     const { assistantStore: store } = await ensureAssistant();
     return { ok: await store.markProposalSeen(id, throughCount) };
   }, { ok: false });
+  handleMain('bridge:assistant-subscriptions', async () => {
+    const { assistantStore: db } = await ensureAssistant();
+    return { ok: true, subscriptions: await db.listSubscriptions() };
+  }, { ok: false, subscriptions: [] });
+  handleMain('bridge:assistant-subscription-upsert', async (_event, input) => {
+    const { assistantStore: db } = await ensureAssistant();
+    const item = await db.upsertSubscription(input);
+    push('bridge:assistant-updated', { type: 'subscriptions-updated' });
+    return { ok: true, item, subscriptions: await db.listSubscriptions() };
+  }, { ok: false });
+  handleMain('bridge:assistant-subscription-toggle', async (_event, id, enabled) => {
+    const { assistantStore: db } = await ensureAssistant();
+    const item = await db.toggleSubscription(id, enabled);
+    push('bridge:assistant-updated', { type: 'subscriptions-updated' });
+    return { ok: true, item, subscriptions: await db.listSubscriptions() };
+  }, { ok: false });
+  handleMain('bridge:assistant-subscription-delete', async (_event, id) => {
+    const { assistantStore: db } = await ensureAssistant();
+    const removed = await db.deleteSubscription(id);
+    push('bridge:assistant-updated', { type: 'subscriptions-updated' });
+    return { ok: removed, subscriptions: await db.listSubscriptions() };
+  }, { ok: false });
   handleMain('bridge:assistant-trace', async () => {
     const { proactiveEngine: eng } = await ensureAssistant();
     return eng.getTraceState();
@@ -1315,6 +1379,71 @@ function registerIpc() {
       return await eng.approveProposal(id, options);
     } catch (e) {
       return { ok: false, needsDeliveryCheck: e?.code === 'delivery_uncertain', error: e?.message || '执行批准动作失败。' };
+    }
+  }, { ok: false });
+  handleMain('bridge:assistant-progress', async (_event, id, note) => {
+    const { proactiveEngine: eng } = await ensureAssistant();
+    try { return await eng.progressProposal(id, note || ''); }
+    catch (e) { return { ok: false, error: e?.message || '移入跟进失败。' }; }
+  }, { ok: false });
+  handleMain('bridge:assistant-create', async (_event, input) => {
+    const { proactiveEngine: eng } = await ensureAssistant();
+    try { return await eng.createManualProposal(input || {}); }
+    catch (e) { return { ok: false, error: e?.message || '创建待办或日程失败。' }; }
+  }, { ok: false });
+  handleMain('bridge:assistant-batch', async (_event, input) => {
+    const { proactiveEngine: eng } = await ensureAssistant();
+    try { return await eng.batchProposals(input || {}); }
+    catch (e) { return { ok: false, error: e?.message || '批量操作失败。' }; }
+  }, { ok: false });
+  handleMain('bridge:assistant-export', async (_event, input = {}) => {
+    const { assistantStore: db } = await ensureAssistant();
+    const format = ['md', 'csv', 'json'].includes(input?.format) ? input.format : 'md';
+    const includeEvidence = input?.includeEvidence !== false;
+    const scope = ['filtered', 'all', 'ids'].includes(input?.scope) ? input.scope : 'filtered';
+    let rows = [];
+    if (scope === 'ids' && Array.isArray(input.ids) && input.ids.length) {
+      const wanted = new Set(input.ids.filter((id) => typeof id === 'string'));
+      const all = await db.listProposals({ status: 'all', limit: 1000 });
+      rows = all.filter((item) => wanted.has(item.id));
+    } else if (scope === 'filtered' && input.filters && typeof input.filters === 'object') {
+      rows = await db.listProposals({ limit: 1000, workspace: input.filters });
+    } else {
+      rows = await db.listProposals({ status: 'all', limit: 1000 });
+    }
+    const scopeLabel = scope === 'ids' ? '智能工作台 · 选中事项导出' : scope === 'filtered' ? '智能工作台 · 筛选结果导出' : '智能工作台 · 全部事项导出';
+    const content = formatWorkbenchExport(rows, { format, includeEvidence, scopeLabel });
+    if (input?.clipboardOnly) {
+      clipboard.writeText(content);
+      return { ok: true, count: rows.length, copied: true };
+    }
+    if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, canceled: true };
+    const extLabels = { md: 'Markdown 文档', csv: 'CSV 表格', json: 'JSON 数据' };
+    const dayKey = new Date().toISOString().slice(0, 10);
+    const picked = await dialog.showSaveDialog(mainWindow, {
+      title: '导出智能工作台记录',
+      defaultPath: path.join(app.getPath('downloads'), `ChatsHub-工作台-${dayKey}.${format}`),
+      filters: [{ name: extLabels[format], extensions: [format] }],
+    });
+    if (picked.canceled || !picked.filePath) return { ok: false, canceled: true };
+    await fs.promises.writeFile(picked.filePath, content, 'utf8');
+    return { ok: true, count: rows.length, filePath: picked.filePath };
+  }, { ok: false });
+  handleMain('bridge:assistant-generate-briefing', async () => {
+    const { assistantStore: db } = await ensureAssistant();
+    try {
+      const res = await botQueries.dailyBrief({ workbench: true, history: true, scopeMode: 'all', scopes: [] }, new AbortController().signal, () => {});
+      const nowDate = new Date();
+      const dayKey = `${nowDate.getFullYear()}-${String(nowDate.getMonth() + 1).padStart(2, '0')}-${String(nowDate.getDate()).padStart(2, '0')}`;
+      const briefing = await db.saveBriefing({
+        dayKey,
+        title: `${dayKey} 跨平台智能简报`,
+        digestMarkdown: res?.text || '今日暂无工作台或群聊摘要。',
+      });
+      push('bridge:assistant-updated', { type: 'proposal-updated' });
+      return { ok: true, briefing, briefings: await db.listBriefings(7) };
+    } catch (e) {
+      return { ok: false, error: e?.message || '生成今日简报失败。' };
     }
   }, { ok: false });
   handleMain('bridge:assistant-undo', async (_event, id) => {

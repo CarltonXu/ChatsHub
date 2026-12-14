@@ -703,8 +703,8 @@
             <section class="bot-panel bot-settings bot-capability-card" aria-labelledby="wechatBotCapabilities">
               <div class="bot-cap-header">
                 <div>
-                  <h3 id="wechatBotCapabilities">机器人能力</h3>
-                  <p class="hint">在微信私聊机器人即可使用以下能力，所有数据仅来自已授权会话。</p>
+                  <h3 id="wechatBotCapabilities">ChatsHub 平台能力</h3>
+                  <p class="hint">通过微信语音或文字即可直接调用 ChatsHub 全部能力（日程、待办、订阅与全库检索均归属本机平台）。</p>
                 </div>
               </div>
               <div class="bot-ai-banner" id="wechatBotAiBanner" data-state="warn">
@@ -714,55 +714,73 @@
                 </div>
                 <p class="hint" id="wechatBotModelState"></p>
                 <div class="bot-ai-banner-actions">
-                  <button type="button" id="wechatBotEnableCloud" hidden>开启外部模型</button>
                   <button type="button" id="wechatBotGoAi" class="primary">前往配置 AI 模型 →</button>
                 </div>
               </div>
               <div class="bot-cap-groups" id="wechatBotCapGroups">
                 <div class="bot-cap-group">
                   <div class="bot-cap-group-head">
-                    <strong>工作台待办管理</strong>
-                    <em class="bot-tag" data-tone="ok">本地规则 · 无需 AI</em>
+                    <strong>工作台日程与待办闭环</strong>
+                    <em class="bot-tag" data-tone="ok">语音/文字直达 · 无需 AI</em>
                   </div>
                   <div class="bot-cap-examples">
-                    <div class="bot-cap-example"><code>「我的待办」</code><span>查看授权范围内未完成待办</span></div>
-                    <div class="bot-cap-example"><code>「把第 1 项移到跟进中」</code><span>微信二次确认后推进待办状态</span></div>
-                    <div class="bot-cap-example"><code>新待办主动推送</code><span>发现重要新待办时主动私信提醒</span></div>
+                    <div class="bot-cap-example"><code>「今天有什么日程？」「我的待办」</code><span>查询工作台今日日程与未完成待办</span></div>
+                    <div class="bot-cap-example"><code>「第 1 项详情」「完成第 1 项」</code><span>查看来源原话，或语音/文字完成待办</span></div>
+                    <div class="bot-cap-example"><code>「定个明天下午3点评审会」「提醒我周五对账」</code><span>直接写入 ChatsHub 日程与待办</span></div>
+                  </div>
+                </div>
+                <div class="bot-cap-group">
+                  <div class="bot-cap-group-head">
+                    <strong>平台订阅与今日简报</strong>
+                    <em class="bot-tag" data-tone="push">跨通道共享</em>
+                  </div>
+                  <div class="bot-cap-examples">
+                    <div class="bot-cap-example"><code>「订阅 合同」「订阅 研发群消息」</code><span>实时命中关键词或会话时主动提醒</span></div>
+                    <div class="bot-cap-example"><code>「今日简报」「我的订阅」</code><span>一键汇总今日日程、待办与群聊要点</span></div>
                   </div>
                 </div>
                 <div class="bot-cap-group bot-cap-ai-group" data-ai-locked="true">
                   <div class="bot-cap-group-head">
-                    <strong>群聊总结与历史检索</strong>
+                    <strong>群聊总结与全库历史检索</strong>
                     <em class="bot-tag" data-tone="model" data-ai-badge>需先配置 AI</em>
                   </div>
                   <div class="bot-cap-examples">
                     <div class="bot-cap-example"><code>「总结研发群今天聊了什么」</code><span>按群聊与日期提炼聊天重点</span></div>
-                    <div class="bot-cap-example"><code>「汇总最近各群的进展和待办」</code><span>跨已授权群生成结构化日报</span></div>
+                    <div class="bot-cap-example"><code>「上个月谁发过报价单？」</code><span>直连本机全文索引搜早期历史记录</span></div>
                   </div>
                 </div>
                 <div class="bot-cap-group bot-cap-ai-group" data-ai-locked="true">
                   <div class="bot-cap-group-head">
-                    <strong>自由对话与信息问答</strong>
+                    <strong>自由对话与语音润色</strong>
                     <em class="bot-tag" data-tone="model" data-ai-badge>需先配置 AI</em>
                   </div>
                   <div class="bot-cap-examples">
-                    <div class="bot-cap-example"><code>「热线最近反馈了什么问题？」</code><span>检索授权聊天原文并归纳回答</span></div>
-                    <div class="bot-cap-example"><code>「帮我润色一段回复客户的说明」</code><span>自由对话交流（不读取本机数据）</span></div>
+                    <div class="bot-cap-example"><code>「帮我润色一段回复客户的说明」</code><span>输出可直接长按复制发送的精简正文</span></div>
                   </div>
                 </div>
               </div>
             </section>
+            <section class="bot-panel bot-settings" id="wechatBotSubsCard" aria-labelledby="wechatBotSubsTitle">
+              <div class="bot-subs-head">
+                <div>
+                  <h3 id="wechatBotSubsTitle">平台订阅提醒</h3>
+                  <p class="hint">归属 ChatsHub 平台 · 微信与后续通道共享。命中新消息时推送提醒。</p>
+                </div>
+              </div>
+              <form class="bot-sub-form" id="wechatBotSubForm">
+                <input type="text" id="wechatBotSubInput" placeholder="输入订阅关键词（或发微信语音说「订阅 报价」）" aria-label="新增平台订阅关键词" maxlength="80">
+                <button type="submit" id="wechatBotSubAdd">添加订阅</button>
+              </form>
+              <ul class="bot-sub-list" id="wechatBotSubList" aria-label="ChatsHub 订阅列表"><li class="hint">暂无订阅规则。添加关键词后，命中授权会话新消息将自动提醒。</li></ul>
+            </section>
             <section class="bot-panel bot-settings" aria-labelledby="wechatBotPolicyTitle">
-              <h3 id="wechatBotPolicyTitle">权限与会话范围</h3>
-              <p id="wechatBotPolicyLocked" class="hint">绑定接收人后，可分别开启微信里的对话、通知与查询。</p>
+              <h3 id="wechatBotPolicyTitle">通知与访问范围</h3>
+              <p id="wechatBotPolicyLocked" class="hint">扫码绑定后将自动开启默认能力；你也可在这里按需收紧推送提醒或限定会话范围。</p>
               <form class="bot-setup-fields" id="wechatBotPolicies" hidden>
-                <h4>允许机器人向此接收人提供</h4>
-                <label class="bot-policy-row"><span><span class="bot-policy-title">自由对话 <em class="bot-tag" data-tone="model">需 AI 模型</em></span><small class="hint">不自动开放本机数据</small></span><input type="checkbox" class="toggle-switch" role="switch" id="wechatBotChat"></label>
-                <label class="bot-policy-row"><span><span class="bot-policy-title">推送新待办 <em class="bot-tag" data-tone="ok">本地规则</em></span><small class="hint">仅标题和截止时间，不补发历史待办</small></span><input type="checkbox" class="toggle-switch" role="switch" id="wechatBotPush"></label>
-                <label class="bot-policy-row"><span><span class="bot-policy-title">查询工作台待办 <em class="bot-tag" data-tone="ok">本地规则</em></span><small class="hint">发送「我的待办」可直接查本地待办，无需 AI 模型</small></span><input type="checkbox" class="toggle-switch" role="switch" id="wechatBotWorkbench"></label>
-                <label class="bot-policy-row"><span><span class="bot-policy-title">允许将待办移入跟进中 <em class="bot-tag" data-tone="ok">本地操作</em></span><small class="hint">需同时开启工作台查询；每次在微信确认，仅修改本机状态</small></span><input type="checkbox" class="toggle-switch" role="switch" id="wechatBotWorkbenchWrite"></label>
-                <label class="bot-policy-row"><span><span class="bot-policy-title">查询聊天历史 <em class="bot-tag" data-tone="model">需 AI 模型</em></span><small class="hint">按群聊或主题汇总历史聊天片段</small></span><input type="checkbox" class="toggle-switch" role="switch" id="wechatBotHistory"></label>
-                <label class="bot-policy-row"><span><span class="bot-policy-title">允许外部模型 <em class="bot-tag" data-tone="push">云端安全</em></span><small class="hint">仅向已配置的 HTTPS 模型提供必要片段</small></span><input type="checkbox" class="toggle-switch" role="switch" id="wechatBotCloud"></label>
+                <h4>按需调整（默认已全部开启，切换即时生效）</h4>
+                <label class="bot-policy-row"><span><span class="bot-policy-title">推送新待办 <em class="bot-tag" data-tone="ok">本地规则</em></span><small class="hint">发现重要新待办时主动推送标题和截止时间，可随时关闭免打扰</small></span><input type="checkbox" class="toggle-switch" role="switch" id="wechatBotPush"></label>
+                <label class="bot-policy-row"><span><span class="bot-policy-title">工作台待办（查询与推进） <em class="bot-tag" data-tone="ok">本地操作</em></span><small class="hint">查询「我的待办」，并支持经微信二次确认码将待办移入跟进中</small></span><input type="checkbox" class="toggle-switch" role="switch" id="wechatBotWorkbench"></label>
+                <label class="bot-policy-row"><span><span class="bot-policy-title">查询聊天历史 <em class="bot-tag" data-tone="model">需 AI 模型</em></span><small class="hint">按群聊或主题汇总历史聊天片段（自动遵循「设置」中的屏蔽名单）</small></span><input type="checkbox" class="toggle-switch" role="switch" id="wechatBotHistory"></label>
                 <div class="bot-scope-mode-section">
                   <div class="bot-scope-mode-head">
                     <strong>授权会话范围</strong>
@@ -771,7 +789,7 @@
                       <button type="button" id="wechatBotScopeModeSelected" aria-pressed="false">仅限指定会话</button>
                     </div>
                   </div>
-                  <p class="hint" id="wechatBotScopeModeHint">包含所有未在「设置」中屏蔽的微信/WhatsApp 会话（同时作用于待办推送、待办查询与聊天检索）。</p>
+                  <p class="hint" id="wechatBotScopeModeHint">默认包含所有未在「设置」中屏蔽的微信/WhatsApp 会话（无需手动勾选即可使用）。</p>
                 </div>
                 <details id="wechatBotScopeDrawer" class="bot-scope-drawer" hidden>
                   <summary class="bot-scope-drawer-head">
@@ -796,7 +814,7 @@
                     <div class="bot-scope-footer"><span id="wechatBotScopeCount" class="hint" role="status"></span><div class="actions"><button type="button" id="wechatBotScopePrev">上一页</button><button type="button" id="wechatBotScopeNext">下一页</button></div></div>
                   </div>
                 </details>
-                <div class="actions"><button type="submit" class="primary">保存机器人权限</button></div>
+                <div class="actions" id="wechatBotPolicyActions"><button type="submit" class="primary">保存指定会话</button></div>
               </form>
               <p id="wechatBotFeedback" class="hint" role="status"></p>
             </section>
@@ -1546,7 +1564,10 @@
           <p class="page-lede" id="assistantConnectorBar">自动从微信与 WhatsApp 过滤噪点、聚合跨数据源真实事件并持续追踪闭环状态。</p>
         </div>
         <div class="assistant-header-actions">
-          <button type="button" id="btnOpenIntegrations" class="quiet">⚙ 范围、黑名单与外部联动</button>
+          <button type="button" id="btnAssistantCreate" class="primary">+ 新建</button>
+          <button type="button" id="btnAssistantBriefing" class="quiet">每日简报</button>
+          <button type="button" id="btnAssistantExport" class="quiet">导出台账</button>
+          <button type="button" id="btnOpenIntegrations" class="quiet">⚙ 联动与范围</button>
           <button type="button" id="btnOpenAgentSync" class="quiet">Agent / MCP →</button>
         </div>
       </header>
@@ -1614,6 +1635,24 @@
                   <option value="meeting_briefing">会前准备</option>
                   <option value="note_digest">资料沉淀</option>
                 </select>
+              </div>
+              <div class="triage-tools-row">
+                <select id="assistantSortSelect" aria-label="列表排序方式">
+                  <option value="active">按最近消息排序</option>
+                  <option value="scheduled">按计划 / 截止时间排序</option>
+                </select>
+                <button type="button" id="btnAssistantBatchMode" class="quiet" aria-pressed="false">批量操作</button>
+              </div>
+            </div>
+            <div id="assistantBatchBar" class="triage-batch-bar" hidden>
+              <span id="assistantBatchCount" class="hint">已选 0 项</span>
+              <div class="triage-batch-actions">
+                <button type="button" id="btnBatchSelectAll" class="quiet">全选</button>
+                <button type="button" id="btnBatchProgress" class="quiet">跟进</button>
+                <button type="button" id="btnBatchResolve" class="quiet">完成</button>
+                <button type="button" id="btnBatchDismiss" class="quiet">忽略</button>
+                <button type="button" id="btnBatchExport" class="quiet">导出</button>
+                <button type="button" id="btnBatchExit" class="quiet">完成多选</button>
               </div>
             </div>
             <div id="assistantRunResultFilter" class="actions" hidden><span class="hint">正在查看本轮写入的事项</span><button type="button" id="assistantExitRunResults" class="quiet">返回全部事项</button></div>
@@ -1925,6 +1964,57 @@
   <header class="dialog-header"><div><h2 id="backupIssueTitle">未归档明细</h2><p class="hint">显示此会话仍缺失的附件及原因</p></div><form method="dialog"><button class="dialog-close" aria-label="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></form></header>
   <div id="backupIssueBody" class="backup-wizard-body" role="region" aria-label="缺失附件列表"></div>
   <footer class="backup-wizard-footer"><p id="backupIssueNote" class="hint" role="status"></p><div class="backup-wizard-actions"><button id="backupIssuePrev" type="button">上一页</button><button id="backupIssueNext" type="button">下一页</button></div></footer>
+</dialog>
+<dialog id="assistantExportDialog" class="workspace-dialog assistant-modal" aria-labelledby="assistantExportTitle">
+  <header class="dialog-header"><div><h2 id="assistantExportTitle">导出智能工作台记录</h2><p class="hint">导出为标准 Markdown、Excel 表格或 JSON 备份，支持隐私摘要筛选。</p></div><button type="button" data-close-dialog="assistantExportDialog" id="assistantExportClose" class="dialog-close" aria-label="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></header>
+  <form id="assistantExportForm" class="assistant-modal-body">
+    <fieldset class="assistant-modal-field"><legend>导出范围</legend>
+      <label><input type="radio" name="assistantExportScope" value="filtered" checked> 仅当前筛选结果（推荐）</label>
+      <label><input type="radio" name="assistantExportScope" value="all"> 全部工作台事件（最多 1000 项）</label>
+      <label id="assistantExportIdsLabel" hidden><input type="radio" name="assistantExportScope" value="ids"> <span id="assistantExportIdsText">已选条目</span></label>
+    </fieldset>
+    <fieldset class="assistant-modal-field"><legend>导出格式</legend>
+      <div class="assistant-export-formats">
+        <label><input type="radio" name="assistantExportFormat" value="md" checked> Markdown <code>.md</code>（周报/文档）</label>
+        <label><input type="radio" name="assistantExportFormat" value="csv"> CSV <code>.csv</code>（Excel 统计）</label>
+        <label><input type="radio" name="assistantExportFormat" value="json"> JSON <code>.json</code>（结构化备份）</label>
+      </div>
+    </fieldset>
+    <label class="assistant-modal-check"><input type="checkbox" id="assistantExportEvidence" checked> 包含关联时间线原话摘要（对外发送前可取消勾选）</label>
+    <p id="assistantExportNote" class="hint" role="status"></p>
+    <footer class="assistant-modal-actions">
+      <button type="button" id="btnAssistantExportCopy" class="quiet">复制到剪贴板</button>
+      <button type="submit" id="btnAssistantExportFile" class="primary">导出保存到文件…</button>
+    </footer>
+  </form>
+</dialog>
+<dialog id="assistantCreateDialog" class="workspace-dialog assistant-modal" aria-labelledby="assistantCreateTitle">
+  <header class="dialog-header"><div><h2 id="assistantCreateTitle">新建工作台事项</h2><p class="hint">直接写入 ChatsHub 本机工作台，与微信语音新建互通。</p></div><button type="button" data-close-dialog="assistantCreateDialog" id="assistantCreateClose" class="dialog-close" aria-label="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></header>
+  <form id="assistantCreateForm" class="assistant-modal-body">
+    <label class="assistant-modal-label">类型<select id="assistantCreateKind"><option value="reminder_todo">待办跟进</option><option value="calendar_event">日程事件</option></select></label>
+    <label class="assistant-modal-label">标题<input type="text" id="assistantCreateTitleInput" maxlength="200" required placeholder="例如：周五前发送合同报价 / 项目评审会"></label>
+    <label class="assistant-modal-label">计划 / 截止时间（可选）<input type="datetime-local" id="assistantCreateTimeInput"></label>
+    <label class="assistant-modal-label" id="assistantCreateLocationWrap" hidden>地点（可选）<input type="text" id="assistantCreateLocationInput" maxlength="120" placeholder="会议室或线上链接"></label>
+    <label class="assistant-modal-label">备注摘要（可选）<textarea id="assistantCreateSummaryInput" rows="3" maxlength="1000" placeholder="补充关键背景或交付标准…"></textarea></label>
+    <p id="assistantCreateNote" class="hint" role="status"></p>
+    <footer class="assistant-modal-actions">
+      <button type="submit" id="btnAssistantCreateSubmit" class="primary">添加到工作台</button>
+    </footer>
+  </form>
+</dialog>
+<dialog id="assistantBriefingDialog" class="workspace-dialog assistant-modal is-wide" aria-labelledby="assistantBriefingTitle">
+  <header class="dialog-header"><div><h2 id="assistantBriefingTitle">每日跨源简报</h2><p class="hint">查看后台沉淀与手动生成的跨群简报，支持一键复制 Markdown。</p></div><button type="button" data-close-dialog="assistantBriefingDialog" id="assistantBriefingClose" class="dialog-close" aria-label="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></header>
+  <div class="assistant-modal-body">
+    <div class="assistant-briefing-bar">
+      <select id="assistantBriefingSelect" aria-label="选择日期简报"></select>
+      <div class="assistant-briefing-btns">
+        <button type="button" id="btnAssistantGenBriefing" class="primary">生成今日最新简报</button>
+        <button type="button" id="btnAssistantCopyBriefing" class="quiet">复制全文</button>
+      </div>
+    </div>
+    <p id="assistantBriefingNote" class="hint" role="status"></p>
+    <pre id="assistantBriefingContent" class="assistant-briefing-pre">暂无简报记录，点击上方「生成今日最新简报」即可汇总今日日程、待办与授权群聊要点。</pre>
+  </div>
 </dialog>
 <dialog id="backupWizard" class="workspace-dialog backup-wizard" aria-labelledby="backupWizardTitle">
   <header class="dialog-header"><div><h2 id="backupWizardTitle">新建自动归档</h2><p id="backupWizardStep" class="hint"></p></div><button id="btnCloseBackupWizard" type="button" class="dialog-close" aria-label="关闭归档向导"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></header>

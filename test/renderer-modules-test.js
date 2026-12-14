@@ -170,7 +170,7 @@ test('robot workspace shows read-only records and paginates the full permission 
       { source: 'connection', level: 'info', at: 100, message: '消息通道在线' },
       { source: 'message', level: 'warn', at: 200, message: '发送结果未知' },
     ] };
-    return { ok: true, bound: true, connected: true, phase: 'online', settings: { workbench: true, chat: true }, transcriptRevision: 1, logRevision: 1 };
+    return { ok: true, bound: true, connected: true, phase: 'online', settings: { workbench: true, history: true }, transcriptRevision: 1, logRevision: 1 };
   } } };
   const context = vm.createContext({ window, document, setInterval: () => {}, switchPage: (target, options) => page.push(`${target}:${options.accessTab}`) });
   vm.runInContext(read('wechat-bot-ui.js'), context);
@@ -180,7 +180,7 @@ test('robot workspace shows read-only records and paginates the full permission 
   assert.equal($('wechatBotPolicies').hidden, false);
   assert.equal($('wechatBotWorkbench').checked, true);
   assert.equal($('wechatBotTranscript').children[0].children[1].children[1].textContent, '从手机发来的问题');
-  assert.equal($('wechatBotChat').checked, true);
+  assert.equal($('wechatBotHistory').checked, true);
   const request = $('wechatBotRequests').children[0];
   assert.equal(request.dataset.status, 'error');
   assert.equal(request.children[0].children[0].dataset.tone, 'error');
@@ -1372,7 +1372,7 @@ test('wechat bot scan-to-online flow keeps progress visible through connecting a
   assert.equal($('wechatBotScan').hidden, true);
 });
 
-test('wechat bot capability card displays AI status, enable-cloud hint, examples, and Settings AI navigation', async () => {
+test('wechat bot capability card displays AI status, unsupported hint, examples, and Settings AI navigation', async () => {
   const { $, document, make } = createFakeDom();
   $('wechatBotCard').getClientRects = () => [{}];
   $('wechatBotQr').removeAttribute = () => {};
@@ -1405,24 +1405,212 @@ test('wechat bot capability card displays AI status, enable-cloud hint, examples
   assert.deepEqual(pageSwitches, ['settings']);
   assert.deepEqual(modelTabClicks, ['models']);
 
-  state = { ...state, modelStatus: 'cloud_disabled', modelName: 'DeepSeek-V3' };
+  state = { ...state, modelStatus: 'unsupported', modelName: 'codex-cli' };
   await window.refreshWechatBot();
-  assert.equal($('wechatBotAiBanner').dataset.state, 'info');
-  assert.match($('wechatBotAiTitle').textContent, /DeepSeek-V3/);
-  assert.equal($('wechatBotEnableCloud').hidden, false);
+  assert.equal($('wechatBotAiBanner').dataset.state, 'warn');
+  assert.match($('wechatBotAiTitle').textContent, /暂不支持/);
   assert.equal(group1.dataset.aiLocked, 'true');
-  assert.equal(badge1.textContent, '需开启外部模型');
-  $('wechatBotEnableCloud').onclick();
-  assert.equal($('wechatBotCloud').checked, true);
+  assert.equal(badge1.textContent, '需先配置 AI');
 
   state = { ...state, modelReady: true, modelStatus: 'ready', modelName: 'DeepSeek-V3' };
   await window.refreshWechatBot();
   assert.equal($('wechatBotAiBanner').dataset.state, 'ready');
-  assert.equal($('wechatBotEnableCloud').hidden, true);
   assert.equal(group1.dataset.aiLocked, 'false');
   assert.equal(badge1.textContent, 'AI 驱动 · 已就绪');
 
   const html = read('index.html');
   assert.match(html, /id="wechatBotStageSteps"[\s\S]*id="wechatBotStageProgress"[\s\S]*id="wechatBotStageSuccess"/);
   assert.match(html, /id="wechatBotAiBanner"[\s\S]*id="wechatBotGoAi"[\s\S]*id="wechatBotCapGroups"/);
+  assert.doesNotMatch(html, /id="wechatBotCloud"|id="wechatBotWorkbenchWrite"|id="wechatBotChat"/);
+});
+
+test('wechat bot toggles auto-save immediately and test button explains protocol until first inbound message', async () => {
+  const { $, document } = createFakeDom();
+  $('wechatBotCard').getClientRects = () => [{}];
+  $('wechatBotQr').removeAttribute = () => {};
+  const configs = [];
+  const state = {
+    ok: true, bound: true, connected: true, phase: 'online', recipientReady: false,
+    settings: { push: true, workbench: true, history: true, scopeMode: 'all', scopes: [] },
+    transcriptRevision: 0, logRevision: 0,
+  };
+  const window = { bridge: { wechatBot: async (action, data) => {
+    if (action === 'configure') { configs.push(data); return { ...state, settings: { ...data, scopes: [] } }; }
+    if (action === 'scopes') return { ok: true, scopes: [] };
+    if (action === 'conversation') return { ok: true, revision: 0, messages: [] };
+    if (action === 'logs') return { ok: true, revision: 0, requests: [], entries: [] };
+    return state;
+  } } };
+  const ctx = vm.createContext({ window, document, setInterval: () => {} });
+  vm.runInContext(read('wechat-bot-ui.js'), ctx);
+  document.dispatch('DOMContentLoaded');
+
+  await window.refreshWechatBot();
+  assert.equal($('wechatBotTest').disabled, true);
+  assert.match($('wechatBotTest').title, /微信协议/);
+  assert.equal($('wechatBotPolicyActions').hidden, true);
+  $('wechatBotPush').checked = false;
+  $('wechatBotPush').onchange();
+  await flush();
+  assert.equal(configs.length, 1);
+  assert.deepEqual(structuredClone(configs[0]), {
+    push: false, chat: true, workbench: true, workbenchWrite: true,
+    history: true, allowCloud: true, scopeMode: 'all', scopes: [],
+  });
+});
+
+test('wechat bot renders platform subscriptions panel with CRUD and voice transcript tag', async () => {
+  const { $, document } = createFakeDom();
+  $('wechatBotCard').getClientRects = () => [{}];
+  $('wechatBotQr').removeAttribute = () => {};
+  let subs = [{ id: 's1', kind: 'keyword', keyword: '合同', enabled: true, hitCount: 3 }];
+  const state = { ok: true, bound: true, connected: true, phase: 'online', settings: { push: true, workbench: true, history: true, scopeMode: 'all', scopes: [] }, transcriptRevision: 1, logRevision: 0 };
+  const window = { bridge: {
+    wechatBot: async (action) => {
+      if (action === 'conversation') return { ok: true, revision: 1, messages: [{ direction: 'in', kind: 'voice', text: '帮我查今天日程', at: 1000 }] };
+      if (action === 'logs') return { ok: true, revision: 0, requests: [], entries: [] };
+      if (action === 'scopes') return { ok: true, scopes: [] };
+      return state;
+    },
+    assistantSubscriptions: async () => ({ ok: true, subscriptions: subs }),
+    assistantSubscriptionUpsert: async ({ keyword }) => {
+      subs = [...subs, { id: 's2', kind: 'keyword', keyword, enabled: true, hitCount: 0 }];
+      return { ok: true, subscriptions: subs };
+    },
+    assistantSubscriptionToggle: async (id, enabled) => {
+      subs = subs.map((s) => s.id === id ? { ...s, enabled } : s);
+      return { ok: true, subscriptions: subs };
+    },
+    assistantSubscriptionDelete: async (id) => {
+      subs = subs.filter((s) => s.id !== id);
+      return { ok: true, subscriptions: subs };
+    },
+  } };
+  const ctx = vm.createContext({ window, document, setInterval: () => {} });
+  vm.runInContext(read('wechat-bot-ui.js'), ctx);
+  document.dispatch('DOMContentLoaded');
+  await flush();
+
+  assert.equal($('wechatBotSubList').children.length, 1);
+  assert.match($('wechatBotSubList').children[0].children[0].children[0].textContent, /合同/);
+
+  $('wechatBotSubInput').value = '报价';
+  await $('wechatBotSubForm').onsubmit({ preventDefault() {} });
+  assert.equal($('wechatBotSubList').children.length, 2);
+  assert.equal($('wechatBotSubInput').value, '');
+
+  // Toggle pause & delete
+  await $('wechatBotSubList').children[0].children[1].children[0].onclick();
+  assert.equal(subs[0].enabled, false);
+  await $('wechatBotSubList').children[1].children[1].children[1].onclick();
+  assert.equal(subs.length, 1);
+
+  await window.refreshWechatBot();
+  const msgMeta = $('wechatBotTranscript').children[1].children[1].children[0];
+  assert.ok(msgMeta.children.some((node) => node.textContent === '语音指令'));
+
+  const html = read('index.html');
+  assert.match(html, /id="wechatBotSubsCard"[\s\S]*id="wechatBotSubForm"[\s\S]*id="wechatBotSubList"/);
+});
+
+test('smart workbench supports native progress CTA, create/briefing/export modals, scheduled sorting, and batch selection', async () => {
+  const { $, document, make, byId } = createFakeDom([
+    'page-assistant', 'assistantProposalsList', 'proposalsSummary', 'assistantSortSelect',
+    'btnAssistantBatchMode', 'assistantBatchBar', 'assistantBatchCount', 'btnBatchSelectAll',
+    'btnBatchProgress', 'btnBatchResolve', 'btnBatchDismiss', 'btnBatchExport', 'btnBatchExit',
+    'btnAssistantCreate', 'assistantCreateDialog', 'assistantCreateForm', 'assistantCreateKind',
+    'assistantCreateTitleInput', 'assistantCreateTimeInput', 'assistantCreateLocationWrap',
+    'assistantCreateLocationInput', 'assistantCreateSummaryInput', 'assistantCreateNote',
+    'btnAssistantBriefing', 'assistantBriefingDialog', 'assistantBriefingSelect',
+    'assistantBriefingContent', 'assistantBriefingNote', 'btnAssistantGenBriefing',
+    'btnAssistantExport', 'assistantExportDialog', 'assistantExportForm', 'assistantExportIdsLabel',
+    'assistantExportIdsText', 'assistantExportEvidence', 'assistantExportNote', 'btnAssistantExportCopy',
+    'assistantMatterInspector', 'assistantEmptyInspector', 'inspectorFooterActions', 'inspectorTitleInput',
+    'inspectorTimeInput', 'inspectorTimeWrap', 'inspectorTargetSelect', 'inspectorKindBadge',
+    'inspectorStatusTag', 'inspectorConfidenceTag', 'inspectorSummaryText', 'inspectorReasonText',
+    'inspectorEvidenceList', 'inspectorTimelineCount', 'btnToggleTimelineAll',
+  ]);
+  document.getElementById = (id) => byId.get(id) || null;
+  document.createDocumentFragment = () => make('fragment');
+  for (const dlgId of ['assistantCreateDialog', 'assistantBriefingDialog', 'assistantExportDialog']) {
+    $(dlgId).showModal = () => { $(dlgId).open = true; $(dlgId).hidden = false; };
+    $(dlgId).close = () => { $(dlgId).open = false; $(dlgId).hidden = true; };
+    $(dlgId).querySelector = (sel) => {
+      if (sel.includes('value="ids"')) return { checked: false };
+      if (sel.includes('assistantExportScope')) return { value: 'filtered' };
+      if (sel.includes('assistantExportFormat')) return { value: 'md' };
+      return null;
+    };
+  }
+  const tabs = ['pending', 'progressing', 'done'].map((tab) => {
+    const btn = make('button');
+    btn.dataset.proposalTab = tab;
+    btn.setAttribute('aria-pressed', String(tab === 'pending'));
+    return btn;
+  });
+  $('page-assistant').querySelectorAll = (sel) => (sel === '[data-proposal-tab]' ? tabs : []);
+  $('page-assistant').classList.toggle('active', true);
+
+  const now = Date.now();
+  const calls = [];
+  let proposals = [
+    { id: 'p-late', kind: 'reminder_todo', status: 'pending', title: '后天待办', summary: '晚点到期', payload: { dueIso: new Date(now + 48 * 3600_000).toISOString() }, evidence: [{ id: 'e1', provider: 'wechat', chatName: '群A', timestamp: Math.floor(now / 1000) }], updatedAt: now },
+    { id: 'p-soon', kind: 'calendar_event', status: 'pending', title: '逾期会议', summary: '已过期', payload: { startIso: new Date(now - 3600_000).toISOString() }, evidence: [{ id: 'e2', provider: 'platform', chatName: '工作台', timestamp: Math.floor(now / 1000) - 10 }], updatedAt: now - 10 },
+  ];
+  const window = {
+    bridge: {
+      assistantState: async (input) => { calls.push(['state', input?.filters?.sort]); return { ok: true, proposals, briefings: [{ dayKey: '2026-12-14', title: '今日简报', digestMarkdown: '# 今日重点' }], connectors: { connectors: {} }, counts: { pending: proposals.length, progressing: 0, done: 0 }, proposalPage: { offset: 0, limit: 150, total: proposals.length } }; },
+      assistantProgress: async (id) => { calls.push(['progress', id]); return { ok: true }; },
+      assistantCreate: async (payload) => { calls.push(['create', payload.title]); const item = { id: 'p-new', kind: payload.kind, status: 'pending', title: payload.title, payload: {}, evidence: [], updatedAt: now + 1 }; proposals = [item, ...proposals]; return { ok: true, proposal: item }; },
+      assistantBatch: async (payload) => { calls.push(['batch', payload.action, payload.ids.length]); return { ok: true, updated: payload.ids.length, failed: 0 }; },
+      assistantExport: async (payload) => { calls.push(['export', payload.scope, payload.format, payload.clipboardOnly]); return { ok: true, count: proposals.length }; },
+      assistantGenerateBriefing: async () => { calls.push(['gen-brief']); return { ok: true, briefings: [{ dayKey: '2026-12-14', title: '今日最新简报', digestMarkdown: '# 最新内容' }] }; },
+    },
+  };
+  const ctx = vm.createContext({ window, document, notifyApp: () => {} });
+  vm.runInContext(read('ai-assistant-ui.js'), ctx);
+  window.initAssistantWorkspace();
+  await flush();
+
+  // 1) Native progress CTA & copy Markdown exist on inspector footer without external apps
+  const leftBtns = $('inspectorFooterActions').children[0].children;
+  assert.ok(leftBtns.some((b) => /移入跟进中/.test(b.textContent)));
+  assert.ok(leftBtns.some((b) => /复制 Markdown/.test(b.textContent)));
+  await leftBtns.find((b) => /移入跟进中/.test(b.textContent)).onclick();
+  assert.ok(calls.some((c) => c[0] === 'progress'));
+
+  // 2) Sort by scheduled orders overdue/earlier first & attaches due pill
+  $('assistantSortSelect').value = 'scheduled';
+  $('assistantSortSelect').onchange();
+  await flush();
+  const groupBodies = $('assistantProposalsList').children[0].children.filter((n) => n.className === 'triage-day-group-body');
+  assert.equal(groupBodies[0].children[0].dataset.triageProposal, 'p-soon');
+  assert.ok(groupBodies[0].children[0].children[0].children.some((n) => /已逾期/.test(n.textContent)));
+
+  // 3) Batch selection & batch action
+  $('btnAssistantBatchMode').onclick();
+  assert.equal($('assistantBatchBar').hidden, false);
+  $('btnBatchSelectAll').onclick();
+  assert.equal($('assistantBatchCount').textContent, '已选 2 项');
+  await $('btnBatchResolve').onclick();
+  assert.ok(calls.some((c) => c[0] === 'batch' && c[1] === 'resolve' && c[2] === 2));
+
+  // 4) Create modal submits & closes
+  $('btnAssistantCreate').onclick();
+  assert.equal($('assistantCreateDialog').open, true);
+  $('assistantCreateTitleInput').value = '手动新增汇报';
+  await $('assistantCreateForm').onsubmit({ preventDefault() {} });
+  assert.ok(calls.some((c) => c[0] === 'create' && c[1] === '手动新增汇报'));
+
+  // 5) Briefing & Export modals
+  $('btnAssistantBriefing').onclick();
+  assert.equal($('assistantBriefingContent').textContent, '# 今日重点');
+  await $('btnAssistantGenBriefing').onclick();
+  assert.equal($('assistantBriefingContent').textContent, '# 最新内容');
+  $('btnAssistantExport').onclick();
+  await $('btnAssistantExportCopy').onclick();
+  assert.ok(calls.some((c) => c[0] === 'export' && c[3] === true));
+
+  const html = read('index.html');
+  assert.match(html, /id="assistantExportDialog"[\s\S]*id="assistantCreateDialog"[\s\S]*id="assistantBriefingDialog"/);
 });
