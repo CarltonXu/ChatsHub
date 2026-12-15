@@ -2076,6 +2076,7 @@ function bindEvents() {
     };
   }
   window.bindGlobalShortcuts?.({ getCurrentPage: () => currentPage, switchPage });
+  window.ChatsHubTourGuide?.init?.({ switchPage });
 
   let chatSearchTimer = null;
   $('chatSearch').oninput = (e) => {
