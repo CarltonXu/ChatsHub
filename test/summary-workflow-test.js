@@ -227,7 +227,7 @@ async function main() {
       assert.equal(listState.defaultId, pRec.id);
       assert.equal(listState.fallbackId, bRec.id);
       assert.deepEqual(listState.routing, { assistantModelId: pRec.id, summaryModelId: bRec.id });
-      assert.deepEqual(listState.policy, { autoFailover: true, lowReasoning: false });
+      assert.deepEqual(listState.policy, { autoFailover: true, lowReasoning: false, allowVoiceCloudFallback: false });
       assert.equal(fStore.resolveScene('assistant').primary.id, pRec.id);
       assert.equal(fStore.resolveScene('assistant').backup.id, bRec.id);
       assert.equal(fStore.resolveScene('summary').primary.id, bRec.id);

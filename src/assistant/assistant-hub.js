@@ -535,6 +535,9 @@ function createAssistantHub({
     const baseMs = now();
     const startDay = new Date(baseMs); startDay.setHours(0, 0, 0, 0);
     const endDayMs = startDay.getTime() + 86400_000;
+    const tomorrowEndMs = endDayMs + 86400_000;
+    const slot = settings?.slot === 'morning' ? 'morning' : settings?.slot === 'evening' ? 'evening' : 'daily';
+    const slotLabel = slot === 'morning' ? '早报' : slot === 'evening' ? '晚报' : '今日简报';
     const sections = [];
     const memoryItems = [];
 
@@ -542,15 +545,22 @@ function createAssistantHub({
       if (settings.workbench) {
         const scan = await collectAuthorizedProposals({}, settings, signal);
         if (!scan.blockedReason) {
+          const eventStart = slot === 'evening' ? endDayMs : startDay.getTime();
+          const eventEnd = slot === 'evening' ? tomorrowEndMs : endDayMs;
           const events = scan.rows.filter((p) => {
             if (p.kind !== 'calendar_event' && !p.payload?.startIso) return false;
             const ts = Date.parse(p.payload?.startIso || p.payload?.dueIso || '');
-            return Number.isFinite(ts) && ts >= startDay.getTime() && ts < endDayMs;
+            return Number.isFinite(ts) && ts >= eventStart && ts < eventEnd;
           }).slice(0, 6);
-          const todos = scan.rows.filter((p) => TODO_KINDS.has(p.kind)).slice(0, 6);
+          const missed = scan.rows.filter((p) => p.payload?.radarType === 'missed_reply' || p.payload?.awaitingParty === 'me').slice(0, 6);
+          const todos = scan.rows.filter((p) => TODO_KINDS.has(p.kind) && p.payload?.radarType !== 'missed_reply').slice(0, 6);
           sections.push(events.length
-            ? `📅 今日日程（${events.length}）\n${events.map((e) => `• ${formatDateTimeShort(e.payload?.startIso || e.payload?.dueIso)} ${text(e.title, 90)}`).join('\n')}`
-            : '📅 今日日程：暂无');
+            ? `📅 ${slot === 'evening' ? '明日日程预告' : '今日日程'}（${events.length}）\n${events.map((e) => `• ${formatDateTimeShort(e.payload?.startIso || e.payload?.dueIso)} ${text(e.title, 90)}`).join('\n')}`
+            : `📅 ${slot === 'evening' ? '明日日程预告' : '今日日程'}：暂无`);
+          if (missed.length) {
+            sections.push(`⚠️ 待我回复 / 防漏提醒（${missed.length}）\n${missed.map((m, i) => `${i + 1}. ${text(m.title, 90)}${m.payload?.waitingHours ? `（已等待 ${m.payload.waitingHours}h）` : ''}`).join('\n')}`);
+            memoryItems.push(...missed.map(({ id, updatedAt }) => ({ id, updatedAt })));
+          }
           if (todos.length) {
             sections.push(`✅ 未完成待办（${todos.length}）\n${todos.map((t, i) => `${i + 1}. ${text(t.title, 90)}（${t.status === 'pending' ? '待确认' : '跟进中'}）`).join('\n')}`);
             memoryItems.push(...todos.map(({ id, updatedAt }) => ({ id, updatedAt })));
@@ -583,8 +593,8 @@ function createAssistantHub({
           if (signal?.aborted) throw err;
         }
       }
-      report('已生成今日工作台与会话简报。', { stage: 'result', status: 'ok' });
-      const digestText = `【ChatsHub 今日简报】\n\n${sections.join('\n\n') || '当前没有可展示的工作台待办或群聊总结。'}`;
+      report(`已生成${slotLabel}。`, { stage: 'result', status: 'ok' });
+      const digestText = `【ChatsHub ${slotLabel}】\n\n${sections.join('\n\n') || '当前没有可展示的工作台待办或群聊总结。'}`;
       if (runId && typeof onDailyBriefFinish === 'function') {
         await onDailyBriefFinish(runId, {
           status: 'done',

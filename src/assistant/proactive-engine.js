@@ -576,6 +576,89 @@ function normalizeTimeline(rows = [], maxItems = 24) {
     .map((item, idx) => ({ ...item, ref: idx + 1 }));
 }
 
+const PROMO_BROADCAST_RE = /(?:限时优惠|双1[12]|秒杀|永久卡|扫码领取|立减\d+元|全场\d+折|退订|回复TD|点击领取|开户福利|优惠券)/;
+
+function detectMissedRepliesFromThreads(threads = [], { nowSec = Math.floor(Date.now() / 1000), thresholdHours = 2, includeGroupsMentioned = true } = {}) {
+  const minWaitSec = Math.max(1, Number(thresholdHours) || 2) * 3600;
+  const maxAgeSec = 72 * 3600;
+  const candidates = [];
+  for (const thread of threads) {
+    if (!thread?.chatId) continue;
+    const msgs = [...(thread.messages || [])].filter((m) => Number.isFinite(m?.timestamp) && m.timestamp > 0)
+      .sort((a, b) => a.timestamp - b.timestamp);
+    if (!msgs.length) continue;
+    const latestFromMeTs = msgs.reduce((max, m) => (m.fromMe && m.timestamp > max ? m.timestamp : max), 0);
+    const pendingIncoming = msgs.filter((m) => {
+      if (m.fromMe || m.timestamp <= latestFromMeTs) return false;
+      const ageSec = nowSec - m.timestamp;
+      if (ageSec < minWaitSec || ageSec > maxAgeSec) return false;
+      const body = String(m.body || '').trim();
+      if (!body || isBanterNoise(body) || ACK_CLOSE_RE.test(body) || PROMO_BROADCAST_RE.test(body)) return false;
+      if (thread.isGroup) {
+        return includeGroupsMentioned && !!m.mentionsMe;
+      }
+      const looksSubstantive = body.length >= 4 || /[?？请帮能可查核看确认发回给]/.test(body);
+      return looksSubstantive;
+    });
+    if (!pendingIncoming.length) continue;
+    const lastIn = pendingIncoming[pendingIncoming.length - 1];
+    const ageHours = Math.max(1, Math.round((nowSec - lastIn.timestamp) / 3600));
+    const idx = msgs.indexOf(lastIn);
+    const contextBurst = msgs.slice(Math.max(0, idx - 2), idx + 1);
+    candidates.push({
+      provider: thread.provider,
+      connection: thread.connection,
+      chatId: thread.chatId,
+      chatName: thread.chatName,
+      isGroup: !!thread.isGroup,
+      message: lastIn,
+      waitingSince: lastIn.timestamp,
+      ageHours,
+      timeline: contextBurst,
+    });
+  }
+  return candidates.slice(0, 15);
+}
+
+function buildMissedReplyProposal(hit) {
+  const m = hit.message;
+  const platName = hit.provider === 'wechat' ? '微信' : hit.provider === 'mail' ? '邮件' : 'WhatsApp';
+  const sender = m.senderName || (hit.isGroup ? '群成员' : hit.chatName) || '对方';
+  const topic = synthesizeTopicPhrase(m.body || '', '待回复消息');
+  const tl = normalizeTimeline(
+    (hit.timeline || [m]).map((x) => ({
+      id: x.id,
+      provider: hit.provider,
+      connection: hit.connection,
+      chatId: hit.chatId,
+      chatName: hit.chatName,
+      sender: x.fromMe ? '我' : (x.senderName || sender),
+      fromMe: !!x.fromMe,
+      timestamp: x.timestamp,
+      text: x.body || x.attachment?.name || '',
+    })),
+  );
+  return {
+    dedupKey: `missedreply:${hit.provider}:${hit.chatId}:${m.id}`,
+    kind: 'open_loop',
+    confidence: 0.88,
+    title: hit.isGroup ? `待回复 @我：${hit.chatName}（${topic}）` : `待回复 ${sender}：${topic}`,
+    summary: `${sender} 在${platName}「${hit.chatName}」发来消息已等待约 ${hit.ageHours} 小时尚未回复，建议尽快响应避免遗漏。`,
+    payload: {
+      title: `回复「${hit.chatName}」：${topic}`,
+      radarType: 'missed_reply',
+      awaitingParty: 'me',
+      waitingSince: hit.waitingSince,
+      waitingHours: hit.ageHours,
+      replySender: sender,
+      analysisReason: `${platName}防漏回复雷达：${sender} 发言已超阈值（等待 ${hit.ageHours}h）且之后暂无我方回复。`,
+      dueIso: new Date(Date.now() + 2 * 3600_000).toISOString(),
+      targetConnector: 'reminders',
+    },
+    evidence: tl,
+  };
+}
+
 function detectOpenLoopsFromThreads(threads = [], nowSec = Math.floor(Date.now() / 1000)) {
   const loops = [];
   for (const thread of threads) {
@@ -2159,7 +2242,70 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
           detail: `${scopeCounts}，黑名单跳过 ${skippedBlacklist} 个${skipGroupNote}${recoveredCount ? ` · ${backfill ? '指定补扫' : '短时回看发现'} ${recoveredCount} 条` : ''}｜最新时间 ${latestItemTs ? new Date(latestItemTs * 1000).toLocaleTimeString('zh-CN', { hour12: false }) : '无'}`,
         });
 
+        async function runMissedReplyPass() {
+          if (backfill) return { insertedMissed: [], resolvedMissed: 0 };
+          const radarCfg = connectors.status()?.missedReplyRadar || { enabled: true, thresholdHours: 2, includeGroupsMentioned: true };
+          if (radarCfg.enabled === false) return { insertedMissed: [], resolvedMissed: 0 };
+          const threadByKey = new Map(threads.map((t) => [`${t.provider}:${t.chatId}`, t]));
+          let resolvedMissed = 0;
+          for (const prop of catalog) {
+            if (!completable.has(prop.status) || prop.payload?.radarType !== 'missed_reply') continue;
+            const waitingSince = Number(prop.payload?.waitingSince || 0);
+            const ev0 = prop.evidence?.[0];
+            const thread = ev0 ? threadByKey.get(`${ev0.provider}:${ev0.chatId}`) : null;
+            if (!thread || !waitingSince) continue;
+            const reply = (thread.messages || []).find((m) => m.fromMe && Number(m.timestamp) > waitingSince);
+            if (!reply) continue;
+            const replyEv = normalizeTimeline([{
+              id: reply.id,
+              provider: thread.provider,
+              connection: thread.connection,
+              chatId: thread.chatId,
+              chatName: thread.chatName,
+              sender: '我',
+              fromMe: true,
+              timestamp: reply.timestamp,
+              text: reply.body || reply.attachment?.name || '[已回复]',
+            }]);
+            const updated = await saveProposalProgress(prop, {
+              status: 'auto_resolved',
+              payload: {
+                ...prop.payload,
+                awaitingParty: 'none',
+                closureReason: 'auto_reply_detected',
+                resolutionNote: '检测到你已在原会话中回复对方，防漏提醒自动闭环。',
+              },
+              evidence: appendTimelineAdditions(prop.evidence, replyEv),
+              messageUpdateIncrement: replyEv.length,
+            }, '[防漏雷达自动闭环]');
+            if (updated) {
+              resolvedMissed++;
+              Object.assign(prop, updated);
+            }
+          }
+          const hits = detectMissedRepliesFromThreads(threads, {
+            nowSec,
+            thresholdHours: radarCfg.thresholdHours || 2,
+            includeGroupsMentioned: radarCfg.includeGroupsMentioned !== false,
+          });
+          const pendingToInsert = [];
+          for (const hit of hits) {
+            const cand = buildMissedReplyProposal(hit);
+            const covered = [...catalog, ...pendingToInsert].some((p) => completable.has(p.status)
+              && shareChatIdentity(p, cand)
+              && (p.dedupKey === cand.dedupKey || shareExactEvidence(p, cand) || p.payload?.radarType === 'missed_reply'));
+            if (!covered) pendingToInsert.push(cand);
+          }
+          if (!pendingToInsert.length) return { insertedMissed: [], resolvedMissed };
+          const { inserted: insertedMissed } = await assistantStore.upsertProposals(pendingToInsert);
+          if (insertedMissed.length) {
+            try { onInserted?.(insertedMissed, { diagnostic: force, backfill, bootstrap, missedReply: true }); } catch {}
+          }
+          return { insertedMissed, resolvedMissed };
+        }
+
         if (!hasNewSignals || !chatBuckets.length) {
+          const missedResult = await runMissedReplyPass();
           const checked = await checkpoint(skippedCheckpoints);
           await continueScan();
           lastWatermarkTs = Math.max(watermark, ...checked);
@@ -2193,7 +2339,17 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
           }
           emitTraceUpdate();
           const snapshot = await getWorkspaceState();
-          return { ok: true, skipped: true, skippedIrrelevantGroups, usedModel: false, insertedCount: 0, evolvedCount: 0, autoExecutedCount: 0, snapshot, ...(backfill || manualDiagnostic ? { trace } : {}) };
+          return {
+            ok: true,
+            skipped: !(missedResult?.insertedMissed?.length || missedResult?.resolvedMissed),
+            skippedIrrelevantGroups,
+            usedModel: false,
+            insertedCount: missedResult?.insertedMissed?.length || 0,
+            evolvedCount: missedResult?.resolvedMissed || 0,
+            autoExecutedCount: 0,
+            snapshot,
+            ...(backfill || manualDiagnostic ? { trace } : {}),
+          };
         }
 
         const mentionHits = radarItemsAfterWm.filter((r) => r.category === 'mentions');
@@ -2279,7 +2435,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
               chatInfo: { chatName: bucket.chatName, platform: bucket.provider, isGroup: bucket.isGroup }, existingMatters,
               messages: sources.map((entry, index) => ({ ref: index + 1, text: clampMessageForPrompt(entry.text, 480),
                 sender: entry.sender, timestamp: entry.timestamp, fresh: entry.fresh, mentionsMe: !!entry.mentionsMe, fromMe: !!entry.fromMe })) },
-            options: { instructionOnly: true, stream: true, timeoutMs: 90000, idleTimeoutMs: 60000,
+            options: { scene: 'assistant', instructionOnly: true, stream: true, timeoutMs: 90000, idleTimeoutMs: 60000,
               reasoningEffort: lowReasoning ? 'low' : null, retryOnTimeout: 1 },
           });
           const reviewed = readCrossChatReview(result.text, sources, targets);
@@ -2406,6 +2562,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
                   ...(contextualReview ? { contextualReview: true } : {}),
                 },
                 options: {
+                  scene: 'assistant',
                   instructionOnly: true,
                   stream: true,
                   timeoutMs: 120000,
@@ -2475,7 +2632,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
                   reviewCandidates: events.map((event, index) => ({ candidate: index + 1, mergeIntoId: event.mergeIntoId,
                     title: event.title, summary: event.summary, status: event.status, contextAnchorId: event.contextAnchorId, dialogueContext: event.dialogueContext,
                     refs: numberedChunk.filter((entry) => event.evidence.some((proof) => proof.id === entry.id)).map((entry) => entry.ref) })) },
-                options: { instructionOnly: true, stream: true, timeoutMs: 90000, idleTimeoutMs: 60000,
+                options: { instructionOnly: true, stream: true, scene: 'assistant', timeoutMs: 90000, idleTimeoutMs: 60000,
                   reasoningEffort: lowReasoning ? 'low' : null, retryOnTimeout: 1 },
               });
               if (review.failedOver && review.usedRecord) failoverNotes.add(`证据复核已切换至备用「${review.usedRecord.name || review.usedRecord.model}」`);
@@ -2739,6 +2896,10 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
         if (inserted.length) {
           try { onInserted?.(inserted, { diagnostic: force, backfill, bootstrap }); } catch { /* Notification failure must not affect saved workbench items. */ }
         }
+        const missedAfter = await runMissedReplyPass();
+        if (missedAfter?.insertedMissed?.length) {
+          inserted.push(...missedAfter.insertedMissed);
+        }
         trace.counts.inserted = inserted.length;
         trace.resultIds = [...new Set([...inserted.map((proposal) => proposal.id), ...changedMatterIds])];
         const insertedIds = new Set(inserted.map((proposal) => proposal.dedupKey));
@@ -2914,7 +3075,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
             text: e.text,
           })),
         },
-        options: { instructionOnly: true, stream: true, timeoutMs: 120000, idleTimeoutMs: 60000, reasoningEffort: route.policy?.lowReasoning !== false ? 'low' : null, retryOnTimeout: 1 },
+        options: { scene: 'assistant', instructionOnly: true, stream: true, timeoutMs: 120000, idleTimeoutMs: 60000, reasoningEffort: route.policy?.lowReasoning !== false ? 'low' : null, retryOnTimeout: 1 },
       });
       const raw = reRes.text;
       let parsed = null;
@@ -3328,6 +3489,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
     startAutopilot,
     stopAutopilot,
     detectOpenLoopsFromThreads,
+    detectMissedRepliesFromThreads,
     buildRuleProposals,
   };
 }
@@ -3346,6 +3508,8 @@ module.exports = {
   decodeGatekeeperResponse,
   chunkBucketForModel,
   detectOpenLoopsFromThreads,
+  detectMissedRepliesFromThreads,
+  buildMissedReplyProposal,
   buildRuleProposals,
   createProactiveEngine,
 };

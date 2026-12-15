@@ -360,6 +360,7 @@ function createTranslationService({
       signal: controller.signal,
       instructionOnly: true,
       stream: true,
+      scene: 'translation',
       timeoutMs: TRANSLATION_TIMEOUT_MS,
       ...(modelState.lowReasoning ? { reasoningEffort: 'low' } : {}),
     };

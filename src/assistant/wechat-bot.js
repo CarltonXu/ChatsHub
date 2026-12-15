@@ -536,6 +536,21 @@ function createWechatBot({ transport, storage, qrEncode, candidates, authorize, 
       const delivery = await deliver('ChatsHub 测试通知 · 这条消息不包含聊天数据。', grants.signal, 'test');
       return delivery.status === 'accepted' ? status() : { ok: false, error: delivery.error || '此次通知未能确认投递。' };
     },
+    async pushBriefing({ slot = 'daily', text = '' } = {}) {
+      if (phase !== 'online' || !state?.recipient?.context) {
+        return { ok: false, skipped: true, reason: phase !== 'online' ? '机器人未在线' : '扫码账号尚未建立对话' };
+      }
+      const cleanText = String(text || '').trim().slice(0, 2600);
+      if (!cleanText) return { ok: false, skipped: true, reason: '简报正文为空' };
+      const label = slot === 'morning' ? '早报推送' : slot === 'evening' ? '晚报推送' : '每日简报推送';
+      const flow = startFlow('push', label);
+      step(flow, 'access', 'ok', '已确认微信机器人在线与接收账号。');
+      const delivery = await deliver(cleanText, grants.signal, 'briefing');
+      const outcome = delivery.status === 'accepted' ? 'ok' : delivery.status === 'failed' ? 'error' : delivery.status;
+      step(flow, 'delivery', outcome, outcome === 'ok' ? '已推送至微信对话。' : (delivery.error || '未能确认投递'));
+      finishFlow(flow, outcome);
+      return delivery.status === 'accepted' ? { ok: true } : { ok: false, error: delivery.error || '推送失败' };
+    },
     disconnect() { stop(); storage.forget(); state = undefined; error = ''; lastDelivery = undefined; clearTranscript(); log('connection', 'info', '机器人已断开，本机授权已清除。', null); return status(); },
   };
 }

@@ -265,9 +265,12 @@ function formatMessageText(text, mentions = []) {
 
 // ---- 页面切换 ---------------------------------------------------------------
 const accessTabKey = 'chatshub.access.tab';
-const accessTabs = { reader: ['accessTabReader', 'accessReader'], bot: ['accessTabBot', 'accessBot'] };
+const accessTabs = { reader: ['accessTabReader', 'accessReader'], bot: ['accessTabBot', 'accessBot'], tg: ['accessTabTg', 'accessTg'] };
 let activeAccessTab = 'reader';
-try { if (window.localStorage.getItem(accessTabKey) === 'bot') activeAccessTab = 'bot'; } catch { /* Use the default tab. */ }
+try {
+  const savedAccess = window.localStorage.getItem(accessTabKey);
+  if (savedAccess === 'bot' || savedAccess === 'tg') activeAccessTab = savedAccess;
+} catch { /* Use the default tab. */ }
 
 function selectAccessTab(tab, { focus = false } = {}) {
   if (!Object.hasOwn(accessTabs, tab)) return;
@@ -281,6 +284,7 @@ function selectAccessTab(tab, { focus = false } = {}) {
   }
   if (focus) $(accessTabs[tab][0]).focus();
   if (tab === 'bot') void window.refreshWechatBot?.();
+  else if (tab === 'tg') void window.refreshTelegramBot?.();
   else {
     $('apiUptime').textContent = fmtUptime();
     void refreshApiSources();

@@ -30,7 +30,7 @@ function watchWechatChanges(directory, notify, watchDirectory = watch) {
   return () => { for (const watcher of watchers) watcher.close(); };
 }
 
-function registerWechat({ ipcMain, dialog, window, shell, registry, resources, credentials, mediaCredentials, videos, stickers, validateMediaSample, documentsDir, userDataDir, logDir, platform = process.platform, logLine = () => {}, autoKey = startWindowsAutoKey, winImageKey = startWindowsImageKeyScan, macAutoKey = startMacAutoKey, onKeyStatus = () => {}, onMediaKeyStatus = () => {}, onSearchProgress = () => {}, onStatus = () => {}, onChange = () => {}, onShareChange = () => {}, onVoiceTranscript = () => {}, openSource = createWechatSource }) {
+function registerWechat({ ipcMain, dialog, window, shell, registry, resources, credentials, mediaCredentials, videos, stickers, validateMediaSample, documentsDir, userDataDir, logDir, platform = process.platform, logLine = () => {}, autoKey = startWindowsAutoKey, winImageKey = startWindowsImageKeyScan, macAutoKey = startMacAutoKey, onKeyStatus = () => {}, onMediaKeyStatus = () => {}, onSearchProgress = () => {}, onStatus = () => {}, onChange = () => {}, onShareChange = () => {}, onVoiceTranscript = () => {}, resolveVoiceFallback = () => ({}), openSource = createWechatSource }) {
   let source, unregister, accounts = [], busy = false, closing = false, connectionId = null, unreadAccount = null;
   let restoreState='idle',restoreError=null,restoreStarted=false,permissionDenied=false;
   const denied=e=>['EACCES','EPERM','permission_denied'].includes(e?.code||e?.message);
@@ -79,7 +79,8 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
       if(speech.busy)throw new Error('source_busy');
       speech.busy=true;
       try{
-        asset.transcript ||= await transcribeWechatVoice(resources,asset.wav);
+        const fb = typeof resolveVoiceFallback === 'function' ? (resolveVoiceFallback() || {}) : {};
+        asset.transcript ||= await transcribeWechatVoice(resources, asset.wav, { platform, ...fb });
         if(!live())throw new Error('source_changed');
         if(asset.transcript){try{onVoiceTranscript({chatId:input.chatId,id:input.id,text:asset.transcript});}catch{}}
         return {ok:true,text:asset.transcript,durationMs:asset.durationMs};
@@ -676,7 +677,6 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
     if(!event?.senderFrame||event.sender!==window()?.webContents||event.senderFrame!==event.sender.mainFrame)return {ok:false,error:'此操作不可用。'};
     if(!input?.connectionId||input.connectionId!==connectionId)return stale();
     if(typeof input.chatId!=='string'||!input.chatId||input.chatId.length>512||typeof input.id!=='string'||!(/^[a-f0-9]{32}$/.test(input.id))||!['play','transcribe'].includes(input.action))return {ok:false,error:'语音引用无效。'};
-    if(input.action==='transcribe'&&process.platform!=='darwin')return {ok:false,error:failure.voice_transcribe_unavailable};
     return read(async(s)=>{
       return readVoiceAsset(s,input,input.action==='transcribe');
     });

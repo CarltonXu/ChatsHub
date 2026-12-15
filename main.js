@@ -9,7 +9,7 @@
  */
 'use strict';
 
-const { app, BrowserWindow, Tray, Menu, ipcMain, shell, clipboard, nativeImage, nativeTheme, dialog, safeStorage, protocol, powerMonitor } = require('electron');
+const { app, BrowserWindow, Tray, Menu, Notification, ipcMain, shell, clipboard, nativeImage, nativeTheme, dialog, safeStorage, protocol, powerMonitor } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
@@ -31,21 +31,27 @@ const { openWechatCredentials } = require('./src/wechat/wechat-credentials');
 const { filters } = require('./src/shared/workspace-tools');
 const { registerExportIpc } = require('./src/archive/export-ipc');
 const {registerSearchIndex}=require('./src/search/index-service');
+const { expandSearchQuery, summarizeSearchHits } = require('./src/search/search-ai');
 const { registerBackup } = require('./src/backup/service');
-const { openModelStore, connectionRoute, askModelWithFallback } = require('./src/summary/summary-models');
+const { openModelStore, connectionRoute, askModelWithFallback, setTelemetryRecorder } = require('./src/summary/summary-models');
+const { createAiTelemetry } = require('./src/summary/ai-telemetry');
 const { registerSummary } = require('./src/summary/summary-workflow');
 const { createTranslationService } = require('./src/summary/chat-translation');
 const { registerAiAssistant } = require('./src/summary/ai-assistant');
 const { scanRadar } = require('./src/summary/radar');
 const { createSummaryHistory } = require('./src/summary/summary-history');
 const { createConnectorManager } = require('./src/assistant/connectors');
+const { createBriefingScheduler } = require('./src/assistant/briefing-scheduler');
 const { openAssistantStore } = require('./src/assistant/assistant-store');
 const { createProactiveEngine } = require('./src/assistant/proactive-engine');
 const { createWechatBot, openBotStorage } = require('./src/assistant/wechat-bot');
 const { createWechatBotTransport } = require('./src/assistant/wechat-bot-transport');
+const { createTelegramBot, openTelegramStorage } = require('./src/assistant/telegram-bot');
 const { createBotQueries } = require('./src/assistant/wechat-bot-queries');
 const { formatWorkbenchExport } = require('./src/assistant/workbench-export');
+const { exportProfileBundle, importProfileBundle } = require('./src/assistant/profile-backup');
 const { resolveEvidenceContext, resolveEvidenceTarget } = require('./src/assistant/evidence-context');
+const { createLocalMailSource } = require('./src/mail/local-mail-source');
 const { decodeVoiceInWorker } = require('./src/wechat/wechat-voice');
 const { transcribeWechatVoice } = require('./src/wechat/wechat-transcribe');
 const { decodeVoice: decodeGenericVoice, audioFormat } = require('./src/whatsapp/reader-media');
@@ -118,11 +124,16 @@ protocol?.registerSchemesAsPrivileged([{ scheme: MEDIA_SCHEME, privileges: { sta
 let wechat;
 let wechatStorage;
 let summary;
+let aiTelemetry;
 let chatTranslation;
 let connectors;
 let assistantStore;
 let proactiveEngine;
 let wechatBot;
+let telegramBot;
+let briefingScheduler;
+let localMail = null;
+let localMailUnregister = null;
 let readerGateway, readerGatewayBusy=false, readerGatewayError='', gatewayStartup=null;
 const readerGatewayStatus=()=>({ok:true,origin:config.readerVpnOrigin||'',active:!!readerGateway,
   target:`http://127.0.0.1:${READER_GATEWAY_PORT}`,error:readerGatewayError});
@@ -668,6 +679,8 @@ async function quitApp() {
   };
   try {
     await safely(() => wechatBot?.stop());
+    try { telegramBot?.stop?.(); } catch {}
+    try { localMailUnregister?.(); localMailUnregister = null; } catch {}
     await safely(gatewayStartup, 1500);
     await safely(() => readerGateway?.close(), 1500);
     await safely(() => searchIndex?.stop(), 3000);
@@ -675,8 +688,10 @@ async function quitApp() {
     await safely(() => exportController?.stop(), 3000);
     try { wechatStorage?.revoke?.(); } catch {}
     try { summary?.invalidate?.(); } catch {}
+    await safely(() => aiTelemetry?.flush?.(), 1000);
     try { chatTranslation?.cancelActive?.(); } catch {}
     try { proactiveEngine?.stopAutopilot?.(); } catch {}
+    try { briefingScheduler?.stop?.(); } catch {}
     await safely(() => assistantStore?.close?.(), 1500);
     await safely(() => wechat?.stop(), 3000);
     try {
@@ -869,6 +884,26 @@ function registerIpc() {
     try { return openModelStore(path.join(app.getPath('userData'), 'summary-models.json'), safeStorage); }
     catch (error) { return new Proxy({}, { get: () => () => { throw error; } }); }
   })();
+  aiTelemetry = createAiTelemetry(path.join(app.getPath('userData'), 'ai-telemetry.json'));
+  setTelemetryRecorder((ev) => aiTelemetry.recordCall(ev));
+  const resolveVoiceFallback = () => {
+    try {
+      const listed = store.list?.();
+      const allowCloudFallback = listed?.policy?.allowVoiceCloudFallback === true;
+      if (!allowCloudFallback) return { allowCloudFallback: false };
+      const scene = store.resolveScene?.('summary');
+      const rec = [scene?.primary, scene?.backup].find((m) => m?.tested && (m.type === 'openai' || m.type === 'compatible'));
+      if (!rec) return { allowCloudFallback: false };
+      const route = connectionRoute(rec);
+      return {
+        allowCloudFallback: true,
+        fallbackBaseUrl: route.base,
+        fallbackApiKey: store.credentials(rec) || '',
+      };
+    } catch {
+      return { allowCloudFallback: false };
+    }
+  };
   const storageResources=app.isPackaged?path.join(process.resourcesPath,'wechat-runtime'):path.join(__dirname,'build','wechat-runtime');
   const intelligence=createStorageIntelligence({store:()=>store,vision:path.join(storageResources,'storage-vision'),dialog,window:()=>mainWindow,
     configGet:()=>config.storageIntelligence,configSave:(next)=>{const before=config.storageIntelligence;config.storageIntelligence=next;
@@ -894,6 +929,7 @@ function registerIpc() {
     onStatus: (event) => { wechatStorage?.revoke(); push('bridge:wx-status-changed', event); backup?.wake(); },
     onChange:event=>{push('bridge:wx-data-changed',event);searchIndex?.invalidate('wechat',event.chatId);searchIndex?.wake();proactiveEngine?.scheduleLiveCheck?.({provider:'wechat',reason:event?.transport||'db-change',chatId:event?.chatId||''});},
     onVoiceTranscript: ({ chatId, id, text }) => void searchIndex?.enrichMessage({ provider: 'wechat', chatId, id, prefix: '语音转写', text }),
+    resolveVoiceFallback,
     credentials: openWechatCredentials(path.join(app.getPath('userData'), 'wechat-connection.json'), safeStorage),
     resources: app.isPackaged ? path.join(process.resourcesPath, 'wechat-runtime') : path.join(__dirname, 'build', process.platform === 'win32' ? 'wechat-runtime-win' : 'wechat-runtime') });
   const archiveSource = (provider) => {
@@ -952,6 +988,21 @@ function registerIpc() {
           return {rows:page.messages.map(m=>({...m,filename:m.attachment?.name})),cursor:page.nextOffset==null?null:{offset:page.nextOffset,anchor:page.nextAnchor||null}};
         }});
       const wa=service?.searchIndexSource?.();if(wa)rows.push(wa);
+      if (localMail?.ready?.()) {
+        rows.push({
+          provider: 'mail',
+          kind: 'local',
+          account: localMail.folderPath,
+          connection: localMail.folderPath,
+          label: '本地邮件',
+          current: () => localMail?.folderPath === config.mailSourceDir,
+          list: async () => (await localMail.conversations()).chats,
+          read: async (id) => {
+            const res = await localMail.messages(id, 400);
+            return { rows: (res.messages || []).map((m) => ({ ...m, filename: m.attachment?.name })), cursor: null };
+          },
+        });
+      }
       rows.push(...await backup.searchIndexSources());
       return rows;
     }});
@@ -1259,7 +1310,7 @@ function registerIpc() {
       } catch { return { primary: null, backup: null, reason: 'unconfigured', configuredName: '' }; }
     },
     infer: async (models, instruction, data, signal, onModelAttempt) => (await askModelWithFallback({ ...models, instruction, data, onModelAttempt,
-      getKey: (record) => store.credentials(record), options: { signal, instructionOnly: true, timeoutMs: 35_000 } })).text,
+      getKey: (record) => store.credentials(record), options: { signal, instructionOnly: true, timeoutMs: 35_000, scene: 'bot' } })).text,
     onDailyBriefStart: async ({ triggerSource = 'bot', modelName = '' } = {}) => {
       const { assistantStore: db } = await ensureAssistant();
       const dayKey = formatLocalDayKey();
@@ -1297,7 +1348,7 @@ function registerIpc() {
   wechatBot = createWechatBot({ ...botQueries, transport: createWechatBotTransport(),
     storage: openBotStorage(path.join(app.getPath('userData'), 'wechat-bot.bin'), safeStorage),
     qrEncode: (value) => require('qrcode').toDataURL(value, { width: 240, margin: 2 }),
-    transcribeVoice: process.platform === 'darwin' ? async (bytes) => {
+    transcribeVoice: async (bytes) => {
       const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes || []);
       let wav;
       if (buf.subarray(0, 12).toString('ascii').includes('#!SILK_V3')) {
@@ -1309,9 +1360,50 @@ function registerIpc() {
       } else {
         throw new Error('voice_format');
       }
-      return transcribeWechatVoice(voiceResourcesDir(), wav);
-    } : null,
+      return transcribeWechatVoice(voiceResourcesDir(), wav, { platform: process.platform, ...resolveVoiceFallback() });
+    },
   });
+  telegramBot = createTelegramBot({
+    storage: openTelegramStorage(path.join(app.getPath('userData'), 'telegram-bot.bin'), safeStorage),
+    answer: botQueries.answer,
+    modelFor: botQueries.modelFor,
+  });
+  if (telegramBot.status().connected) telegramBot.listen();
+
+  async function mountLocalMailFolder(dirPath) {
+    try { localMailUnregister?.(); } catch {}
+    localMailUnregister = null;
+    localMail = null;
+    if (!dirPath) return { ok: true, connected: false };
+    const source = await createLocalMailSource(dirPath);
+    localMail = source;
+    localMailUnregister = sourceRegistry.register({
+      provider: 'mail',
+      mode: 'local',
+      account: source.folderPath,
+      indexConnection: source.folderPath,
+      shared: config.mailApiShared === true,
+      adapter: {
+        ready: () => true,
+        supports: () => false,
+        conversations: () => source.conversations(),
+        messages: (chatId, limit) => source.messages(chatId, limit),
+      },
+    });
+    searchIndex?.wake();
+    return {
+      ok: true,
+      connected: true,
+      folderPath: source.folderPath,
+      scannedFiles: source.scannedFiles,
+      chatCount: source.chatCount,
+      messageCount: source.messageCount,
+      apiShared: config.mailApiShared === true,
+    };
+  }
+  if (config.mailSourceDir) {
+    void mountLocalMailFolder(config.mailSourceDir).catch(() => {});
+  }
   const assistantReady = openAssistantStore(path.join(app.getPath('userData'), 'assistant.db')).then((db) => {
     assistantStore = db;
     proactiveEngine = createProactiveEngine({
@@ -1323,10 +1415,73 @@ function registerIpc() {
       getWechat: () => wechat.current(),
       getWhatsapp: () => serviceState === 'ready' ? { service, readyAt: liveInfo?.readyAt, pushname: liveInfo?.me?.pushname, account: liveInfo?.me?.wid } : null,
       notify: (ev) => push('bridge:assistant-updated', ev),
-      onInserted: (items, context) => wechatBot?.onInserted(items, context),
-      onSubscriptionHits: (hits) => wechatBot?.onSubscriptionHits(hits),
+      onInserted: (items, context) => {
+        wechatBot?.onInserted(items, context);
+        const cfg = connectors?.status?.();
+        if (cfg?.desktopNotify && !context?.diagnostic && !context?.backfill && !context?.bootstrap && items?.length && Notification?.isSupported?.()) {
+          try {
+            const first = items[0];
+            const n = new Notification({
+              title: context?.missedReply ? 'ChatsHub 防漏回复提醒' : `ChatsHub 工作台新增 ${items.length} 项待办`,
+              body: String(first?.title || '').slice(0, 140),
+            });
+            n.on('click', () => { if (mainWindow && !mainWindow.isDestroyed()) { if (mainWindow.isMinimized()) mainWindow.restore(); mainWindow.show(); mainWindow.focus(); } });
+            n.show();
+          } catch {}
+        }
+      },
+      onSubscriptionHits: (hits) => {
+        wechatBot?.onSubscriptionHits(hits);
+        if (Array.isArray(hits) && hits.length && telegramBot?.status?.().connected) {
+          const lines = [`ChatsHub · 订阅命中 ${hits.length} 条`, ...hits.slice(0, 5).map((h) => `• [${h.chatName || '会话'} · ${h.sender || '成员'}] ${String(h.text || '').slice(0, 140)}`)];
+          void telegramBot.pushText(lines.join('\n')).catch(() => {});
+        }
+        const cfg = connectors?.status?.();
+        if (Array.isArray(hits) && hits.length && cfg?.desktopNotify && Notification?.isSupported?.()) {
+          try {
+            const first = hits[0];
+            const n = new Notification({
+              title: `ChatsHub 订阅命中（${hits.length} 条）`,
+              body: `[${first.chatName || '会话'}] ${first.sender || ''}: ${String(first.text || '').slice(0, 120)}`,
+            });
+            n.on('click', () => { if (mainWindow && !mainWindow.isDestroyed()) { if (mainWindow.isMinimized()) mainWindow.restore(); mainWindow.show(); mainWindow.focus(); } });
+            n.show();
+          } catch {}
+        }
+        if (Array.isArray(hits) && hits.length && cfg?.briefingSchedule?.channels?.webhook && cfg?.briefingSchedule?.webhookUrl) {
+          const md = hits.slice(0, 5).map((h) => `- **[${h.chatName || '会话'} · ${h.sender || '成员'}]** ${String(h.text || '').slice(0, 140)}`).join('\n');
+          void connectors.sendBriefingWebhook({ title: `ChatsHub 订阅命中（${hits.length} 条）`, markdown: md }).catch(() => {});
+        }
+      },
+    });
+    briefingScheduler = createBriefingScheduler({
+      assistantStore: db,
+      connectors,
+      generateSlotBriefing: ({ slot, triggerSource }) => runBriefingGeneration({ triggerSource, slot }),
+      deliverDesktop: ({ title, body }) => {
+        if (!Notification?.isSupported?.()) return { ok: false, skipped: true };
+        const n = new Notification({ title, body: String(body || '').replace(/\n+/g, ' ').slice(0, 180) });
+        n.on('click', () => {
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            if (mainWindow.isMinimized()) mainWindow.restore();
+            mainWindow.show();
+            mainWindow.focus();
+          }
+        });
+        n.show();
+        return { ok: true };
+      },
+      deliverWechatBot: async ({ slot, text }) => {
+        const wx = await wechatBot?.pushBriefing?.({ slot, text });
+        if (telegramBot?.status?.().connected) {
+          void telegramBot.pushText(text).catch(() => {});
+        }
+        return wx;
+      },
+      deliverWebhook: ({ title, markdown }) => connectors.sendBriefingWebhook({ title, markdown }),
     });
     proactiveEngine.startAutopilot();
+    briefingScheduler.start();
     const initialRun = setTimeout(() => {
       if (!isQuitting) proactiveEngine.scheduleAutoCheck('startup');
     }, 12_000);
@@ -1372,7 +1527,15 @@ function registerIpc() {
     const res = connectors.updatePreferences(patch);
     if (typeof patch?.autopilot === 'boolean' || Number.isInteger(patch?.autoIntervalMinutes)) proactiveEngine?.startAutopilot();
     if (typeof patch?.customPrompt === 'string') proactiveEngine?.scheduleLiveCheck?.({ trigger: 'prompt_update', reason: '自定义规则修改' });
+    if (patch?.briefingSchedule) briefingScheduler?.start();
     return res;
+  }, { ok: false });
+  handleMain('bridge:connectors-test-webhook', async (_event, input = {}) => {
+    try {
+      return await connectors.testWebhook(input || {});
+    } catch (e) {
+      return { ok: false, error: e?.message || 'Webhook 测试发送失败。' };
+    }
   }, { ok: false });
   handleMain('bridge:connectors-authorize', async (_event, id, opts) => {
     try {
@@ -1389,6 +1552,48 @@ function registerIpc() {
     });
     if (picked.canceled || !picked.filePaths?.[0]) return { ok: false, canceled: true };
     return connectors.authorize('markdown', { folderPath: picked.filePaths[0] });
+  }, { ok: false });
+  handleMain('bridge:connectors-choose-ics-dir', async () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, canceled: true };
+    const picked = await dialog.showOpenDialog(mainWindow, {
+      title: '选择 .ics 标准日历保存目录',
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    if (picked.canceled || !picked.filePaths?.[0]) return { ok: false, canceled: true };
+    return connectors.authorize('ics', { folderPath: picked.filePaths[0] });
+  }, { ok: false });
+  handleMain('bridge:summary-telemetry', () => aiTelemetry.summary(), { ok: false });
+  handleMain('bridge:summary-telemetry-reset', () => aiTelemetry.reset(), { ok: false });
+  handleMain('bridge:storage-wa-cache-summary', async () => {
+    const dirBytes = async (rootDir, maxEntries = 2000) => {
+      let bytes = 0, files = 0, seen = 0;
+      const walk = async (dir) => {
+        if (seen >= maxEntries) return;
+        let entries;
+        try { entries = await fs.promises.readdir(dir, { withFileTypes: true }); } catch { return; }
+        for (const ent of entries) {
+          if (seen++ >= maxEntries) break;
+          const full = path.join(dir, ent.name);
+          if (ent.isDirectory()) await walk(full);
+          else if (ent.isFile()) {
+            const st = await fs.promises.stat(full).catch(() => null);
+            if (st) { bytes += st.size; files += 1; }
+          }
+        }
+      };
+      await walk(rootDir);
+      return { bytes, files };
+    };
+    const webCache = await dirBytes(path.join(app.getPath('userData'), 'web-cache'));
+    const sessionCache = await dirBytes(path.join(app.getPath('userData'), '.wwebjs_auth'));
+    return {
+      ok: true,
+      webCacheEnabled: config.webCache === true,
+      webCacheBytes: webCache.bytes,
+      webCacheFiles: webCache.files,
+      sessionBytes: sessionCache.bytes,
+      totalBytes: webCache.bytes + sessionCache.bytes,
+    };
   }, { ok: false });
   handleMain('bridge:open-privacy-automation', async () => {
     if (process.platform !== 'darwin') return { ok: false, error: '仅 macOS 提供自动化隐私设置。' };
@@ -1580,16 +1785,18 @@ function registerIpc() {
     }
   }
   handleMain('bridge:assistant-export', (_event, input = {}) => runWorkbenchExport(input), { ok: false });
-  handleMain('bridge:assistant-generate-briefing', async () => {
+  async function runBriefingGeneration({ triggerSource = 'manual', slot = 'daily' } = {}) {
     const { assistantStore: db } = await ensureAssistant();
     const dayKey = formatLocalDayKey();
     const resolvedModel = store.resolveScene?.('assistant')?.primary;
     const modelName = resolvedModel?.name || resolvedModel?.model || '本地规则汇总';
+    const slotTag = slot === 'morning' ? '早报' : slot === 'evening' ? '晚报' : '跨平台智能简报';
+    const title = `${dayKey} ${slotTag}`;
     const startedMs = Date.now();
     const version = await db.createBriefingVersion({
       dayKey,
-      title: `${dayKey} 跨平台智能简报`,
-      triggerSource: 'manual',
+      title,
+      triggerSource,
       status: 'running',
       modelName,
     });
@@ -1598,7 +1805,7 @@ function registerIpc() {
     push('bridge:assistant-updated', { type: 'proposal-updated' });
     publishTaskCount();
     try {
-      const res = await botQueries.dailyBrief({ workbench: true, history: true, scopeMode: 'all', scopes: [], skipBriefingRecord: true }, new AbortController().signal, () => {});
+      const res = await botQueries.dailyBrief({ workbench: true, history: true, scopeMode: 'all', scopes: [], skipBriefingRecord: true, slot }, new AbortController().signal, () => {});
       const digestMarkdown = res?.text || '今日暂无工作台或群聊摘要。';
       await db.updateBriefingVersion(version.id, {
         status: 'done',
@@ -1608,12 +1815,13 @@ function registerIpc() {
       });
       const briefing = await db.saveBriefing({
         dayKey,
-        title: `${dayKey} 跨平台智能简报`,
+        title,
         digestMarkdown,
       });
       push('bridge:assistant-updated', { type: 'proposal-updated' });
       return {
         ok: true,
+        digestMarkdown,
         briefing,
         briefings: await db.listBriefings(7),
         briefingVersions: await db.listBriefingVersions({ limit: 40, includeTaskHidden: true }),
@@ -1631,6 +1839,121 @@ function registerIpc() {
       push('bridge:summary-progress', { id: version.id, stage: 'task', status: 'done', briefing: true });
       publishTaskCount();
     }
+  }
+  handleMain('bridge:assistant-generate-briefing', () => runBriefingGeneration({ triggerSource: 'manual', slot: 'daily' }), { ok: false });
+  handleMain('bridge:assistant-trigger-briefing-slot', async (_event, slot = 'morning') => {
+    await ensureAssistant();
+    const safeSlot = slot === 'evening' ? 'evening' : 'morning';
+    if (!briefingScheduler) return { ok: false, error: '简报调度服务未就绪。' };
+    return briefingScheduler.runSlot(safeSlot, { manual: true });
+  }, { ok: false });
+  handleMain('bridge:assistant-projects', async () => {
+    const { assistantStore: db } = await ensureAssistant();
+    return { ok: true, projects: await db.listProjects() };
+  }, { ok: false, projects: [] });
+  handleMain('bridge:assistant-project-upsert', async (_event, input = {}) => {
+    const { assistantStore: db } = await ensureAssistant();
+    const project = await db.upsertProject(input);
+    return { ok: true, project, projects: await db.listProjects() };
+  }, { ok: false });
+  handleMain('bridge:assistant-project-delete', async (_event, id) => {
+    const { assistantStore: db } = await ensureAssistant();
+    await db.deleteProject(id);
+    return { ok: true, projects: await db.listProjects() };
+  }, { ok: false });
+  handleMain('bridge:assistant-project-dossier', async (_event, id) => {
+    const { assistantStore: db } = await ensureAssistant();
+    const dossier = await db.getProjectDossier(id);
+    return dossier ? { ok: true, dossier } : { ok: false, error: '未找到该项目档案。' };
+  }, { ok: false });
+  handleMain('bridge:search-ai-expand', async (_event, query) => {
+    const res = await expandSearchQuery({ query, modelStore: store });
+    return { ok: true, ...res };
+  }, { ok: false, terms: [] });
+  handleMain('bridge:search-ai-summarize', async (_event, input = {}) => {
+    return summarizeSearchHits({ query: input.query, hits: input.hits, modelStore: store });
+  }, { ok: false });
+  handleMain('bridge:profile-export', async () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, canceled: true };
+    const { assistantStore: db } = await ensureAssistant();
+    const picked = await dialog.showSaveDialog(mainWindow, {
+      title: '导出 ChatsHub 工作台配置迁移包',
+      defaultPath: path.join(app.getPath('downloads'), `ChatsHub-配置迁移-${formatLocalDayKey()}.json`),
+      filters: [{ name: 'ChatsHub 配置包', extensions: ['json'] }],
+    });
+    if (picked.canceled || !picked.filePath) return { ok: false, canceled: true };
+    const plansRes = backup?.plans ? await backup.plans().catch(() => null) : null;
+    const bundle = await exportProfileBundle({
+      connectors,
+      assistantStore: db,
+      modelStore: store,
+      backupPlans: plansRes?.plans || [],
+    });
+    await fs.promises.writeFile(picked.filePath, JSON.stringify(bundle, null, 2), { mode: 0o600 });
+    return { ok: true, filePath: picked.filePath };
+  }, { ok: false });
+  handleMain('bridge:profile-import', async () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, canceled: true };
+    const { assistantStore: db } = await ensureAssistant();
+    const picked = await dialog.showOpenDialog(mainWindow, {
+      title: '选择 ChatsHub 配置迁移包 (.json)',
+      properties: ['openFile'],
+      filters: [{ name: 'ChatsHub 配置包', extensions: ['json'] }],
+    });
+    if (picked.canceled || !picked.filePaths?.[0]) return { ok: false, canceled: true };
+    const raw = JSON.parse(await fs.promises.readFile(picked.filePaths[0], 'utf8'));
+    const result = await importProfileBundle(raw, { connectors, assistantStore: db });
+    proactiveEngine?.startAutopilot?.();
+    briefingScheduler?.start?.();
+    push('bridge:assistant-updated', { type: 'subscriptions-updated' });
+    return { ...result, connectors: connectors.status() };
+  }, { ok: false });
+  handleMain('bridge:telegram-bot', async (_event, action, data) => {
+    if (!telegramBot) return { ok: false };
+    try {
+      if (action === 'status') return telegramBot.status();
+      if (action === 'connect') return await telegramBot.connect(data || {});
+      if (action === 'configure') return telegramBot.configure(data || {});
+      if (action === 'test') return await telegramBot.test();
+      if (action === 'disconnect') return telegramBot.disconnect();
+      return { ok: false };
+    } catch (e) {
+      return { ok: false, error: e?.message || 'Telegram Bot 操作失败。' };
+    }
+  }, { ok: false });
+  handleMain('bridge:mail-status', () => ({
+    ok: true,
+    connected: !!localMail?.ready?.(),
+    folderPath: localMail?.folderPath || config.mailSourceDir || '',
+    scannedFiles: localMail?.scannedFiles || 0,
+    chatCount: localMail?.chatCount || 0,
+    messageCount: localMail?.messageCount || 0,
+    apiShared: config.mailApiShared === true,
+  }), { ok: false });
+  handleMain('bridge:mail-choose-dir', async () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, canceled: true };
+    const picked = await dialog.showOpenDialog(mainWindow, {
+      title: '选择包含 .eml / .mbox 的本地邮件目录',
+      properties: ['openDirectory'],
+    });
+    if (picked.canceled || !picked.filePaths?.[0]) return { ok: false, canceled: true };
+    const res = await mountLocalMailFolder(picked.filePaths[0]);
+    config.mailSourceDir = picked.filePaths[0];
+    saveConfig(true);
+    return res;
+  }, { ok: false });
+  handleMain('bridge:mail-disconnect', async () => {
+    config.mailSourceDir = '';
+    saveConfig(true);
+    await mountLocalMailFolder('');
+    searchIndex?.wake();
+    return { ok: true, connected: false };
+  }, { ok: false });
+  handleMain('bridge:mail-set-api-access', async (_event, shared) => {
+    config.mailApiShared = shared === true;
+    saveConfig(true);
+    if (config.mailSourceDir) await mountLocalMailFolder(config.mailSourceDir);
+    return { ok: true, apiShared: config.mailApiShared };
   }, { ok: false });
   handleMain('bridge:assistant-copy-briefing', async (_event, id) => {
     const { assistantStore: db } = await ensureAssistant();

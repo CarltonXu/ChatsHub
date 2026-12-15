@@ -220,6 +220,7 @@
               </button>
               <div class="side-label">已盘点来源</div>
               <div class="side-src"><span class="app-src-dot" style="background:#07c160"></span>微信本机库<span class="sz" id="storageSourceWx">—</span></div>
+              <div class="side-src"><span class="app-src-dot" style="background:#25d366"></span>WhatsApp 缓存<span class="sz" id="storageSourceWa">—</span></div>
               <div class="side-foot">照片、视频与图像特征均在本机处理，不主动上传；外部模型筛选仅在确认后发送元数据。</div>
             </nav>
 
@@ -408,6 +409,7 @@
       <div class="access-tabs" id="accessTabs" role="tablist" aria-label="接入方式">
         <button type="button" role="tab" id="accessTabReader" aria-selected="true" aria-controls="accessReader">Reader / API</button>
         <button type="button" role="tab" id="accessTabBot" aria-selected="false" aria-controls="accessBot" tabindex="-1">微信机器人</button>
+        <button type="button" role="tab" id="accessTabTg" aria-selected="false" aria-controls="accessTg" tabindex="-1">Telegram Bot</button>
       </div>
       <section class="access-pane" id="accessReader" role="tabpanel" aria-labelledby="accessTabReader" tabindex="0">
       <div class="workspace-body api-layout" data-workspace-scroll>
@@ -822,6 +824,29 @@
           </aside>
         </div>
       </section>
+      <section class="access-pane bot-page" id="accessTg" role="tabpanel" aria-labelledby="accessTabTg" tabindex="0" hidden>
+        <div class="workspace-body" data-workspace-scroll>
+          <section class="settings-card integration-card tg-bot-card" aria-labelledby="tgBotTitle">
+            <div class="section-heading">
+              <div><h3 id="tgBotTitle">Telegram Bot 双向通道</h3><p class="hint">复用与微信机器人相同的 ChatsHub 平台能力网关（查询待办、日程、早晚报与订阅推送）。Token 加密存放在系统安全存储。</p></div>
+              <span class="bot-status" id="tgBotStatus" role="status">未连接</span>
+            </div>
+            <div class="integration-fields-inline">
+              <label>Bot Token<input type="password" id="tgBotToken" placeholder="123456:ABC-DEF..." autocomplete="off" maxlength="160"></label>
+              <label>授权 Chat ID（可选，也可连接后向机器人发 /bind）<input type="text" id="tgBotChatId" placeholder="例如：987654321" maxlength="64"></label>
+              <label class="log-detail-choice"><input type="checkbox" id="tgBotPush" checked><span>接收早晚报与订阅推送</span></label>
+            </div>
+            <div class="actions">
+              <button type="button" class="primary" id="btnTgBotConnect">连接并启动</button>
+              <button type="button" class="quiet" id="btnTgBotSave" hidden>保存 Chat ID</button>
+              <button type="button" class="quiet" id="btnTgBotTest" hidden>发送测试通知</button>
+              <button type="button" class="quiet danger" id="btnTgBotDisconnect" hidden>断开并清除凭据</button>
+            </div>
+            <p id="tgBotFeedback" class="hint" role="status"></p>
+            <ol id="tgBotLogs" class="bot-logs" aria-label="Telegram 通道日志"><li class="hint">连接后可对机器人发送 /id 获取 Chat ID，或直接发送 /bind 绑定授权。</li></ol>
+          </section>
+        </div>
+      </section>
     </section>
 
     <!-- 日志 -->
@@ -1036,6 +1061,18 @@
                 <div class="platform-grid">
                   <button type="button" id="setupWa" class="platform-tile" aria-pressed="false" aria-controls="waSetup"><img src="platforms/whatsapp.png" alt=""><span><strong>WhatsApp</strong><small>优先使用 Web 扫码</small></span><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg></button>
                   <button type="button" id="setupWx" class="platform-tile" aria-pressed="false" aria-controls="wxConfig"><img src="platforms/wechat.png" alt=""><span><strong>微信</strong><small>连接本机微信账号库</small></span><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></svg></button>
+                </div>
+              </section>
+              <section class="settings-card integration-card mail-source-card" id="mailSourceCard" aria-labelledby="mailSourceTitle">
+                <div class="section-heading">
+                  <div><h3 id="mailSourceTitle">本地邮件目录（.eml / .mbox 只读）</h3><p class="hint">选择本地导出的 .eml 或 .mbox 邮件文件夹，自动纳入全局搜索与 Agent 只读检索。</p></div>
+                  <span class="access-tag" id="mailSourceBadge" data-state="idle">未挂载</span>
+                </div>
+                <p class="hint" id="mailSourceMeta">尚未选择本地邮件目录。</p>
+                <div class="actions">
+                  <button type="button" class="primary" id="btnMailChooseDir">选择邮件目录</button>
+                  <button type="button" class="quiet" id="btnMailApiToggle" hidden>开放 API</button>
+                  <button type="button" class="quiet danger" id="btnMailDisconnect" hidden>移除挂载</button>
                 </div>
               </section>
             </div>
@@ -1395,8 +1432,27 @@
                   <label class="ai-cap-cell" data-macos-only><strong>图片文字识别（本机）</strong><small>纯离线抽取截图和单据中的文字</small><select id="storageAiOcr"><option value="vision" data-macos-only>macOS Vision（本机）</option><option value="off">关闭</option></select></label>
                 </div>
                 <label class="ai-switch-inline"><input type="checkbox" id="chkAiLowReasoning" checked><span>后台结构化研判启用轻量低延迟推理模式（降低超时，保留抽取准确度）</span></label>
+                <label class="ai-switch-inline"><input type="checkbox" id="chkAiVoiceCloudFallback"><span>Windows 无本地 Whisper 时，允许调用已配 OpenAI 兼容模型的语音转写接口兜底（默认关闭）</span></label>
                 <div class="actions"><button type="submit" class="primary">保存能力配置</button><span id="storageAiNote" class="hint" role="status"></span></div>
               </form>
+            </section>
+
+            <section id="aiTelemetryCard" class="settings-card model-section ai-telemetry-card" aria-labelledby="aiTelemetryTitle">
+              <div class="section-heading">
+                <div><h3 id="aiTelemetryTitle">AI 用量与容灾监控</h3><p class="hint">统计各模块调用次数、平均耗时、估算 Token 消耗与自动容灾切换情况（仅保存在本机）。</p></div>
+                <div class="assistant-pane-actions">
+                  <button type="button" id="btnRefreshAiTelemetry" class="quiet">刷新统计</button>
+                  <button type="button" id="btnResetAiTelemetry" class="quiet">清空统计</button>
+                </div>
+              </div>
+              <div class="telemetry-kpi-grid" id="aiTelemetryKpis">
+                <div class="telemetry-kpi"><span>累计调用</span><strong id="telemetryTotalCalls">0</strong></div>
+                <div class="telemetry-kpi"><span>容灾切备</span><strong id="telemetryFailovers">0</strong></div>
+                <div class="telemetry-kpi"><span>估算 Token</span><strong id="telemetryTokens">0</strong></div>
+                <div class="telemetry-kpi"><span>平均耗时</span><strong id="telemetryAvgMs">0 ms</strong></div>
+              </div>
+              <div id="aiTelemetryScenes" class="telemetry-scene-list"></div>
+              <div id="aiTelemetryEvents" class="telemetry-event-list"></div>
             </section>
           </section>
           <section data-settings-panel="integrations" hidden>
@@ -1417,9 +1473,79 @@
                 </label>
               </div>
               <label class="switch-row launch-option">
+                <span><strong>开启桌面系统通知提醒</strong><small>新发现重要待办、防漏回复超时或关键词订阅命中时弹出系统通知</small></span>
+                <input type="checkbox" id="chkAssistantDesktopNotify" class="toggle-switch" role="switch">
+              </label>
+              <label class="switch-row launch-option">
                 <span><strong>允许云端模型进行跨会话关联</strong><small>开启后，跨会话复核会把候选原文发送给工作台所选模型（包括备用模型）。默认关闭；本机 Ollama 不受影响。</small></span>
                 <input type="checkbox" id="chkAssistantCloudCrossChat" class="toggle-switch" role="switch">
               </label>
+            </section>
+
+            <section class="settings-card integration-card" aria-labelledby="missedReplyRadarTitle">
+              <div class="section-heading">
+                <div><h3 id="missedReplyRadarTitle">防漏回复与沉默承诺雷达</h3><p class="hint">自动盯住私聊提问和群内 @我 但超过阈值仍未回复的消息，当你回复后自动闭环。</p></div>
+                <label class="log-detail-choice"><input type="checkbox" id="chkMissedReplyEnabled" checked><span>启用</span></label>
+              </div>
+              <div class="integration-fields-inline">
+                <label>未回复触发阈值
+                  <select id="missedReplyThresholdHours">
+                    <option value="1">超过 1 小时未回</option>
+                    <option value="2">超过 2 小时未回（推荐）</option>
+                    <option value="4">超过 4 小时未回</option>
+                    <option value="8">超过 8 小时未回</option>
+                    <option value="24">超过 24 小时未回</option>
+                  </select>
+                </label>
+                <label class="log-detail-choice"><input type="checkbox" id="chkMissedReplyGroups" checked><span>包含群聊中 @我 的待回消息</span></label>
+              </div>
+            </section>
+
+            <section class="settings-card integration-card" aria-labelledby="briefingScheduleTitle">
+              <div class="section-heading">
+                <div><h3 id="briefingScheduleTitle">早晚报定时推送与多端触达</h3><p class="hint">到点自动生成工作台与群聊早晚报（记录保留在「任务 → 总结」），并推往桌面通知、微信机器人或外部 Webhook。</p></div>
+                <div class="assistant-pane-actions">
+                  <button type="button" class="quiet" id="btnTestMorningBriefing">立即测试早报</button>
+                  <button type="button" class="quiet" id="btnTestEveningBriefing">立即测试晚报</button>
+                </div>
+              </div>
+              <div class="briefing-schedule-grid">
+                <div class="briefing-slot-row">
+                  <label class="log-detail-choice"><input type="checkbox" id="chkBriefingMorningEnabled"><span><strong>早报</strong>（今日日程 + 昨日遗留 + 待我回复）</span></label>
+                  <input type="time" id="briefingMorningTime" value="09:00" aria-label="早报发送时间">
+                </div>
+                <div class="briefing-slot-row">
+                  <label class="log-detail-choice"><input type="checkbox" id="chkBriefingEveningEnabled"><span><strong>晚报</strong>（今日进展 + 明日日程 + 漏回盘点）</span></label>
+                  <input type="time" id="briefingEveningTime" value="18:30" aria-label="晚报发送时间">
+                </div>
+              </div>
+              <div class="briefing-channels-row">
+                <span class="hint">触达通道：</span>
+                <label class="log-detail-choice"><input type="checkbox" id="chkBriefingDesktop" checked><span>桌面系统通知</span></label>
+                <label class="log-detail-choice"><input type="checkbox" id="chkBriefingWechatBot" checked><span>微信机器人</span></label>
+                <label class="log-detail-choice"><input type="checkbox" id="chkBriefingWebhook"><span>Webhook（飞书 / 钉钉 / 企微 / Slack）</span></label>
+              </div>
+              <div id="briefingWebhookPanel" class="briefing-webhook-panel" hidden>
+                <div class="integration-fields-inline">
+                  <label>Webhook 地址<input type="url" id="briefingWebhookUrl" placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/..." maxlength="512"></label>
+                  <label>平台格式
+                    <select id="briefingWebhookFormat">
+                      <option value="auto">自动识别（推荐）</option>
+                      <option value="feishu">飞书 / Lark 卡片</option>
+                      <option value="dingtalk">钉钉 Markdown</option>
+                      <option value="wecom">企业微信群机器人</option>
+                      <option value="slack">Slack</option>
+                      <option value="json">通用 JSON</option>
+                    </select>
+                  </label>
+                  <label>加签密钥（可选）<input type="password" id="briefingWebhookSecret" placeholder="钉钉/飞书加签 Secret（留空不改）" autocomplete="off" maxlength="240"></label>
+                </div>
+                <div class="actions">
+                  <button type="button" class="primary" id="btnSaveBriefingWebhook">保存推送配置</button>
+                  <button type="button" class="quiet" id="btnTestBriefingWebhook">测试 Webhook 连通性</button>
+                </div>
+              </div>
+              <p id="briefingScheduleNote" class="hint" role="status"></p>
             </section>
 
             <section class="settings-card integration-card">
@@ -1556,7 +1682,68 @@
                     </div>
                   </div>
                 </article>
+
+                <article class="integration-row" data-connector-card="ics">
+                  <div class="integration-app-logo is-calendar" aria-hidden="true">
+                    <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="17" rx="3.5"/><path d="M3 9h18M8 2.5v3M16 2.5v3M8 14h8M8 17h5"/></svg>
+                  </div>
+                  <div class="integration-row-main">
+                    <div class="integration-head">
+                      <div><h4>标准 .ics 日历导出目录</h4><span class="access-tag" data-connector-badge data-state="idle">未授权</span></div>
+                      <label class="log-detail-choice"><input type="checkbox" data-connector-enabled><span>启用</span></label>
+                    </div>
+                    <p class="hint" data-connector-meta>跨平台支持（Windows Outlook / Thunderbird / Apple 日历通用）：输出标准 .ics 日程与待办文件并支持状态更新。</p>
+                    <div class="integration-fields-inline">
+                      <label>导出目录<div class="settings-path" data-connector-target>尚未选择本地目录</div></label>
+                      <label>同步策略<select data-connector-mode><option value="approval">生成事件后待我批准写入</option><option value="auto_high_confidence">高置信度自动直写（后续变更补备注）</option><option value="manual">仅手动写入</option></select></label>
+                    </div>
+                    <div class="integration-row-actions">
+                      <button type="button" class="primary" data-connector-auth>选择目录并授权</button>
+                    </div>
+                  </div>
+                </article>
+
+                <article class="integration-row" data-connector-card="webhook">
+                  <div class="integration-app-logo is-reminders" aria-hidden="true">
+                    <svg viewBox="0 0 24 24"><path d="M5 12h6l2-5 3 10 2-5h3"/></svg>
+                  </div>
+                  <div class="integration-row-main">
+                    <div class="integration-head">
+                      <div><h4>外部 Webhook（飞书 / 钉钉 / 企微 / Slack）</h4><span class="access-tag" data-connector-badge data-state="idle">未授权</span></div>
+                      <label class="log-detail-choice"><input type="checkbox" data-connector-enabled><span>启用</span></label>
+                    </div>
+                    <p class="hint" data-connector-meta>跨平台通用联动：将工作台确认的待办与后续状态进展直推到团队群机器人或自动化流程。</p>
+                    <div class="integration-fields-inline">
+                      <label>Webhook 地址<input type="url" id="connectorWebhookUrl" placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/..." maxlength="512"></label>
+                      <label>平台格式
+                        <select id="connectorWebhookFormat">
+                          <option value="auto">自动识别</option>
+                          <option value="feishu">飞书 / Lark</option>
+                          <option value="dingtalk">钉钉</option>
+                          <option value="wecom">企业微信</option>
+                          <option value="slack">Slack</option>
+                          <option value="json">通用 JSON</option>
+                        </select>
+                      </label>
+                      <label>同步策略<select data-connector-mode><option value="approval">生成事件后待我批准写入</option><option value="auto_high_confidence">高置信度自动直写（后续变更补备注）</option><option value="manual">仅手动写入</option></select></label>
+                    </div>
+                    <div class="integration-row-actions">
+                      <button type="button" class="primary" data-connector-auth>验证连通并授权</button>
+                    </div>
+                  </div>
+                </article>
               </div>
+            </section>
+
+            <section class="settings-card integration-card" aria-labelledby="profileMigrationTitle">
+              <div class="section-heading">
+                <div><h3 id="profileMigrationTitle">工作台配置迁移包（.json）</h3><p class="hint">一键导出/导入提示词规则、黑名单会话、订阅关键词、早晚报排期与项目档案（不含任何 API Key 与登录凭据）。</p></div>
+                <div class="assistant-pane-actions">
+                  <button type="button" id="btnExportProfile" class="quiet">导出配置包</button>
+                  <button type="button" id="btnImportProfile" class="primary">导入配置包…</button>
+                </div>
+              </div>
+              <p id="profileMigrationNote" class="hint" role="status"></p>
             </section>
           </section>
         </div>
@@ -1574,6 +1761,7 @@
         </div>
         <div class="assistant-header-actions">
           <button type="button" id="btnAssistantCreate" class="primary">+ 新建</button>
+          <button type="button" id="btnAssistantProjects" class="quiet">项目档案</button>
           <button type="button" id="btnAssistantBriefing" class="quiet">每日简报</button>
           <button type="button" id="btnAssistantExport" class="quiet">导出台账</button>
           <button type="button" id="btnOpenIntegrations" class="quiet">⚙ 联动与范围</button>
@@ -1650,6 +1838,7 @@
                   <option value="active">按最近消息排序</option>
                   <option value="scheduled">按计划 / 截止时间排序</option>
                 </select>
+                <button type="button" id="btnFilterAwaitingMe" class="quiet awaiting-filter-btn" aria-pressed="false" title="筛选需我方回复或未闭环的待办"><span>待我回复</span><span id="assistantAwaitingBadge" class="awaiting-pill-badge" hidden>0</span></button>
                 <button type="button" id="btnAssistantBatchMode" class="quiet" aria-pressed="false">批量操作</button>
               </div>
             </div>
@@ -1999,6 +2188,36 @@
   <div id="backupIssueBody" class="backup-wizard-body" role="region" aria-label="缺失附件列表"></div>
   <footer class="backup-wizard-footer"><p id="backupIssueNote" class="hint" role="status"></p><div class="backup-wizard-actions"><button id="backupIssuePrev" type="button">上一页</button><button id="backupIssueNext" type="button">下一页</button></div></footer>
 </dialog>
+<dialog id="assistantProjectsDialog" class="workspace-dialog assistant-modal is-wide" aria-labelledby="assistantProjectsTitle">
+  <header class="dialog-header"><div><h2 id="assistantProjectsTitle">项目 / 客户聚合档案</h2><p class="hint">将分散在微信、WhatsApp 与邮件里的待办、跟进与原始动态按项目或客户聚合管理。</p></div><button type="button" data-close-dialog="assistantProjectsDialog" id="assistantProjectsClose" class="dialog-close" aria-label="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></header>
+  <div class="project-crm-layout">
+    <aside class="project-crm-side">
+      <div class="project-crm-side-head">
+        <strong>项目列表</strong>
+        <button type="button" id="btnProjectNew" class="primary">+ 新建项目</button>
+      </div>
+      <div id="projectCrmList" class="project-crm-list"></div>
+    </aside>
+    <section class="project-crm-main">
+      <form id="projectCrmForm" class="project-crm-form" hidden>
+        <div class="integration-fields-inline">
+          <label>项目 / 主题名称<input type="text" id="projectNameInput" maxlength="80" required placeholder="例如：HyperBDR 交付专项"></label>
+          <label>客户 / 对接方<input type="text" id="projectClientInput" maxlength="80" placeholder="例如：HKT / 华为云香港"></label>
+        </div>
+        <label class="assistant-modal-label">聚合关键词（逗号分隔，自动匹配标题与聊天原话）<input type="text" id="projectKeywordsInput" maxlength="200" placeholder="例如：HyperBDR, OBS, HKT, 报价"></label>
+        <label class="assistant-modal-label">项目备忘（可选）<textarea id="projectNotesInput" rows="2" maxlength="800" placeholder="关键干系人、当前阶段或交付目标…"></textarea></label>
+        <div class="actions">
+          <button type="submit" class="primary">保存项目</button>
+          <button type="button" id="btnProjectCancelForm" class="quiet">取消</button>
+          <button type="button" id="btnProjectDelete" class="quiet danger" hidden>删除项目</button>
+        </div>
+      </form>
+      <div id="projectDossierView" class="project-dossier-view">
+        <p class="hint">选择左侧项目查看聚合待办进度与跨群时间线，或点击「+ 新建项目」创建客户档案。</p>
+      </div>
+    </section>
+  </div>
+</dialog>
 <dialog id="assistantExportDialog" class="workspace-dialog assistant-modal" aria-labelledby="assistantExportTitle">
   <header class="dialog-header"><div><h2 id="assistantExportTitle">导出智能工作台记录</h2><p class="hint">导出为标准 Markdown、Excel 表格或 JSON 备份，支持隐私摘要筛选。</p></div><button type="button" data-close-dialog="assistantExportDialog" id="assistantExportClose" class="dialog-close" aria-label="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></header>
   <form id="assistantExportForm" class="assistant-modal-body">
@@ -2076,14 +2295,20 @@
   </div>
   <form class="unified-search-form" id="unifiedSearchForm" hidden>
     <label class="unified-keyword">关键词<input type="search" id="unifiedQuery" maxlength="200" placeholder="搜索消息、会话或附件名（⌘K）"></label>
-    <label>来源<select id="unifiedSource"><option value="all">全部来源</option><option value="wechat">微信</option><option value="whatsapp">WhatsApp</option><option value="archive">归档</option></select></label>
+    <label>来源<select id="unifiedSource"><option value="all">全部来源</option><option value="wechat">微信</option><option value="whatsapp">WhatsApp</option><option value="mail">本地邮件</option><option value="archive">归档</option></select></label>
     <label>类型<select id="unifiedKind"><option value="all">全部类型</option><option value="messages">消息</option><option value="conversation">会话</option><option value="attachment">附件</option></select></label>
+    <label class="log-detail-choice unified-ai-toggle" title="用 AI 或同义词扩展口语检索词"><input type="checkbox" id="chkUnifiedAiExpand"><span>AI 语义扩展</span></label>
     <button class="primary" type="submit">搜索</button>
   </form>
   <div class="unified-status-bar" id="unifiedStatusBar">
     <p class="unified-note hint" id="unifiedNote" role="status"></p>
-    <span class="unified-sync-pill" id="unifiedSyncPill" hidden></span>
+    <div class="unified-ai-actions">
+      <button type="button" class="quiet" id="btnUnifiedSummarize" hidden>专题 AI 汇总</button>
+      <button type="button" class="quiet" id="btnUnifiedCreateTodo" hidden>转入工作台待办</button>
+      <span class="unified-sync-pill" id="unifiedSyncPill" hidden></span>
+    </div>
   </div>
+  <pre id="unifiedAiSummaryBox" class="unified-ai-summary" hidden></pre>
   <ol class="unified-results" id="unifiedResults" aria-label="搜索结果"></ol>
   <footer class="dialog-actions">
     <div class="unified-footer-tools"><button type="button" class="quiet" id="unifiedSearchSettings">索引设置</button><button type="button" class="quiet" id="unifiedSearchDirect" hidden>不使用索引，直接搜索当前来源</button></div>

@@ -3,10 +3,10 @@
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
-const { randomUUID } = require('node:crypto');
+const { createHmac, randomUUID } = require('node:crypto');
 const { execFile } = require('node:child_process');
 
-const CONNECTOR_IDS = ['calendar', 'reminders', 'notes', 'markdown'];
+const CONNECTOR_IDS = ['calendar', 'reminders', 'notes', 'markdown', 'ics', 'webhook'];
 const CONNECTOR_MODES = ['approval', 'auto_high_confidence', 'manual'];
 
 const LEGACY_DEFAULT_CUSTOM_PROMPT = '重点关注真实的工作任务、项目排期、合同报价变更、客户跟进、以及需要我本人回复或承诺交付的事项。群内日常闲聊、玩笑、抢红包、拼单、纯表情互动以及寒暄请全部忽略，不要作为待办。';
@@ -24,11 +24,28 @@ const DEFAULT_CONFIG = () => ({
   crossChatCloudAllowed: false,
   customPrompt: DEFAULT_CUSTOM_PROMPT,
   blacklist: [],
+  missedReplyRadar: {
+    enabled: true,
+    thresholdHours: 2,
+    includeGroupsMentioned: true,
+  },
+  briefingSchedule: {
+    morningEnabled: false,
+    morningTime: '09:00',
+    eveningEnabled: false,
+    eveningTime: '18:30',
+    channels: { desktop: true, wechatBot: true, webhook: false },
+    webhookUrl: '',
+    webhookFormat: 'auto',
+    webhookSecret: '',
+  },
   connectors: {
     calendar: { enabled: false, authorized: false, targetName: '', mode: 'approval', lastError: '', verifiedAt: 0 },
     reminders: { enabled: false, authorized: false, targetName: '', mode: 'approval', lastError: '', verifiedAt: 0 },
     notes: { enabled: false, authorized: false, targetName: '', mode: 'approval', lastError: '', verifiedAt: 0 },
     markdown: { enabled: false, authorized: false, targetName: '', mode: 'approval', lastError: '', verifiedAt: 0 },
+    ics: { enabled: false, authorized: false, targetName: '', mode: 'approval', lastError: '', verifiedAt: 0 },
+    webhook: { enabled: false, authorized: false, targetName: '', mode: 'approval', format: 'auto', secret: '', lastError: '', verifiedAt: 0 },
   },
 });
 
@@ -321,7 +338,105 @@ const JXA_EXEC = {
   }`,
 };
 
-function createConnectorManager(configFile, { platform = process.platform, runScript = runOsascriptJxa } = {}) {
+function validateWebhookUrl(rawUrl) {
+  const txt = typeof rawUrl === 'string' ? rawUrl.trim() : '';
+  if (!txt) return '';
+  let parsed;
+  try {
+    parsed = new URL(txt);
+  } catch {
+    throw new Error('Webhook 地址格式无效，请填写以 https:// 或 http:// 开头的完整地址。');
+  }
+  if (!['https:', 'http:'].includes(parsed.protocol) || parsed.username || parsed.password || parsed.href.length > 512) {
+    throw new Error('Webhook 仅支持 http/https 地址，且不能包含内嵌账号凭据。');
+  }
+  return parsed.href;
+}
+
+function detectWebhookFormat(url, explicit = 'auto') {
+  if (['feishu', 'dingtalk', 'wecom', 'slack', 'json'].includes(explicit)) return explicit;
+  const host = String(url || '').toLowerCase();
+  if (host.includes('open.feishu.cn') || host.includes('open.larksuite.com')) return 'feishu';
+  if (host.includes('oapi.dingtalk.com')) return 'dingtalk';
+  if (host.includes('qyapi.weixin.qq.com')) return 'wecom';
+  if (host.includes('hooks.slack.com')) return 'slack';
+  return 'json';
+}
+
+function normalizeClockString(raw, fallback) {
+  const m = String(raw || '').trim().match(/^(\d{1,2}):(\d{2})$/);
+  if (!m) return fallback;
+  const hh = Number(m[1]);
+  const mm = Number(m[2]);
+  if (!Number.isInteger(hh) || !Number.isInteger(mm) || hh < 0 || hh > 23 || mm < 0 || mm > 59) return fallback;
+  return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+}
+
+async function sendWebhookMessage({ url, format = 'auto', secret = '', title = 'ChatsHub 通知', markdown = '', fetchImpl = globalThis.fetch } = {}) {
+  const validUrl = validateWebhookUrl(url);
+  if (!validUrl) throw new Error('尚未配置有效的 Webhook 地址。');
+  if (typeof fetchImpl !== 'function') throw new Error('当前运行环境缺少 HTTP 请求能力。');
+  const resolvedFormat = detectWebhookFormat(validUrl, format);
+  let postUrl = validUrl;
+  const cleanTitle = String(title || 'ChatsHub 通知').slice(0, 120);
+  const cleanMd = String(markdown || '').slice(0, 6000);
+  let body;
+  if (resolvedFormat === 'feishu') {
+    const payload = {
+      msg_type: 'interactive',
+      card: {
+        header: { title: { tag: 'plain_text', content: cleanTitle }, template: 'green' },
+        elements: [{ tag: 'markdown', content: cleanMd || cleanTitle }],
+      },
+    };
+    if (secret) {
+      const ts = String(Math.floor(Date.now() / 1000));
+      payload.timestamp = ts;
+      payload.sign = createHmac('sha256', `${ts}\n${secret}`).update('').digest('base64');
+    }
+    body = JSON.stringify(payload);
+  } else if (resolvedFormat === 'dingtalk') {
+    if (secret) {
+      const ts = Date.now();
+      const sign = encodeURIComponent(createHmac('sha256', secret).update(`${ts}\n${secret}`).digest('base64'));
+      const sep = postUrl.includes('?') ? '&' : '?';
+      postUrl = `${postUrl}${sep}timestamp=${ts}&sign=${sign}`;
+    }
+    body = JSON.stringify({
+      msgtype: 'markdown',
+      markdown: { title: cleanTitle, text: `### ${cleanTitle}\n\n${cleanMd}` },
+    });
+  } else if (resolvedFormat === 'wecom') {
+    body = JSON.stringify({
+      msgtype: 'markdown',
+      markdown: { content: `### ${cleanTitle}\n${cleanMd}` },
+    });
+  } else if (resolvedFormat === 'slack') {
+    body = JSON.stringify({ text: `*${cleanTitle}*\n${cleanMd}` });
+  } else {
+    body = JSON.stringify({ source: 'ChatsHub', title: cleanTitle, markdown: cleanMd, sentAt: new Date().toISOString() });
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12_000);
+  timer.unref?.();
+  try {
+    const resp = await fetchImpl(postUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json; charset=utf-8' },
+      body,
+      signal: controller.signal,
+    });
+    if (!resp.ok) {
+      const detail = await resp.text().catch(() => '');
+      throw new Error(`Webhook 返回 HTTP ${resp.status}${detail ? `：${detail.slice(0, 120)}` : ''}`);
+    }
+    return { ok: true, format: resolvedFormat, status: resp.status };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function createConnectorManager(configFile, { platform = process.platform, runScript = runOsascriptJxa, fetchImpl } = {}) {
   let state = DEFAULT_CONFIG();
 
   function normalizeState(raw) {
@@ -360,8 +475,40 @@ function createConnectorManager(configFile, { platform = process.platform, runSc
         authorized: src.authorized === true,
         targetName: typeof src.targetName === 'string' ? src.targetName.slice(0, 512) : '',
         mode: CONNECTOR_MODES.includes(src.mode) ? src.mode : 'approval',
+        ...(id === 'webhook' ? {
+          format: ['auto', 'feishu', 'dingtalk', 'wecom', 'slack', 'json'].includes(src.format) ? src.format : 'auto',
+          secret: typeof src.secret === 'string' ? src.secret.slice(0, 240) : '',
+        } : {}),
         lastError: typeof src.lastError === 'string' ? src.lastError.slice(0, 300) : '',
         verifiedAt: Number.isFinite(src.verifiedAt) ? src.verifiedAt : 0,
+      };
+    }
+    if (raw.missedReplyRadar && typeof raw.missedReplyRadar === 'object') {
+      base.missedReplyRadar = {
+        enabled: raw.missedReplyRadar.enabled !== false,
+        thresholdHours: Number.isFinite(Number(raw.missedReplyRadar.thresholdHours))
+          ? Math.max(1, Math.min(72, Math.round(Number(raw.missedReplyRadar.thresholdHours))))
+          : 2,
+        includeGroupsMentioned: raw.missedReplyRadar.includeGroupsMentioned !== false,
+      };
+    }
+    if (raw.briefingSchedule && typeof raw.briefingSchedule === 'object') {
+      const bs = raw.briefingSchedule;
+      let webhookUrl = '';
+      try { webhookUrl = validateWebhookUrl(bs.webhookUrl || ''); } catch { webhookUrl = ''; }
+      base.briefingSchedule = {
+        morningEnabled: bs.morningEnabled === true,
+        morningTime: normalizeClockString(bs.morningTime, '09:00'),
+        eveningEnabled: bs.eveningEnabled === true,
+        eveningTime: normalizeClockString(bs.eveningTime, '18:30'),
+        channels: {
+          desktop: bs.channels?.desktop !== false,
+          wechatBot: bs.channels?.wechatBot !== false,
+          webhook: bs.channels?.webhook === true,
+        },
+        webhookUrl,
+        webhookFormat: ['auto', 'feishu', 'dingtalk', 'wecom', 'slack', 'json'].includes(bs.webhookFormat) ? bs.webhookFormat : 'auto',
+        webhookSecret: typeof bs.webhookSecret === 'string' ? bs.webhookSecret.slice(0, 240) : '',
       };
     }
     return base;
@@ -402,10 +549,20 @@ function createConnectorManager(configFile, { platform = process.platform, runSc
       customPrompt: state.customPrompt,
       defaultCustomPrompt: DEFAULT_CUSTOM_PROMPT,
       blacklist: state.blacklist,
+      missedReplyRadar: { ...state.missedReplyRadar },
+      briefingSchedule: {
+        ...state.briefingSchedule,
+        channels: { ...state.briefingSchedule.channels },
+        hasWebhookSecret: !!state.briefingSchedule.webhookSecret,
+        webhookSecret: '',
+      },
       connectors: Object.fromEntries(CONNECTOR_IDS.map((id) => {
         const c = state.connectors[id];
-        const macOnly = id !== 'markdown';
+        const macOnly = ['calendar', 'reminders', 'notes'].includes(id);
         const supported = !macOnly || isMac;
+        if (id === 'webhook') {
+          return [id, { ...c, hasSecret: !!c.secret, secret: '', supported }];
+        }
         return [id, { ...c, supported }];
       })),
     };
@@ -446,17 +603,47 @@ function createConnectorManager(configFile, { platform = process.platform, runSc
       if (typeof patch.enabled === 'boolean') c.enabled = patch.enabled;
       if (typeof patch.targetName === 'string') c.targetName = patch.targetName.slice(0, 512);
       if (CONNECTOR_MODES.includes(patch.mode)) c.mode = patch.mode;
+      if (patch.connector === 'webhook') {
+        if (['auto', 'feishu', 'dingtalk', 'wecom', 'slack', 'json'].includes(patch.format)) c.format = patch.format;
+        if (typeof patch.secret === 'string' && patch.secret.trim()) c.secret = patch.secret.trim().slice(0, 240);
+        if (patch.clearSecret === true) c.secret = '';
+      }
+    }
+    if (patch.missedReplyRadar && typeof patch.missedReplyRadar === 'object') {
+      if (typeof patch.missedReplyRadar.enabled === 'boolean') state.missedReplyRadar.enabled = patch.missedReplyRadar.enabled;
+      if (Number.isFinite(Number(patch.missedReplyRadar.thresholdHours))) {
+        state.missedReplyRadar.thresholdHours = Math.max(1, Math.min(72, Math.round(Number(patch.missedReplyRadar.thresholdHours))));
+      }
+      if (typeof patch.missedReplyRadar.includeGroupsMentioned === 'boolean') {
+        state.missedReplyRadar.includeGroupsMentioned = patch.missedReplyRadar.includeGroupsMentioned;
+      }
+    }
+    if (patch.briefingSchedule && typeof patch.briefingSchedule === 'object') {
+      const bs = patch.briefingSchedule;
+      if (typeof bs.morningEnabled === 'boolean') state.briefingSchedule.morningEnabled = bs.morningEnabled;
+      if (typeof bs.morningTime === 'string') state.briefingSchedule.morningTime = normalizeClockString(bs.morningTime, state.briefingSchedule.morningTime);
+      if (typeof bs.eveningEnabled === 'boolean') state.briefingSchedule.eveningEnabled = bs.eveningEnabled;
+      if (typeof bs.eveningTime === 'string') state.briefingSchedule.eveningTime = normalizeClockString(bs.eveningTime, state.briefingSchedule.eveningTime);
+      if (bs.channels && typeof bs.channels === 'object') {
+        if (typeof bs.channels.desktop === 'boolean') state.briefingSchedule.channels.desktop = bs.channels.desktop;
+        if (typeof bs.channels.wechatBot === 'boolean') state.briefingSchedule.channels.wechatBot = bs.channels.wechatBot;
+        if (typeof bs.channels.webhook === 'boolean') state.briefingSchedule.channels.webhook = bs.channels.webhook;
+      }
+      if (typeof bs.webhookUrl === 'string') state.briefingSchedule.webhookUrl = validateWebhookUrl(bs.webhookUrl);
+      if (['auto', 'feishu', 'dingtalk', 'wecom', 'slack', 'json'].includes(bs.webhookFormat)) state.briefingSchedule.webhookFormat = bs.webhookFormat;
+      if (typeof bs.webhookSecret === 'string' && bs.webhookSecret.trim()) state.briefingSchedule.webhookSecret = bs.webhookSecret.trim().slice(0, 240);
+      if (bs.clearWebhookSecret === true) state.briefingSchedule.webhookSecret = '';
     }
     save();
     return status();
   }
 
-  async function authorize(connectorId, { folderPath } = {}) {
+  async function authorize(connectorId, { folderPath, targetName, format, secret, testSend } = {}) {
     if (!CONNECTOR_IDS.includes(connectorId)) throw new Error('不支持的外部联动类型。');
     const c = state.connectors[connectorId];
-    if (connectorId === 'markdown') {
+    if (connectorId === 'markdown' || connectorId === 'ics') {
       const dir = String(folderPath || c.targetName || '').trim();
-      if (!dir) throw new Error('请选择本地 Markdown / Obsidian 目录。');
+      if (!dir) throw new Error(connectorId === 'ics' ? '请选择 .ics 日历文件保存目录。' : '请选择本地 Markdown / Obsidian 目录。');
       const stat = await fsp.stat(dir).catch(() => null);
       if (!stat?.isDirectory()) throw new Error('所选路径不是有效文件夹。');
       await fsp.access(dir, fs.constants.W_OK);
@@ -468,7 +655,32 @@ function createConnectorManager(configFile, { platform = process.platform, runSc
       save();
       return { ...status(), targets: [dir], connectorId };
     }
-    if (!isMac) throw new Error('Apple 原生应用联动仅支持 macOS；请使用本地 Markdown 目录。');
+    if (connectorId === 'webhook') {
+      const url = validateWebhookUrl(targetName || c.targetName || '');
+      if (!url) throw new Error('请输入有效的 HTTP / HTTPS Webhook 地址。');
+      const nextFormat = ['auto', 'feishu', 'dingtalk', 'wecom', 'slack', 'json'].includes(format) ? format : (c.format || 'auto');
+      const nextSecret = typeof secret === 'string' && secret.trim() ? secret.trim().slice(0, 240) : (c.secret || '');
+      if (testSend !== false) {
+        await sendWebhookMessage({
+          url,
+          format: nextFormat,
+          secret: nextSecret,
+          title: 'ChatsHub 外部联动授权验证',
+          markdown: '已成功连通外部 Webhook 通道，后续工作台待办可推送至此处。',
+          fetchImpl,
+        });
+      }
+      c.authorized = true;
+      c.enabled = true;
+      c.targetName = url;
+      c.format = nextFormat;
+      c.secret = nextSecret;
+      c.lastError = '';
+      c.verifiedAt = Date.now();
+      save();
+      return { ...status(), targets: [url], connectorId };
+    }
+    if (!isMac) throw new Error('Apple 原生应用联动仅支持 macOS；请使用本地 Markdown、.ics 日历导出或 Webhook。');
     try {
       const res = await runScript(JXA_PROBE[connectorId]);
       const targets = Array.isArray(res?.targets) ? res.targets : [];
@@ -502,9 +714,17 @@ function createConnectorManager(configFile, { platform = process.platform, runSc
     }
     const targetName = overrides.targetName || c.targetName || '';
     if (targetConnector === 'markdown' && !targetName) throw new Error('尚未选择本地 Markdown 归档目录。');
-    if (targetConnector !== 'markdown' && !isMac) throw new Error('当前平台不支持执行 macOS 应用联动。');
+    if (targetConnector === 'ics' && !targetName) throw new Error('尚未选择 .ics 日历文件保存目录。');
+    if (targetConnector === 'webhook' && !targetName) throw new Error('尚未填写 Webhook 地址。');
+    if (['calendar', 'reminders', 'notes'].includes(targetConnector) && !isMac) throw new Error('当前平台不支持执行 macOS 应用联动。');
     return { targetConnector, targetName };
   }
+
+  const icsUtcStamp = (ms) => {
+    const d = new Date(ms);
+    return `${d.getUTCFullYear()}${String(d.getUTCMonth() + 1).padStart(2, '0')}${String(d.getUTCDate()).padStart(2, '0')}T${String(d.getUTCHours()).padStart(2, '0')}${String(d.getUTCMinutes()).padStart(2, '0')}${String(d.getUTCSeconds()).padStart(2, '0')}Z`;
+  };
+  const icsEscape = (txt) => String(txt || '').replace(/\\/g, '\\\\').replace(/\r?\n/g, '\\n').replace(/,/g, '\\,').replace(/;/g, '\\;');
 
   async function execute(proposal, overrides = {}) {
     const { targetConnector, targetName } = validateDelivery(proposal, overrides);
@@ -544,6 +764,48 @@ function createConnectorManager(configFile, { platform = process.platform, runSc
       return { connector: 'markdown', targetName, externalId: file, filePath: file };
     }
 
+    if (targetConnector === 'ics') {
+      const uid = `${String(proposal.id || randomUUID())}@chatshub.local`;
+      const day = new Date().toISOString().slice(0, 10);
+      const file = path.join(targetName, `${day}-${sanitizeFileSlug(title)}-${String(proposal.id || randomUUID()).slice(0, 6)}.ics`);
+      const isEvent = proposal.kind === 'calendar_event' || !!(overrides.startIso || payload.startIso);
+      const startMs = Date.parse(overrides.startIso || payload.startIso || overrides.dueIso || payload.dueIso || '') || (Date.now() + 3600_000);
+      const endMs = Date.parse(overrides.endIso || payload.endIso || '') || (startMs + 3600_000);
+      const lines = [
+        'BEGIN:VCALENDAR',
+        'VERSION:2.0',
+        'PRODID:-//ChatsHub//Workbench//CN',
+        'CALSCALE:GREGORIAN',
+        isEvent ? 'BEGIN:VEVENT' : 'BEGIN:VTODO',
+        `UID:${uid}`,
+        `DTSTAMP:${icsUtcStamp(Date.now())}`,
+        isEvent ? `DTSTART:${icsUtcStamp(startMs)}` : `DUE:${icsUtcStamp(startMs)}`,
+        ...(isEvent ? [`DTEND:${icsUtcStamp(Math.max(endMs, startMs + 900_000))}`] : []),
+        `SUMMARY:${icsEscape(title)}`,
+        `DESCRIPTION:${icsEscape(fullNotes)}`,
+        ...(payload.location ? [`LOCATION:${icsEscape(payload.location)}`] : []),
+        ...(isEvent ? ['STATUS:CONFIRMED'] : ['STATUS:NEEDS-ACTION']),
+        isEvent ? 'END:VEVENT' : 'END:VTODO',
+        'END:VCALENDAR',
+        '',
+      ];
+      await fsp.writeFile(file, lines.join('\r\n'), { encoding: 'utf8', mode: 0o600 });
+      return { connector: 'ics', targetName, externalId: file, filePath: file };
+    }
+
+    if (targetConnector === 'webhook') {
+      const c = state.connectors.webhook;
+      const sendRes = await sendWebhookMessage({
+        url: targetName,
+        format: c?.format || 'auto',
+        secret: c?.secret || '',
+        title: `📌 ${title}`,
+        markdown: fullNotes,
+        fetchImpl,
+      });
+      return { connector: 'webhook', targetName, externalId: `${sendRes.format}:${Date.now()}` };
+    }
+
 
     if (targetConnector === 'calendar') {
       const startMs = Date.parse(overrides.startIso || payload.startIso || '') || (Date.now() + 3600_000);
@@ -580,8 +842,11 @@ function createConnectorManager(configFile, { platform = process.platform, runSc
 
   async function undo(externalRef) {
     if (!externalRef || !externalRef.connector) return { removed: false };
-    if (externalRef.connector === 'markdown' && externalRef.filePath) {
+    if ((externalRef.connector === 'markdown' || externalRef.connector === 'ics') && externalRef.filePath) {
       await fsp.unlink(externalRef.filePath).catch(() => {});
+      return { removed: true };
+    }
+    if (externalRef.connector === 'webhook') {
       return { removed: true };
     }
     if (!isMac || !externalRef.externalId) return { removed: false };
@@ -621,6 +886,38 @@ function createConnectorManager(configFile, { platform = process.platform, runSc
         return { updated: false };
       }
     }
+    if (externalRef.connector === 'ics' && externalRef.filePath) {
+      try {
+        let content = await fsp.readFile(externalRef.filePath, 'utf8');
+        if (!content.includes(icsEscape(line))) {
+          content = content.replace(/^DESCRIPTION:(.*)$/m, (_, cur) => `DESCRIPTION:${cur}\\n\\n${icsEscape(line)}`);
+        }
+        if (completed) {
+          content = content.replace(/^STATUS:NEEDS-ACTION$/m, 'STATUS:COMPLETED');
+        }
+        await fsp.writeFile(externalRef.filePath, content, 'utf8');
+        return { updated: true };
+      } catch {
+        return { updated: false };
+      }
+    }
+    if (externalRef.connector === 'webhook' && externalRef.targetName) {
+      const c = state.connectors.webhook;
+      if (!c?.authorized || !c?.enabled) return { updated: false };
+      try {
+        await sendWebhookMessage({
+          url: externalRef.targetName,
+          format: c.format || 'auto',
+          secret: c.secret || '',
+          title: completed ? '✅ ChatsHub 事项已完结' : '📝 ChatsHub 事项进展更新',
+          markdown: line,
+          fetchImpl,
+        });
+        return { updated: true };
+      } catch {
+        return { updated: false };
+      }
+    }
     if (!isMac || !externalRef.externalId) return { updated: false };
     const script = externalRef.connector === 'calendar'
       ? JXA_EXEC.calendarAppendNote
@@ -650,6 +947,20 @@ function createConnectorManager(configFile, { platform = process.platform, runSc
       } catch {
         return { reopened: false };
       }
+    }
+    if (externalRef.connector === 'ics' && externalRef.filePath) {
+      try {
+        let content = await fsp.readFile(externalRef.filePath, 'utf8');
+        content = content.replace(/^STATUS:COMPLETED$/m, 'STATUS:NEEDS-ACTION');
+        if (line) content = content.replace(/^DESCRIPTION:(.*)$/m, (_, cur) => `DESCRIPTION:${cur}\\n\\n${icsEscape(`[重新打开] ${line}`)}`);
+        await fsp.writeFile(externalRef.filePath, content, 'utf8');
+        return { reopened: true };
+      } catch {
+        return { reopened: false };
+      }
+    }
+    if (externalRef.connector === 'webhook' && externalRef.targetName) {
+      return { reopened: true };
     }
     if (!isMac || !externalRef.externalId) return { reopened: false };
     if (externalRef.connector === 'reminders') {
@@ -693,6 +1004,22 @@ function createConnectorManager(configFile, { platform = process.platform, runSc
     reopenExternal,
     readExternalCompletionStates,
     readUpcomingCalendarEvents,
+    sendBriefingWebhook: ({ title, markdown }) => sendWebhookMessage({
+      url: state.briefingSchedule.webhookUrl,
+      format: state.briefingSchedule.webhookFormat,
+      secret: state.briefingSchedule.webhookSecret,
+      title,
+      markdown,
+      fetchImpl,
+    }),
+    testWebhook: ({ url, format, secret, title, markdown }) => sendWebhookMessage({
+      url: url || state.briefingSchedule.webhookUrl,
+      format: format || state.briefingSchedule.webhookFormat,
+      secret: secret || state.briefingSchedule.webhookSecret,
+      title: title || 'ChatsHub 联动测试通知',
+      markdown: markdown || '如果你能看到这条消息，说明 ChatsHub 外部 Webhook 通道已配置成功。',
+      fetchImpl,
+    }),
   };
 }
 
@@ -702,6 +1029,8 @@ function connectorLabel(id) {
     reminders: 'Apple 提醒事项',
     notes: 'Apple 备忘录',
     markdown: '本地 Markdown 目录',
+    ics: '标准 .ics 日历文件',
+    webhook: 'Webhook 机器人联动',
   }[id] || id;
 }
 
@@ -711,5 +1040,8 @@ module.exports = {
   DEFAULT_CUSTOM_PROMPT,
   connectorLabel,
   textToNotesHtml,
+  validateWebhookUrl,
+  detectWebhookFormat,
+  sendWebhookMessage,
   createConnectorManager,
 };

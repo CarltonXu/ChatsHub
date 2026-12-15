@@ -194,6 +194,16 @@ function renderFailoverOverview(result) {
       bs.dataset.tone = backup ? (backup.tested ? 'ok' : 'warn') : '';
     }
   }
+  if ($('btnRefreshAiTelemetry')) {
+    $('btnRefreshAiTelemetry').onclick = () => void refreshAiTelemetry();
+  }
+  if ($('btnResetAiTelemetry')) {
+    $('btnResetAiTelemetry').onclick = async () => {
+      if (!window.bridge?.summaryTelemetryReset) return;
+      await window.bridge.summaryTelemetryReset().catch(() => null);
+      void refreshAiTelemetry();
+    };
+  }
   if ($('aiBackupSelect')) {
     const candidates = models.filter((m) => m.tested && m.id !== defaultId);
     $('aiBackupSelect').replaceChildren(
@@ -224,6 +234,50 @@ function renderFailoverOverview(result) {
   if ($('chkAiLowReasoning')) {
     $('chkAiLowReasoning').checked = policy.lowReasoning !== false;
   }
+  if ($('chkAiVoiceCloudFallback')) {
+    $('chkAiVoiceCloudFallback').checked = policy.allowVoiceCloudFallback === true;
+  }
+}
+
+async function refreshAiTelemetry() {
+  if (!window.bridge?.summaryTelemetry || !$('aiTelemetryCard')) return;
+  const data = await window.bridge.summaryTelemetry().catch(() => null);
+  if (!data?.ok) return;
+  const fmtNum = (n) => Number(n || 0).toLocaleString('zh-CN');
+  if ($('telemetryTotalCalls')) $('telemetryTotalCalls').textContent = `${fmtNum(data.totalCalls)}${data.failedCalls ? `（失败 ${data.failedCalls}）` : ''}`;
+  if ($('telemetryFailovers')) $('telemetryFailovers').textContent = fmtNum(data.failoverCount);
+  if ($('telemetryTokens')) $('telemetryTokens').textContent = fmtNum(data.estimatedTotalTokens);
+  if ($('telemetryAvgMs')) $('telemetryAvgMs').textContent = `${fmtNum(data.avgDurationMs)} ms`;
+  const scenesEl = $('aiTelemetryScenes');
+  if (scenesEl) {
+    if (!data.byScene?.length) {
+      scenesEl.replaceChildren();
+    } else {
+      scenesEl.replaceChildren(...data.byScene.map((s) => {
+        const chip = document.createElement('div');
+        chip.className = 'telemetry-scene-chip';
+        chip.textContent = `${s.label} · ${fmtNum(s.calls)} 次 · ${fmtNum(s.tokens)} tok${s.failovers ? ` · 切备 ${s.failovers}` : ''}`;
+        return chip;
+      }));
+    }
+  }
+  const eventsEl = $('aiTelemetryEvents');
+  if (eventsEl) {
+    if (!data.recentEvents?.length) {
+      const p = document.createElement('p');
+      p.className = 'hint';
+      p.textContent = '暂无调用记录；工作台、摘要或互译调用模型后会实时汇总在这里。';
+      eventsEl.replaceChildren(p);
+    } else {
+      eventsEl.replaceChildren(...data.recentEvents.slice(0, 6).map((ev) => {
+        const row = document.createElement('div');
+        row.className = `telemetry-event-row${ev.ok ? '' : ' is-err'}${ev.failedOver ? ' is-failover' : ''}`;
+        const timeStr = ev.at ? new Date(ev.at).toLocaleTimeString('zh-CN', { hour12: false }) : '';
+        row.textContent = `${timeStr} [${ev.sceneLabel}] ${ev.modelName}${ev.failedOver ? `（由 ${ev.fromModelName} 容灾切换）` : ''} · ${ev.durationMs}ms · ~${fmtNum(ev.tokens)} tok${ev.ok ? '' : ` · ✕ ${ev.error}`}`;
+        return row;
+      }));
+    }
+  }
 }
 
 function renderModelSettings(result) {
@@ -231,6 +285,7 @@ function renderModelSettings(result) {
   const list = $('summaryModelList'), note = $('modelListNote');
   list.replaceChildren();
   renderFailoverOverview(result);
+  void refreshAiTelemetry();
   if (!result.ok) { note.textContent = result.error || '无法读取模型配置。'; return; }
   note.textContent = result.models.length ? '' : '尚未配置模型。点击上方「新增连接」并通过测试后，即可用于会话摘要。';
   const badge = (text, tone) => {
@@ -380,18 +435,29 @@ function bindModelSettings() {
       images: $('storageAiImages').value,
       ocr: $('storageAiOcr').value,
     });
-    if (window.bridge?.saveAiPolicy && ($('aiRouteAssistant') || $('aiRouteSummary') || $('chkAiLowReasoning'))) {
+    if (window.bridge?.saveAiPolicy && ($('aiRouteAssistant') || $('aiRouteSummary') || $('chkAiLowReasoning') || $('chkAiVoiceCloudFallback'))) {
       await doModelSetting(
         () => window.bridge.saveAiPolicy({
           assistantModelId: $('aiRouteAssistant')?.value || '',
           summaryModelId: $('aiRouteSummary')?.value || '',
           lowReasoning: $('chkAiLowReasoning') ? $('chkAiLowReasoning').checked : true,
+          allowVoiceCloudFallback: $('chkAiVoiceCloudFallback') ? $('chkAiVoiceCloudFallback').checked : false,
         }),
         '已保存 AI 能力与场景分配配置。',
         $('storageAiNote'),
       );
     }
   };
+  if ($('btnRefreshAiTelemetry')) {
+    $('btnRefreshAiTelemetry').onclick = () => void refreshAiTelemetry();
+  }
+  if ($('btnResetAiTelemetry')) {
+    $('btnResetAiTelemetry').onclick = async () => {
+      if (!window.bridge?.summaryTelemetryReset) return;
+      await window.bridge.summaryTelemetryReset().catch(() => null);
+      void refreshAiTelemetry();
+    };
+  }
   if ($('aiBackupSelect')) {
     $('aiBackupSelect').onchange = () => {
       if (!window.bridge?.fallbackSummaryModel) return;

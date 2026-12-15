@@ -3,7 +3,12 @@
 const fs = require('node:fs');
 const { randomUUID } = require('node:crypto');
 const { decodeSummary } = require('./conversation-summary');
+const { estimateTokens } = require('./ai-telemetry');
 const { AGENT_KINDS, AGENT_PRESETS, parseCliArgs, discoverAgents, askAgentCli } = require('./agent-cli');
+let telemetryRecorder = null;
+function setTelemetryRecorder(fn) {
+  telemetryRecorder = typeof fn === 'function' ? fn : null;
+}
 const TYPES = ['openai', 'compatible', 'ollama', 'agent'];
 const CHAT = 'openai/chat_completions';
 const RESPONSES = 'openai/responses';
@@ -83,7 +88,7 @@ const publicRecord = (record) => {
 };
 
 function openModelStore(file, storage) {
-  let state = { models: [], defaultId: '', fallbackId: '', routing: { assistantModelId: '', summaryModelId: '' }, policy: { autoFailover: true, lowReasoning: true } };
+  let state = { models: [], defaultId: '', fallbackId: '', routing: { assistantModelId: '', summaryModelId: '' }, policy: { autoFailover: true, lowReasoning: true, allowVoiceCloudFallback: false } };
   const normalizeState = (raw) => {
     const models = Array.isArray(raw?.models) ? raw.models : [];
     const pickTested = (id) => (id && models.some((m) => m.id === id && m.tested)) ? id : '';
@@ -97,6 +102,7 @@ function openModelStore(file, storage) {
     const policy = {
       autoFailover: raw?.policy?.autoFailover !== false,
       lowReasoning: raw?.policy?.lowReasoning !== false,
+      allowVoiceCloudFallback: raw?.policy?.allowVoiceCloudFallback === true,
     };
     return { models, defaultId, fallbackId, routing, policy };
   };
@@ -141,7 +147,7 @@ function openModelStore(file, storage) {
       defaultId: state.defaultId,
       fallbackId: state.fallbackId || '',
       routing: { ...(state.routing || { assistantModelId: '', summaryModelId: '' }) },
-      policy: { ...(state.policy || { autoFailover: true, lowReasoning: true }) },
+      policy: { ...(state.policy || { autoFailover: true, lowReasoning: true, allowVoiceCloudFallback: false }) },
     }),
     get: (id) => state.models.find((m) => m.id === (id || state.defaultId)),
     draft,
@@ -185,6 +191,7 @@ function openModelStore(file, storage) {
       const policy = {
         autoFailover: input?.autoFailover !== undefined ? !!input.autoFailover : (state.policy?.autoFailover !== false),
         lowReasoning: input?.lowReasoning !== undefined ? !!input.lowReasoning : (state.policy?.lowReasoning !== false),
+        allowVoiceCloudFallback: input?.allowVoiceCloudFallback !== undefined ? !!input.allowVoiceCloudFallback : (state.policy?.allowVoiceCloudFallback === true),
       };
       save({ ...state, routing, policy });
     },
@@ -209,6 +216,7 @@ function openModelStore(file, storage) {
         policy: {
           autoFailover,
           lowReasoning: state.policy?.lowReasoning !== false,
+          allowVoiceCloudFallback: state.policy?.allowVoiceCloudFallback === true,
         },
       };
     },
@@ -604,16 +612,53 @@ async function askModelWithFallback({
     && (allowRemoteFailover || backup.type === 'ollama' || primary.type !== 'ollama')
   );
   const notify = (event) => { try { onModelAttempt?.(event); } catch { /* Diagnostics must not affect model calls. */ } };
-  const attempt = async (record, role) => {
+  const inputTokens = estimateTokens(instruction) + estimateTokens(data);
+  const scene = String(options?.scene || 'general');
+  const emitTelemetry = (record, { ok, durationMs, outputText = '', failedOver = false, fromModelName = '', error = null }) => {
+    try {
+      telemetryRecorder?.({
+        scene,
+        modelId: record?.id || '',
+        modelName: record?.name || record?.model || '',
+        modelType: record?.type || '',
+        ok,
+        durationMs,
+        inputTokens,
+        outputTokens: ok ? estimateTokens(outputText) : 0,
+        failedOver,
+        fromModelName,
+        error: error?.message || '',
+      });
+    } catch { /* Telemetry must never affect inference. */ }
+  };
+  const attempt = async (record, role, failoverMeta = null) => {
     const started = performance.now();
     const meta = { role, name: record.name, model: record.model, type: record.type, protocol: record.protocol, timeoutMs: options.timeoutMs };
     notify({ ...meta, status: 'running' });
     try {
       const result = await askModel(record, getKey(record), instruction, data, options);
-      notify({ ...meta, status: 'ok', duration: Math.round(performance.now() - started) });
+      const dur = Math.round(performance.now() - started);
+      notify({ ...meta, status: 'ok', duration: dur });
+      emitTelemetry(record, {
+        ok: true,
+        durationMs: dur,
+        outputText: result,
+        failedOver: !!failoverMeta,
+        fromModelName: failoverMeta?.fromName || '',
+      });
       return result;
     } catch (error) {
-      notify({ ...meta, status: signal?.aborted ? 'blocked' : 'error', duration: Math.round(performance.now() - started), error });
+      const dur = Math.round(performance.now() - started);
+      notify({ ...meta, status: signal?.aborted ? 'blocked' : 'error', duration: dur, error });
+      if (!signal?.aborted) {
+        emitTelemetry(record, {
+          ok: false,
+          durationMs: dur,
+          failedOver: !!failoverMeta,
+          fromModelName: failoverMeta?.fromName || '',
+          error,
+        });
+      }
       throw error;
     }
   };
@@ -621,7 +666,7 @@ async function askModelWithFallback({
   if (canBackup && isCircuitOpen(primary.id) && !signal?.aborted) {
     notify({ role: 'primary', status: 'blocked', reason: '熔断已开启，先尝试备用模型。' });
     try {
-      const backupText = await attempt(backup, 'backup');
+      const backupText = await attempt(backup, 'backup', { fromName: primary.name || primary.model });
       return { text: backupText, usedRecord: backup, failedOver: true, circuitSkippedPrimary: true };
     } catch {
       // Fall through to probe primary once in case backup also errored.
@@ -644,7 +689,7 @@ async function askModelWithFallback({
       throw err;
     }
     onFailover?.({ from: primary, to: backup, error: err });
-    const backupText = await attempt(backup, 'backup');
+    const backupText = await attempt(backup, 'backup', { fromName: primary.name || primary.model });
     recordModelOutcome(backup.id, true);
     return { text: backupText, usedRecord: backup, failedOver: true, primaryError: err };
   }
@@ -658,6 +703,7 @@ module.exports = {
   discoverAgents,
   askModel,
   askModelWithFallback,
+  setTelemetryRecorder,
   shouldFailoverError,
   resetCircuitBreaker,
   testConnection,

@@ -227,7 +227,7 @@ function registerAiAssistant({ ipcMain, window, dialog, store, searchIndex, getB
       getKey: (rec) => rec.id === job.model.id ? key : store.credentials(rec),
       instruction,
       data: promptData,
-      options: { fetcher, instructionOnly: true, stream: true },
+      options: { fetcher, instructionOnly: true, stream: true, scene: 'summary' },
       allowRemoteFailover: job.model.type !== 'ollama',
     });
     const result = decodeAssistantReply(raw, job.evidence);

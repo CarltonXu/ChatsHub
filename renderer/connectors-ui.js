@@ -33,6 +33,8 @@
     reminders: 'Apple 提醒事项',
     notes: 'Apple 备忘录',
     markdown: 'Markdown / Obsidian 目录',
+    ics: '标准 .ics 日历文件',
+    webhook: 'Webhook 机器人联动',
   };
 
   function setFeedback(message) {
@@ -203,10 +205,32 @@
     latestState = state;
     const chkAutopilot = byId('chkAssistantAutopilot');
     if (chkAutopilot) chkAutopilot.checked = state.autopilot !== false;
+    const chkDesktopNotify = byId('chkAssistantDesktopNotify');
+    if (chkDesktopNotify) chkDesktopNotify.checked = state.desktopNotify === true;
     const initialDays = byId('assistantInitialScanDays');
     if (initialDays && document.activeElement !== initialDays) initialDays.value = String(state.initialScanDays || 3);
     const crossChat = byId('chkAssistantCloudCrossChat');
     if (crossChat) crossChat.checked = state.crossChatCloudAllowed === true;
+
+    const radar = state.missedReplyRadar || {};
+    if (byId('chkMissedReplyEnabled')) byId('chkMissedReplyEnabled').checked = radar.enabled !== false;
+    if (byId('missedReplyThresholdHours')) byId('missedReplyThresholdHours').value = String(radar.thresholdHours || 2);
+    if (byId('chkMissedReplyGroups')) byId('chkMissedReplyGroups').checked = radar.includeGroupsMentioned !== false;
+
+    const bs = state.briefingSchedule || {};
+    if (byId('chkBriefingMorningEnabled')) byId('chkBriefingMorningEnabled').checked = bs.morningEnabled === true;
+    if (byId('briefingMorningTime') && document.activeElement !== byId('briefingMorningTime')) byId('briefingMorningTime').value = bs.morningTime || '09:00';
+    if (byId('chkBriefingEveningEnabled')) byId('chkBriefingEveningEnabled').checked = bs.eveningEnabled === true;
+    if (byId('briefingEveningTime') && document.activeElement !== byId('briefingEveningTime')) byId('briefingEveningTime').value = bs.eveningTime || '18:30';
+    if (byId('chkBriefingDesktop')) byId('chkBriefingDesktop').checked = bs.channels?.desktop !== false;
+    if (byId('chkBriefingWechatBot')) byId('chkBriefingWechatBot').checked = bs.channels?.wechatBot !== false;
+    if (byId('chkBriefingWebhook')) byId('chkBriefingWebhook').checked = bs.channels?.webhook === true;
+    if (byId('briefingWebhookPanel')) byId('briefingWebhookPanel').hidden = bs.channels?.webhook !== true;
+    if (byId('briefingWebhookUrl') && document.activeElement !== byId('briefingWebhookUrl')) byId('briefingWebhookUrl').value = bs.webhookUrl || '';
+    if (byId('briefingWebhookFormat')) byId('briefingWebhookFormat').value = bs.webhookFormat || 'auto';
+    if (byId('briefingWebhookSecret') && document.activeElement !== byId('briefingWebhookSecret')) {
+      byId('briefingWebhookSecret').placeholder = bs.hasWebhookSecret ? '已保存加签 Secret（留空不修改）' : '钉钉/飞书加签 Secret（留空不改）';
+    }
     const promptInput = byId('customPromptInput');
     if (promptInput && document.activeElement !== promptInput && state.customPrompt) {
       promptInput.value = state.customPrompt;
@@ -257,17 +281,25 @@
           targetEl.textContent = conn.targetName || '尚未选择本地目录';
         }
       }
+      if (id === 'webhook') {
+        const urlInput = byId('connectorWebhookUrl');
+        const fmtSel = byId('connectorWebhookFormat');
+        if (urlInput && document.activeElement !== urlInput && conn.targetName) urlInput.value = conn.targetName;
+        if (fmtSel && conn.format) fmtSel.value = conn.format;
+      }
       if (authBtn) {
         authBtn.disabled = !conn.supported;
-        authBtn.textContent = id === 'markdown'
+        authBtn.textContent = (id === 'markdown' || id === 'ics')
           ? (conn.targetName ? '更换目录' : '选择目录并授权')
-          : (conn.authorized ? '重新检查授权' : '一键授权并连接');
+          : id === 'webhook'
+            ? (conn.authorized ? '重新测试并保存' : '验证连通并授权')
+            : (conn.authorized ? '重新检查授权' : '一键授权并连接');
       }
       if (meta) {
         meta.textContent = conn.lastError || (conn.authorized ? `当前目标：${conn.targetName || '系统默认'}` : (conn.supported ? `点击授权以允许 ChatsHub 写入${CONNECTOR_LABELS[id]}` : '当前系统平台不支持此原生应用'));
       }
       if (privacyBtn) {
-        privacyBtn.hidden = !(conn.supported && id !== 'markdown' && !conn.authorized && conn.lastError);
+        privacyBtn.hidden = !(conn.supported && !['markdown', 'ics', 'webhook'].includes(id) && !conn.authorized && conn.lastError);
       }
     }
 
@@ -314,11 +346,107 @@
         if (res?.ok) renderState(res);
       };
     }
+    const chkDesktopNotify = byId('chkAssistantDesktopNotify');
+    if (chkDesktopNotify) {
+      chkDesktopNotify.onchange = async () => {
+        const res = await window.bridge?.connectorsUpdate?.({ desktopNotify: chkDesktopNotify.checked });
+        if (res?.ok) renderState(res);
+      };
+    }
     const crossChat = byId('chkAssistantCloudCrossChat');
     if (crossChat) crossChat.onchange = async () => {
       const result = await window.bridge?.connectorsUpdate?.({ crossChatCloudAllowed: crossChat.checked }).catch(() => null);
       renderState(result?.ok ? result : latestState);
     };
+
+    const saveMissedReply = async () => {
+      const res = await window.bridge?.connectorsUpdate?.({
+        missedReplyRadar: {
+          enabled: byId('chkMissedReplyEnabled')?.checked !== false,
+          thresholdHours: Number(byId('missedReplyThresholdHours')?.value || 2),
+          includeGroupsMentioned: byId('chkMissedReplyGroups')?.checked !== false,
+        },
+      }).catch(() => null);
+      if (res?.ok) renderState(res);
+    };
+    for (const id of ['chkMissedReplyEnabled', 'missedReplyThresholdHours', 'chkMissedReplyGroups']) {
+      if (byId(id)) byId(id).onchange = () => void saveMissedReply();
+    }
+
+    const briefingNote = byId('briefingScheduleNote');
+    const saveBriefingSchedule = async (includeWebhookFields = false) => {
+      try {
+        const patch = {
+          briefingSchedule: {
+            morningEnabled: byId('chkBriefingMorningEnabled')?.checked === true,
+            morningTime: byId('briefingMorningTime')?.value || '09:00',
+            eveningEnabled: byId('chkBriefingEveningEnabled')?.checked === true,
+            eveningTime: byId('briefingEveningTime')?.value || '18:30',
+            channels: {
+              desktop: byId('chkBriefingDesktop')?.checked !== false,
+              wechatBot: byId('chkBriefingWechatBot')?.checked !== false,
+              webhook: byId('chkBriefingWebhook')?.checked === true,
+            },
+            ...(includeWebhookFields ? {
+              webhookUrl: byId('briefingWebhookUrl')?.value?.trim() || '',
+              webhookFormat: byId('briefingWebhookFormat')?.value || 'auto',
+              webhookSecret: byId('briefingWebhookSecret')?.value || '',
+            } : {}),
+          },
+        };
+        const res = await window.bridge?.connectorsUpdate?.(patch);
+        if (res?.ok) {
+          renderState(res);
+          if (includeWebhookFields && byId('briefingWebhookSecret')) byId('briefingWebhookSecret').value = '';
+          if (briefingNote) briefingNote.textContent = '早晚报推送配置已保存。';
+        }
+      } catch (e) {
+        if (briefingNote) briefingNote.textContent = e?.message || '无法保存早晚报配置，请检查 Webhook 地址格式。';
+      }
+    };
+    for (const id of ['chkBriefingMorningEnabled', 'briefingMorningTime', 'chkBriefingEveningEnabled', 'briefingEveningTime', 'chkBriefingDesktop', 'chkBriefingWechatBot']) {
+      if (byId(id)) byId(id).onchange = () => void saveBriefingSchedule(false);
+    }
+    if (byId('chkBriefingWebhook')) {
+      byId('chkBriefingWebhook').onchange = () => {
+        if (byId('briefingWebhookPanel')) byId('briefingWebhookPanel').hidden = !byId('chkBriefingWebhook').checked;
+        void saveBriefingSchedule(true);
+      };
+    }
+    if (byId('btnSaveBriefingWebhook')) byId('btnSaveBriefingWebhook').onclick = () => void saveBriefingSchedule(true);
+    if (byId('btnTestBriefingWebhook')) {
+      byId('btnTestBriefingWebhook').onclick = async () => {
+        if (briefingNote) briefingNote.textContent = '正在发送 Webhook 测试消息…';
+        const res = await window.bridge?.connectorsTestWebhook?.({
+          url: byId('briefingWebhookUrl')?.value?.trim() || '',
+          format: byId('briefingWebhookFormat')?.value || 'auto',
+          secret: byId('briefingWebhookSecret')?.value || '',
+        }).catch(() => null);
+        if (briefingNote) briefingNote.textContent = res?.ok ? `Webhook 测试成功（格式：${res.format}）。` : (res?.error || 'Webhook 测试失败。');
+      };
+    }
+    for (const [btnId, slot, label] of [['btnTestMorningBriefing', 'morning', '早报'], ['btnTestEveningBriefing', 'evening', '晚报']]) {
+      const btn = byId(btnId);
+      if (!btn) continue;
+      btn.onclick = async () => {
+        btn.disabled = true;
+        if (briefingNote) briefingNote.textContent = `正在生成并推送${label}…`;
+        try {
+          const res = await window.bridge?.assistantTriggerBriefingSlot?.(slot);
+          if (res?.ok) {
+            const parts = [];
+            if (res.deliveries?.desktop?.ok) parts.push('桌面通知');
+            if (res.deliveries?.wechatBot?.ok) parts.push('微信机器人');
+            if (res.deliveries?.webhook?.ok) parts.push('Webhook');
+            if (briefingNote) briefingNote.textContent = `${label}已生成並写入任务历史${parts.length ? `（已送达：${parts.join('、')}）` : ''}。`;
+          } else if (briefingNote) {
+            briefingNote.textContent = res?.error || `${label}发送失败。`;
+          }
+        } finally {
+          btn.disabled = false;
+        }
+      };
+    }
     const initialDays = byId('assistantInitialScanDays');
     if (initialDays) initialDays.onchange = async () => {
       const initialScanDays = Number(initialDays.value);
@@ -417,7 +545,14 @@
           try {
             const res = id === 'markdown'
               ? await window.bridge?.connectorsChooseMarkdownDir?.()
-              : await window.bridge?.connectorsAuthorize?.(id);
+              : id === 'ics'
+                ? await window.bridge?.connectorsChooseIcsDir?.()
+                : id === 'webhook'
+                  ? await window.bridge?.connectorsAuthorize?.('webhook', {
+                      targetName: byId('connectorWebhookUrl')?.value?.trim() || '',
+                      format: byId('connectorWebhookFormat')?.value || 'auto',
+                    })
+                  : await window.bridge?.connectorsAuthorize?.(id);
             if (res?.canceled) return;
             if (!res?.ok) {
               if (meta) meta.textContent = res?.error || '授权失败。';
@@ -448,6 +583,145 @@
     return loadConnectors();
   };
 
+  async function refreshTelegramBot() {
+    if (!window.bridge?.telegramBot) return null;
+    const st = await window.bridge.telegramBot('status').catch(() => null);
+    if (!st?.ok) return null;
+    const badge = byId('tgBotStatus');
+    if (badge) {
+      badge.textContent = st.connected ? (st.running ? `@${st.botUsername || 'Bot'} 在线` : '已保存') : '未连接';
+      badge.dataset.state = st.connected ? (st.running ? 'ready' : 'paused') : 'idle';
+    }
+    if (byId('tgBotChatId') && document.activeElement !== byId('tgBotChatId')) byId('tgBotChatId').value = st.allowedChatId || '';
+    if (byId('tgBotPush')) byId('tgBotPush').checked = st.push !== false;
+    if (byId('btnTgBotSave')) byId('btnTgBotSave').hidden = !st.connected;
+    if (byId('btnTgBotTest')) byId('btnTgBotTest').hidden = !st.connected || !st.allowedChatId;
+    if (byId('btnTgBotDisconnect')) byId('btnTgBotDisconnect').hidden = !st.connected;
+    if (byId('btnTgBotConnect')) byId('btnTgBotConnect').textContent = st.connected ? '更新 Token 并重连' : '连接并启动';
+    const logs = byId('tgBotLogs');
+    if (logs && Array.isArray(st.events) && st.events.length) {
+      logs.replaceChildren(...st.events.slice(0, 8).map((ev) => {
+        const li = document.createElement('li');
+        li.textContent = `${new Date(ev.at).toLocaleTimeString('zh-CN', { hour12: false })} · ${ev.message}`;
+        return li;
+      }));
+    }
+    return st;
+  }
+  window.refreshTelegramBot = refreshTelegramBot;
+
+  async function refreshMailSource() {
+    if (!window.bridge?.mailStatus) return null;
+    const st = await window.bridge.mailStatus().catch(() => null);
+    if (!st?.ok) return null;
+    const badge = byId('mailSourceBadge');
+    if (badge) {
+      badge.textContent = st.connected ? '已挂载' : '未挂载';
+      badge.dataset.state = st.connected ? 'ready' : 'idle';
+    }
+    if (byId('mailSourceMeta')) {
+      byId('mailSourceMeta').textContent = st.connected
+        ? `${st.folderPath} · 已解析 ${st.scannedFiles} 个邮件文件，归类 ${st.chatCount} 个主题（${st.messageCount} 封邮件）`
+        : '尚未选择本地邮件目录。';
+    }
+    if (byId('btnMailApiToggle')) {
+      byId('btnMailApiToggle').hidden = !st.connected;
+      byId('btnMailApiToggle').textContent = st.apiShared ? '收回 API 权限' : '开放 API';
+    }
+    if (byId('btnMailDisconnect')) byId('btnMailDisconnect').hidden = !st.connected;
+    return st;
+  }
+  window.refreshMailSource = refreshMailSource;
+
+  function bindP2Controls() {
+    if (byId('btnExportProfile')) {
+      byId('btnExportProfile').onclick = async () => {
+        const note = byId('profileMigrationNote');
+        if (note) note.textContent = '正在打包导出工作台规则与配置…';
+        const res = await window.bridge?.profileExport?.().catch(() => null);
+        if (res?.canceled) { if (note) note.textContent = ''; return; }
+        if (note) note.textContent = res?.ok ? `已导出配置迁移包：${res.filePath}` : (res?.error || '导出失败。');
+      };
+    }
+    if (byId('btnImportProfile')) {
+      byId('btnImportProfile').onclick = async () => {
+        const note = byId('profileMigrationNote');
+        if (note) note.textContent = '正在导入并校验迁移包…';
+        const res = await window.bridge?.profileImport?.().catch(() => null);
+        if (res?.canceled) { if (note) note.textContent = ''; return; }
+        if (res?.ok) {
+          if (res.connectors) renderState(res.connectors);
+          const a = res.applied || {};
+          if (note) note.textContent = `导入成功：新增排除会话 ${a.blacklistAdded || 0} 个、订阅 ${a.subscriptionsAdded || 0} 条、项目 ${a.projectsAdded || 0} 个（模型与 Webhook 密钥需自行重填）。`;
+        } else if (note) {
+          note.textContent = res?.error || '导入失败，请确认文件为 ChatsHub 配置迁移包。';
+        }
+      };
+    }
+    if (byId('btnTgBotConnect')) {
+      byId('btnTgBotConnect').onclick = async () => {
+        const fb = byId('tgBotFeedback');
+        if (fb) fb.textContent = '正在验证 Bot Token…';
+        const res = await window.bridge?.telegramBot?.('connect', {
+          token: byId('tgBotToken')?.value?.trim() || '',
+          allowedChatId: byId('tgBotChatId')?.value?.trim() || '',
+          push: byId('tgBotPush')?.checked !== false,
+        }).catch(() => null);
+        if (fb) fb.textContent = res?.ok ? `已连接 @${res.botUsername || res.botFirstName}，可向机器人发 /bind 自动绑定当前聊天。` : (res?.error || '连接失败。');
+        if (byId('tgBotToken') && res?.ok) byId('tgBotToken').value = '';
+        void refreshTelegramBot();
+      };
+    }
+    if (byId('btnTgBotSave')) {
+      byId('btnTgBotSave').onclick = async () => {
+        const res = await window.bridge?.telegramBot?.('configure', {
+          allowedChatId: byId('tgBotChatId')?.value?.trim() || '',
+          push: byId('tgBotPush')?.checked !== false,
+        }).catch(() => null);
+        if (byId('tgBotFeedback')) byId('tgBotFeedback').textContent = res?.ok ? '已保存 Telegram 接收对话与推送设置。' : (res?.error || '保存失败。');
+        void refreshTelegramBot();
+      };
+    }
+    if (byId('btnTgBotTest')) {
+      byId('btnTgBotTest').onclick = async () => {
+        const res = await window.bridge?.telegramBot?.('test').catch(() => null);
+        if (byId('tgBotFeedback')) byId('tgBotFeedback').textContent = res?.ok ? '测试通知已发送至绑定的 Telegram 对话。' : (res?.error || '发送失败。');
+      };
+    }
+    if (byId('btnTgBotDisconnect')) {
+      byId('btnTgBotDisconnect').onclick = async () => {
+        await window.bridge?.telegramBot?.('disconnect').catch(() => null);
+        if (byId('tgBotFeedback')) byId('tgBotFeedback').textContent = '已断开并清除 Telegram Bot 凭据。';
+        void refreshTelegramBot();
+      };
+    }
+    if (byId('btnMailChooseDir')) {
+      byId('btnMailChooseDir').onclick = async () => {
+        const btn = byId('btnMailChooseDir');
+        if (btn) btn.disabled = true;
+        try {
+          const res = await window.bridge?.mailChooseDir?.().catch(() => null);
+          if (res?.ok) void refreshMailSource();
+        } finally {
+          if (btn) btn.disabled = false;
+        }
+      };
+    }
+    if (byId('btnMailApiToggle')) {
+      byId('btnMailApiToggle').onclick = async () => {
+        const cur = await window.bridge?.mailStatus?.().catch(() => null);
+        await window.bridge?.mailSetApiAccess?.(!(cur?.apiShared === true)).catch(() => null);
+        void refreshMailSource();
+      };
+    }
+    if (byId('btnMailDisconnect')) {
+      byId('btnMailDisconnect').onclick = async () => {
+        await window.bridge?.mailDisconnect?.().catch(() => null);
+        void refreshMailSource();
+      };
+    }
+  }
+
   window.openIntegrationsSettings = function openIntegrationsSettings() {
     if (typeof switchPage === 'function') switchPage('settings');
     document.querySelector('[data-setting="integrations"]')?.click();
@@ -456,7 +730,10 @@
   if (typeof document !== 'undefined') {
     document.addEventListener('DOMContentLoaded', () => {
       bindHandlers();
+      bindP2Controls();
       void loadConnectors();
+      void refreshTelegramBot();
+      void refreshMailSource();
     });
   }
 })();

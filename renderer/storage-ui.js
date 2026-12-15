@@ -1403,6 +1403,10 @@ function bindWechatStorage(){
     }
     await refresh(true,true);
     if(attachmentIndex&&attachmentIndex.state!=='running')void refreshAttachmentIndex(true);
+    void bridge.storageWaCacheSummary?.().then((wa)=>{
+      const el=by('SourceWa');
+      if(el&&wa?.ok)el.textContent=wa.totalBytes?size(wa.totalBytes):(wa.webCacheEnabled?'0 B':'未缓存');
+    }).catch(()=>{});
   };
   bridge.onWxDataChanged?.(event=>{
     if(currentPage==='storage'&&event.connectionId===connection&&attachmentIndex?.state==='complete')void refreshAttachmentIndex(true);

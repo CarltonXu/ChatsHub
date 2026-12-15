@@ -290,7 +290,7 @@ function registerSummary({ ipcMain, window, store, history, currentSource, confi
           getKey: (rec) => rec.id === j.model.id ? key : store.credentials(rec),
           instruction,
           data,
-          options: opts,
+          options: { ...opts, scene: 'summary' },
           allowRemoteFailover: j.model.type !== 'ollama',
         });
         return callRes.text;
