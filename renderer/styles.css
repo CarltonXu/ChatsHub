@@ -2744,7 +2744,7 @@ body.is-pane-resizing, body.is-pane-resizing * { cursor: col-resize !important; 
 }
 
 /* Bottom-left sidebar Guide Hub button, Question Menu, and Interactive Spotlight Coachmark */
-#sidebar .guide-nav { position:relative; flex:none; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:3px; width:46px; margin:2px auto 6px; padding:7px 4px 6px; border-radius:11px; border:1px solid rgb(255 255 255 / 11%); background:rgb(255 255 255 / 5%); color:var(--nav-ink); cursor:pointer; transition:border-color .16s ease, background-color .16s ease, color .16s ease, transform .12s ease; }
+#sidebar .guide-nav { position:relative; flex:none; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:3px; width:46px; min-height:0; margin:2px auto 6px; padding:7px 4px 6px; border-radius:11px; border:1px solid rgb(255 255 255 / 11%); background:rgb(255 255 255 / 5%); color:var(--nav-ink); cursor:pointer; transition:border-color .16s ease, background-color .16s ease, color .16s ease, transform .12s ease; }
 #sidebar .guide-nav:hover { border-color:rgb(255 255 255 / 22%); background:rgb(255 255 255 / 10%); color:#fff; }
 #sidebar .guide-nav:active { transform:scale(.97); }
 #sidebar .guide-nav[aria-expanded='true'] { border-color:color-mix(in srgb, var(--ui-accent) 62%, transparent); background:color-mix(in srgb, var(--ui-accent) 18%, rgb(255 255 255 / 4%)); color:#fff; box-shadow:0 0 0 3px color-mix(in srgb, var(--ui-accent) 18%, transparent); }
@@ -2767,7 +2767,7 @@ body.is-pane-resizing, body.is-pane-resizing * { cursor: col-resize !important; 
 .tour-menu-body { flex:1 1 auto; min-height:0; overflow-y:auto; padding:10px; display:grid; gap:10px; background:var(--paper); }
 .tour-menu-group { display:grid; gap:4px; }
 .tour-menu-group-label { font-size:10.5px; font-weight:600; color:var(--ink-faint); padding:2px 6px; letter-spacing:.03em; }
-.tour-menu-item { display:flex; align-items:center; gap:9px; width:100%; padding:8px 10px; border-radius:9px; border:1px solid transparent; background:var(--surface); text-align:start; cursor:pointer; transition:border-color .14s ease, background-color .14s ease, transform .12s ease; }
+.tour-menu-item { display:flex; align-items:center; gap:9px; width:100%; min-height:0; padding:8px 10px; border-radius:9px; border:1px solid transparent; background:var(--surface); text-align:start; cursor:pointer; transition:border-color .14s ease, background-color .14s ease, transform .12s ease; }
 .tour-menu-item:hover,
 .tour-menu-item:focus-visible { border-color:color-mix(in srgb, var(--ui-accent) 45%, var(--line)); background:color-mix(in srgb, var(--ui-accent-wash) 42%, var(--surface)); outline:none; }
 .tour-menu-item.is-done { background:color-mix(in srgb, var(--surface) 75%, var(--paper)); }
@@ -2799,11 +2799,11 @@ body.is-pane-resizing, body.is-pane-resizing * { cursor: col-resize !important; 
 .tour-coach-fallback { margin:0; padding:6px 9px; border-radius:8px; background:var(--amber-wash); color:var(--amber); font-size:11.5px; line-height:1.45; }
 .tour-coach-fallback[hidden] { display:none; }
 .tour-coach-foot { display:flex; align-items:center; justify-content:space-between; gap:10px; padding-top:3px; }
-.tour-coach-dots { display:flex; align-items:center; gap:4px; }
-.tour-step-dot { width:6px; height:6px; padding:0; border:0; border-radius:50%; background:var(--control-line); cursor:pointer; transition:width .16s ease, background-color .16s ease; }
+.tour-coach-dots { display:flex; align-items:center; gap:5px; }
+.tour-step-dot { flex:none; width:7px; height:7px; min-width:0; min-height:0; padding:0; border:0; border-radius:999px; background:var(--control-line); cursor:pointer; transition:width .16s ease, background-color .16s ease; }
 .tour-step-dot:hover { background:color-mix(in srgb, var(--ui-accent) 65%, transparent); }
 .tour-step-dot.is-done { background:color-mix(in srgb, var(--ui-accent) 45%, transparent); }
-.tour-step-dot.is-active { width:16px; border-radius:999px; background:var(--ui-accent); }
+.tour-step-dot.is-active { width:18px; border-radius:999px; background:var(--ui-accent); }
 .tour-coach-actions { display:flex; align-items:center; gap:6px; }
 .tour-coach-actions button { min-height:29px; padding:4px 10px; font-size:12px; border-radius:8px; }
 

@@ -28,6 +28,7 @@
             target: '#setupWx',
             fallbackTarget: '#addedWx',
             altFallbackTarget: '#sourceCatalog',
+            suppressFallbackNote: true,
             advanceOnClick: true,
             prepare: (ctx) => ctx.openSettings('sources', { resetSourceFlow: true }),
           },
@@ -95,6 +96,7 @@
             target: '#setupWa',
             fallbackTarget: '#addedWa',
             altFallbackTarget: '#sourceCatalog',
+            suppressFallbackNote: true,
             advanceOnClick: true,
             prepare: (ctx) => ctx.openSettings('sources', { resetSourceFlow: true }),
           },
@@ -394,6 +396,7 @@
             target: '#threadTools',
             fallbackTarget: '#wxThreadTools',
             altFallbackTarget: '#page-chats .thread-header',
+            suppressFallbackNote: true,
             prepare: (ctx) => ctx.openPage('chats'),
           },
           {
@@ -402,6 +405,7 @@
             target: '#messageStack',
             fallbackTarget: '#wxMessageStack',
             altFallbackTarget: '#page-chats .thread-pane',
+            suppressFallbackNote: true,
             prepare: (ctx) => ctx.openPage('chats'),
           },
           {
@@ -818,8 +822,9 @@
       syncOverlayHost(element);
       const fallbackNote = byId('tourCoachFallbackNote');
       if (fallbackNote) {
-        fallbackNote.hidden = !usedFallback;
-        fallbackNote.textContent = usedFallback
+        const showFallback = usedFallback && !step.suppressFallbackNote;
+        fallbackNote.hidden = !showFallback;
+        fallbackNote.textContent = showFallback
           ? '提示：对应面板需先展开或完成前置点击，当前先为你标出操作入口。'
           : '';
       }

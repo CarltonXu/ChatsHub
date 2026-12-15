@@ -21,9 +21,12 @@ test('guide catalog covers 9 end-to-end walkthroughs with >= 5 steps each and va
   );
 
   const html = fs.readFileSync(path.join(__dirname, '../renderer/index.html'), 'utf8');
+  const css = fs.readFileSync(path.join(__dirname, '../renderer/styles.css'), 'utf8');
   assert.ok(!html.includes('tour-why-goal'), 'Legacy verbose why/goal container should be removed from renderer/index.html');
+  assert.ok(html.includes('id="tourCoachDots"'));
   assert.ok(html.includes('id="tourCoachTip"'));
   assert.ok(html.includes('id="tourCoachProgressBar"'));
+  assert.match(css, /\.tour-step-dot\s*\{[^}]*min-height:\s*0/, '.tour-step-dot button must reset global button min-height');
 
   const assertSelectorPresentInHtml = (selector) => {
     const idMatches = [...String(selector).matchAll(/#([A-Za-z0-9_-]+)/g)].map((m) => m[1]);
@@ -281,8 +284,15 @@ test('tour-guide-ui opens compact menu, expands sub-panels end-to-end, jumps via
   assert.equal(idNode('tourGuideMenuBar').style.width, '11%');
 
   // Test advanceOnClick in wechat walkthrough: clicking #setupWx opens #wxConfig and advances to step 2
+  // Also verify suppressFallbackNote avoids showing fallback warning when #addedWx is the active entry card
+  idNode('setupWx').hidden = true;
+  idNode('addedWx').hidden = false;
   await controller.startTour('wechat');
   assert.equal(idNode('tourCoachProgress').textContent, '1 / 6');
+  assert.equal(idNode('tourCoachFallbackNote').hidden, true);
+  idNode('setupWx').hidden = false;
+  idNode('addedWx').hidden = true;
+  await controller.startTour('wechat');
   idNode('setupWx').click();
   await new Promise((r) => setTimeout(r, 70));
   assert.equal(idNode('wxConfig').hidden, false);
