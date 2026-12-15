@@ -2373,9 +2373,20 @@
   <div class="thread-select-actions">
     <button type="button" id="threadSelectAll" class="quiet">全选当前</button>
     <button type="button" id="threadSelectCopy" class="quiet" disabled>复制对话</button>
+    <button type="button" id="threadSelectTranslate" class="quiet" disabled>互译已选</button>
     <button type="button" id="threadSelectAsk" class="quiet" disabled>AI 总结已选</button>
     <button type="button" id="threadSelectExport" class="primary" disabled>导出精选</button>
     <button type="button" id="threadSelectCancel" class="quiet">取消</button>
+  </div>
+</div>
+<div id="threadTranslateBar" class="thread-translate-bar" role="status" aria-live="polite" hidden>
+  <span class="translate-bar-dot" aria-hidden="true"></span>
+  <span id="threadTranslateText" class="translate-bar-text">准备中英互译…</span>
+  <div class="thread-select-actions">
+    <button type="button" id="threadTranslateStop" class="quiet" hidden>停止</button>
+    <button type="button" id="threadTranslateCopyAll" class="quiet" hidden>复制全部译文</button>
+    <button type="button" id="threadTranslateCollapseAll" class="quiet" hidden>收起全部</button>
+    <button type="button" id="threadTranslateClose" class="quiet" hidden>关闭</button>
   </div>
 </div>
 <script src="wechat-recall.js"></script>

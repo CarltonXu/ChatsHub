@@ -304,6 +304,7 @@ function switchPage(page, { automatic = false, accessTab } = {}) {
     concealWechatImageAes?.();
   }
   currentPage = page;
+  window.ChatsHubThreadTools?.syncTranslationBar?.();
   document.querySelectorAll('.nav-item[data-page]').forEach((b) => {
     const active = b.dataset.page === page;
     b.classList.toggle('active', active);
@@ -995,6 +996,7 @@ function showThreadNotice(title, detail) {
 const waSelection = window.ChatsHubThreadTools?.createSelectionController?.({
   getStream: () => $('messageStack'),
   getRowMessage: (node) => currentMessages.find((m) => m.id === node.dataset?.messageId),
+  getChatContext: () => currentChatId ? { provider: 'whatsapp', chatId: currentChatId, chatName: currentChatName, isGroup: !!currentChatIsGroup, readyAt: latestStatus?.readyAt } : null,
   isActiveView: () => currentPage === 'chats' && !$('waWorkspace').hidden && !!currentChatId,
   onCopy: (rows) => {
     const txt = window.ChatsHubThreadTools.formatSelectedTranscript(rows);

@@ -173,3 +173,49 @@ test('task center displays daily briefing versions in summary tab and workbench 
   await $('taskDetailActions').children[1].onclick();
   assert.deepEqual(calls, [['copyExport', 'w1'], ['rerunExport', 'w1'], ['copyBriefing', 'b1'], ['saveBriefing', 'b1']]);
 });
+
+test('summary tab displays persistent chat translation records, bilingual preview, and copy actions', async () => {
+  const trRow = {
+    id: 'tr-1',
+    provider: 'wechat',
+    taskKind: 'chat_translation',
+    scopeType: 'visible',
+    scopeLabel: '当前已加载 2 条',
+    title: 'HKT 技术群 · 中英互译',
+    chat: { id: 'c-1', name: 'HKT 技术群', isGroup: true },
+    status: 'done',
+    model: 'DeepSeek',
+    createdAt: 4000,
+    updatedAt: 5500,
+    finishedAt: 5500,
+    stats: { totalInput: 2, translatable: 2, translated: 2, zhToEn: 1, enToZh: 1, skipped: 0, durationMs: 1500 },
+    items: [
+      { id: 'm1', sender: 'Lawrence', timestamp: 1700000000, sourceText: '支持OBS吗？', translatedText: 'Does it support OBS?', direction: 'zh-to-en' },
+      { id: 'm2', sender: 'Eric', timestamp: 1700000100, sourceText: 'Yes, HyperBDR supports OBS.', translatedText: '是的，HyperBDR 支持 OBS。', direction: 'en-to-zh' },
+    ],
+  };
+  const calls = [];
+  const { $, tabs } = harness({
+    exportTasks: async () => ({ ok: true, tasks: [] }),
+    summaryTasks: async () => ({ ok: true, tasks: [trRow] }),
+    copyTranslationTask: async (input) => { calls.push(['copyTranslation', input]); return { ok: true }; },
+    removeSummaryTask: async (id) => { calls.push(['removeSummary', id]); return { ok: true }; },
+  });
+
+  tabs[0].onclick();
+  await settle();
+  const listText = texts($('taskList'));
+  assert.match(listText, /HKT 技术群 · 中英互译/);
+  assert.match(listText, /当前已加载 2 条 · 已译 2 条/);
+  const detailText = texts($('taskDetail'));
+  assert.match(detailText, /译文对照预览/);
+  assert.match(detailText, /Does it support OBS\?/);
+  assert.match(detailText, /是的，HyperBDR 支持 OBS。/);
+  assert.deepEqual($('taskDetailActions').children.map((el) => el.textContent), ['复制全部译文', '复制中英对照', '移除记录']);
+  await $('taskDetailActions').children[0].onclick();
+  await $('taskDetailActions').children[1].onclick();
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [
+    ['copyTranslation', { id: 'tr-1', bilingual: false }],
+    ['copyTranslation', { id: 'tr-1', bilingual: true }],
+  ]);
+});

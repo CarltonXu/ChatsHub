@@ -34,6 +34,7 @@ const {registerSearchIndex}=require('./src/search/index-service');
 const { registerBackup } = require('./src/backup/service');
 const { openModelStore, connectionRoute, askModelWithFallback } = require('./src/summary/summary-models');
 const { registerSummary } = require('./src/summary/summary-workflow');
+const { createTranslationService } = require('./src/summary/chat-translation');
 const { registerAiAssistant } = require('./src/summary/ai-assistant');
 const { scanRadar } = require('./src/summary/radar');
 const { createSummaryHistory } = require('./src/summary/summary-history');
@@ -116,6 +117,7 @@ protocol?.registerSchemesAsPrivileged([{ scheme: MEDIA_SCHEME, privileges: { sta
 let wechat;
 let wechatStorage;
 let summary;
+let chatTranslation;
 let connectors;
 let assistantStore;
 let proactiveEngine;
@@ -672,6 +674,7 @@ async function quitApp() {
     await safely(() => exportController?.stop(), 3000);
     try { wechatStorage?.revoke?.(); } catch {}
     try { summary?.invalidate?.(); } catch {}
+    try { chatTranslation?.cancelActive?.(); } catch {}
     try { proactiveEngine?.stopAutopilot?.(); } catch {}
     await safely(() => assistantStore?.close?.(), 1500);
     await safely(() => wechat?.stop(), 3000);
@@ -854,7 +857,7 @@ function registerIpc() {
     try{await shell.openExternal(kind==='download'?offered.downloadUrl:offered.releaseUrl);return true;}catch{return false;}
   });
   let activeBriefingCount = 0;
-  const runningTaskCount=()=>Number(!!exportController?.isActive())+Number(!!backup?.isRunning())+Number(!!summary?.isRunning())+Number(!!wechatStorage?.isBusy?.())+activeBriefingCount;
+  const runningTaskCount=()=>Number(!!exportController?.isActive())+Number(!!backup?.isRunning())+Number(!!summary?.isRunning())+Number(!!chatTranslation?.isRunning())+Number(!!wechatStorage?.isBusy?.())+activeBriefingCount;
   let lastTaskCount;
   function publishTaskCount(){
     const count=runningTaskCount();
@@ -1130,16 +1133,42 @@ function registerIpc() {
     updatedAt: row.updatedAt,
     finishedAt: row.finishedAt || null,
   });
+  chatTranslation = createTranslationService({
+    ipcMain,
+    window: () => mainWindow,
+    store,
+    historyPath: path.join(app.getPath('userData'), 'translation-tasks.json'),
+    currentSource: getSummaryBound,
+    clipboardWriter: (text) => clipboard.writeText(text),
+    notify: (event) => {
+      push('bridge:translate-progress', event);
+      push('bridge:summary-progress', {
+        id: event.taskId,
+        stage: 'translate',
+        count: event.completed || 0,
+        total: event.total || 0,
+        status: event.status || event.type,
+      });
+      publishTaskCount();
+    },
+  });
+  chatTranslation.registerIpc();
   summary = registerSummary({ ipcMain, window: () => mainWindow, store, history:createSummaryHistory(path.join(app.getPath('userData'),'summary-history.bin'),safeStorage),
     currentSource: getSummaryBound,
     notify: (event) => { push('bridge:summary-progress',event);publishTaskCount(); },
     extraTasks: async () => {
-      if (!assistantStore) return [];
-      const rows = await assistantStore.listBriefingVersions({ limit: 40, includeTaskHidden: false });
-      return rows.map(briefingTaskRecord);
+      const briefingRows = assistantStore ? (await assistantStore.listBriefingVersions({ limit: 40, includeTaskHidden: false })).map(briefingTaskRecord) : [];
+      const translationRows = chatTranslation ? chatTranslation.listTaskRecords() : [];
+      return [...translationRows, ...briefingRows];
     },
-    removeExtraTask: async (id) => (await ensureAssistant()).assistantStore.hideBriefingTask(id),
-    clearExtraTasks: async () => (await ensureAssistant()).assistantStore.clearFinishedBriefingTasks(),
+    removeExtraTask: async (id) => {
+      if (chatTranslation?.removeTaskRecord(id)) return true;
+      return (await ensureAssistant()).assistantStore.hideBriefingTask(id);
+    },
+    clearExtraTasks: async () => {
+      chatTranslation?.clearFinishedTasks?.();
+      await (await ensureAssistant()).assistantStore.clearFinishedBriefingTasks();
+    },
     confirm: async ({ model, scope }) => {
       if (!mainWindow || mainWindow.isDestroyed()) return false;
       const day = (ts) => new Date(ts * 1000).toLocaleDateString('zh-CN');

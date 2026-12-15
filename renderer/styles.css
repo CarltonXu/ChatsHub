@@ -2655,3 +2655,43 @@ body.is-pane-resizing, body.is-pane-resizing * { cursor: col-resize !important; 
 .chat-permission-card .chat-permission-status { margin-top:10px; }
 .chat-permission-status:empty { display:none; }
 #btnChatPermissionSwitch { margin-top:12px; }
+
+/* Bidirectional inline message translation UI and Tasks Center preview */
+.thread-translate-bar { position:fixed; bottom:20px; left:50%; transform:translateX(-50%); z-index:79; display:flex; align-items:center; gap:12px; padding:8px 14px; border-radius:999px; border:1px solid var(--line); background:var(--surface); box-shadow:0 12px 32px rgb(0 0 0 / 16%); max-width:calc(100vw - 32px); }
+.thread-translate-bar[hidden] { display:none; }
+.thread-translate-bar .translate-bar-dot { width:8px; height:8px; border-radius:50%; background:var(--ui-accent); flex:0 0 auto; opacity:.45; }
+.thread-translate-bar.is-running .translate-bar-dot { opacity:1; animation:translate-pulse 1.1s ease-in-out infinite; }
+.thread-translate-bar .translate-bar-text { font-size:12.5px; font-weight:500; color:var(--ink); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:min(460px,54vw); }
+
+.msg-translation-card { margin-top:8px; padding:8px 10px; border-radius:9px; border-left:2.5px solid color-mix(in srgb, var(--ui-accent) 68%, transparent); background:color-mix(in srgb, var(--ui-accent-wash) 44%, var(--surface)); display:grid; gap:6px; font-size:13px; line-height:1.55; }
+.msg.me .msg-translation-card { background:color-mix(in srgb, var(--paper) 68%, var(--ui-accent-wash)); }
+.msg-translation-head { display:flex; align-items:center; gap:7px; flex-wrap:wrap; font-size:11.5px; color:var(--ink-soft); }
+.msg-translation-dir { padding:1px 6px; border-radius:5px; font-size:10.5px; font-weight:600; background:color-mix(in srgb, var(--ui-accent) 14%, transparent); color:var(--ui-accent); letter-spacing:.02em; }
+.msg-translation-model { font-size:11px; color:var(--ink-soft); max-width:160px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.msg-translation-actions { margin-left:auto; display:inline-flex; align-items:center; gap:6px; }
+.msg-translation-action { border:0; background:transparent; padding:1px 5px; border-radius:4px; font-size:11px; color:var(--ink-soft); cursor:pointer; }
+.msg-translation-action:hover,
+.msg-translation-action:focus-visible { color:var(--ui-accent); background:color-mix(in srgb, var(--ui-accent) 10%, transparent); outline:none; }
+.msg-translation-body { color:var(--ink); white-space:pre-wrap; overflow-wrap:anywhere; user-select:text; }
+.msg-translation-body[hidden] { display:none; }
+
+.msg-translation-card.is-loading { gap:6px; }
+.msg-translation-spinner { width:11px; height:11px; border-radius:50%; border:1.8px solid color-mix(in srgb, var(--ui-accent) 26%, transparent); border-top-color:var(--ui-accent); animation:wx-media-spin .75s linear infinite; flex:0 0 auto; }
+.msg-translation-status { color:var(--ui-accent); font-weight:500; font-size:11.5px; }
+.msg-translation-shimmer { display:block; height:10px; width:92%; border-radius:999px; background:linear-gradient(90deg, color-mix(in srgb, var(--line) 45%, transparent) 25%, color-mix(in srgb, var(--ui-accent) 18%, var(--paper)) 50%, color-mix(in srgb, var(--line) 45%, transparent) 75%); background-size:200% 100%; animation:translate-shimmer 1.25s ease-in-out infinite; }
+.msg-translation-shimmer.is-short { width:62%; }
+
+.task-translation-list { display:grid; gap:10px; max-height:420px; overflow:auto; padding-right:4px; }
+.task-translation-item { padding:10px 12px; border-radius:9px; border:1px solid var(--line); background:var(--paper); display:grid; gap:5px; }
+.task-translation-item-head { display:flex; align-items:center; gap:8px; flex-wrap:wrap; font-size:12px; }
+.task-translation-dir { padding:1px 6px; border-radius:5px; font-size:10.5px; font-weight:600; background:var(--ui-accent-wash); color:var(--ui-accent); }
+.task-translation-source { margin:0; font-size:12.5px; color:var(--ink-soft); white-space:pre-wrap; overflow-wrap:anywhere; }
+.task-translation-target { margin:0; font-size:13px; color:var(--ink); white-space:pre-wrap; overflow-wrap:anywhere; border-top:1px dashed var(--line); padding-top:5px; }
+
+@keyframes translate-pulse { 0%,100% { transform:scale(.9); opacity:.6; } 50% { transform:scale(1.25); opacity:1; } }
+@keyframes translate-shimmer { 0% { background-position:200% 0; } 100% { background-position:-200% 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .thread-translate-bar.is-running .translate-bar-dot,
+  .msg-translation-spinner,
+  .msg-translation-shimmer { animation:none; }
+}

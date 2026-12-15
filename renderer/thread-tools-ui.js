@@ -111,7 +111,417 @@
     if (menu) { menu.hidden = true; menu.replaceChildren(); }
   }
 
-  function openMessageContextMenu(event, { message, onCopy, onMultiSelect, onAskAi, onExport, onJumpQuote }) {
+  const hasTranslatableText = (message) => {
+    if (!message || message.type === 'revoked' || message.type === 'system') return false;
+    return typeof message.body === 'string' && /[\u4e00-\u9fffA-Za-z]/.test(message.body);
+  };
+
+  function translationKey(context, messageId) {
+    if (!context?.provider || !context?.chatId || !messageId) return '';
+    return `${context.provider}:${context.chatId}:${messageId}`;
+  }
+
+  function createTranslationHub() {
+    const pendingByKey = new Map();
+    const resultsByKey = new Map();
+    const registeredViews = new Set();
+    let activeTask = null;
+    let progressBound = false;
+    let barDismissed = false;
+
+    const getBridge = () => (typeof window !== 'undefined' ? window.bridge : null);
+    const showNotice = (msg, kind = 'info') => {
+      if (typeof window !== 'undefined' && typeof window.notifyApp === 'function') {
+        window.notifyApp(msg, kind);
+      }
+    };
+    const copyPlainText = async (text, okMessage = '已复制译文到剪贴板。') => {
+      if (!text) return;
+      if (typeof window !== 'undefined' && window.ChatsHubQuote?.copyQuoteText) {
+        await window.ChatsHubQuote.copyQuoteText(text, (msg, kind) => showNotice(msg === '已复制引用内容。' ? okMessage : msg, kind));
+        return;
+      }
+      const bridge = getBridge();
+      if (bridge?.copyText) {
+        await bridge.copyText(text);
+        showNotice(okMessage);
+      } else if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+        showNotice(okMessage);
+      }
+    };
+
+    const syncAllViews = () => {
+      for (const view of registeredViews) view.syncTranslations?.();
+      syncTranslateBar();
+    };
+
+    const handleProgress = (event) => {
+      if (!event || !event.taskId) return;
+      const prefix = `${event.provider || ''}:${event.chatId || ''}:`;
+      if (event.type === 'start') {
+        barDismissed = false;
+        for (const [k, id] of pendingByKey.entries()) {
+          if (id === event.taskId) pendingByKey.delete(k);
+        }
+        for (const id of event.messageIds || []) {
+          pendingByKey.set(`${prefix}${id}`, event.taskId);
+        }
+        activeTask = {
+          taskId: event.taskId,
+          provider: event.provider,
+          chatId: event.chatId,
+          chatName: event.task?.chat?.name || '会话',
+          modelName: event.modelName || 'AI 模型',
+          completed: event.completed || 0,
+          total: event.total || 0,
+          status: 'running',
+          results: [],
+          stats: { zhToEn: 0, enToZh: 0, translated: 0 },
+        };
+        syncAllViews();
+        return;
+      }
+
+      if (event.type === 'batch') {
+        for (const item of event.results || []) {
+          const key = `${prefix}${item.id}`;
+          pendingByKey.delete(key);
+          resultsByKey.set(key, {
+            taskId: event.taskId,
+            id: item.id,
+            sender: item.sender,
+            sourceText: item.sourceText,
+            translatedText: item.translatedText,
+            direction: item.direction,
+            modelName: item.modelName || event.modelName || '',
+            collapsed: false,
+          });
+        }
+        if (!activeTask || activeTask.taskId !== event.taskId) {
+          activeTask = {
+            taskId: event.taskId,
+            provider: event.provider,
+            chatId: event.chatId,
+            chatName: event.task?.chat?.name || '会话',
+            modelName: event.modelName || 'AI 模型',
+            completed: 0,
+            total: event.total || 0,
+            status: 'running',
+            results: [],
+            stats: event.task?.stats || { zhToEn: 0, enToZh: 0, translated: 0 },
+          };
+        }
+        activeTask.completed = event.completed ?? activeTask.completed;
+        activeTask.total = event.total ?? activeTask.total;
+        activeTask.modelName = event.modelName || activeTask.modelName;
+        if (event.task?.stats) activeTask.stats = event.task.stats;
+        if (Array.isArray(event.task?.items)) activeTask.results = event.task.items;
+        else if (Array.isArray(event.results)) activeTask.results = [...(activeTask.results || []), ...event.results];
+        syncAllViews();
+        return;
+      }
+
+      if (event.type === 'done' || event.type === 'canceled' || event.type === 'failed') {
+        for (const [k, id] of pendingByKey.entries()) {
+          if (id === event.taskId) pendingByKey.delete(k);
+        }
+        if (activeTask && activeTask.taskId === event.taskId) {
+          activeTask.status = event.status || event.type;
+          if (event.stats) activeTask.stats = event.stats;
+          if (Array.isArray(event.task?.items)) activeTask.results = event.task.items;
+          activeTask.error = event.error || '';
+        }
+        if (event.type === 'failed' && event.error) showNotice(event.error, 'error');
+        syncAllViews();
+      }
+    };
+
+    const ensureProgressBound = () => {
+      if (progressBound) return;
+      const bridge = getBridge();
+      if (typeof bridge?.onTranslateProgress === 'function') {
+        bridge.onTranslateProgress(handleProgress);
+        progressBound = true;
+      }
+    };
+
+    const syncTranslateBar = () => {
+      if (typeof document === 'undefined') return;
+      const bar = document.getElementById('threadTranslateBar');
+      if (!bar) return;
+      const textEl = document.getElementById('threadTranslateText');
+      const stopBtn = document.getElementById('threadTranslateStop');
+      const copyAllBtn = document.getElementById('threadTranslateCopyAll');
+      const collapseAllBtn = document.getElementById('threadTranslateCollapseAll');
+      const closeBtn = document.getElementById('threadTranslateClose');
+
+      const hasActiveView = [...registeredViews].some((v) => v.isActiveView?.());
+      if (!activeTask || barDismissed || !hasActiveView) {
+        bar.hidden = true;
+        bar.classList.remove('is-running');
+        return;
+      }
+
+      bar.hidden = false;
+      const isRunning = activeTask.status === 'running';
+      bar.classList.toggle('is-running', isRunning);
+
+      const translatedCount = activeTask.stats?.translated ?? activeTask.results?.length ?? activeTask.completed ?? 0;
+      if (isRunning) {
+        if (textEl) textEl.textContent = `正在中英互译（${activeTask.completed || 0} / ${activeTask.total || 0} 条 · ${activeTask.modelName || 'AI 模型'}）…`;
+      } else if (activeTask.status === 'done') {
+        const zhToEn = activeTask.stats?.zhToEn || 0;
+        const enToZh = activeTask.stats?.enToZh || 0;
+        if (textEl) textEl.textContent = `互译完成：共 ${translatedCount} 条（中→英 ${zhToEn} · En→中 ${enToZh}）`;
+      } else if (activeTask.status === 'canceled') {
+        if (textEl) textEl.textContent = translatedCount > 0 ? `已停止互译（保留 ${translatedCount} 条已完成译文）` : '已取消中英互译';
+      } else {
+        if (textEl) textEl.textContent = activeTask.error || '中英互译未完成';
+      }
+
+      if (stopBtn) {
+        stopBtn.hidden = !isRunning;
+        stopBtn.onclick = () => void getBridge()?.cancelTranslation?.(activeTask.taskId);
+      }
+      const hasResults = !isRunning && translatedCount > 0;
+      if (copyAllBtn) {
+        copyAllBtn.hidden = !hasResults;
+        copyAllBtn.onclick = () => {
+          const allText = (activeTask.results || []).map((r) => (activeTask.results.length > 1 ? `[${r.sender}] ${r.translatedText}` : r.translatedText)).join('\n\n');
+          void copyPlainText(allText, `已复制 ${activeTask.results?.length || 0} 条译文到剪贴板。`);
+        };
+      }
+      if (collapseAllBtn) {
+        const contextKeyPrefix = `${activeTask.provider}:${activeTask.chatId}:`;
+        const activeItems = [...resultsByKey.entries()].filter(([k]) => k.startsWith(contextKeyPrefix));
+        collapseAllBtn.hidden = isRunning || activeItems.length === 0;
+        const anyExpanded = activeItems.some(([, item]) => !item.collapsed);
+        collapseAllBtn.textContent = anyExpanded ? '收起译文' : '展开译文';
+        collapseAllBtn.onclick = () => {
+          for (const [, item] of activeItems) item.collapsed = anyExpanded;
+          syncAllViews();
+        };
+      }
+      if (closeBtn) {
+        closeBtn.hidden = isRunning;
+        closeBtn.onclick = () => {
+          barDismissed = true;
+          syncTranslateBar();
+        };
+      }
+    };
+
+    const syncDomNode = (article, message, chatContext) => {
+      if (!article || !message?.id) return;
+      const bubble = article.querySelector?.('.message-bubble');
+      if (!bubble) return;
+      const existing = bubble.querySelector?.('.msg-translation-card');
+      const key = translationKey(chatContext, message.id);
+      if (!key) {
+        existing?.remove?.();
+        return;
+      }
+
+      const result = resultsByKey.get(key);
+      if (result) {
+        const card = existing || document.createElement('div');
+        card.className = 'msg-translation-card';
+        card.classList?.add('msg-translation-card');
+        card.classList?.remove('is-loading');
+        card.replaceChildren();
+
+        const head = document.createElement('div');
+        head.className = 'msg-translation-head';
+        const badge = document.createElement('span');
+        badge.className = 'msg-translation-dir';
+        badge.textContent = result.direction === 'zh-to-en' ? '中 → 英' : 'En → 中';
+        head.append(badge);
+        if (result.modelName) {
+          const modelTag = document.createElement('span');
+          modelTag.className = 'msg-translation-model';
+          modelTag.textContent = result.modelName;
+          head.append(modelTag);
+        }
+
+        const actions = document.createElement('span');
+        actions.className = 'msg-translation-actions';
+        const copyBtn = document.createElement('button');
+        copyBtn.type = 'button';
+        copyBtn.className = 'msg-translation-action';
+        copyBtn.textContent = '复制译文';
+        copyBtn.onclick = (e) => {
+          e.stopPropagation();
+          void copyPlainText(result.translatedText, '已复制译文到剪贴板。');
+        };
+        const toggleBtn = document.createElement('button');
+        toggleBtn.type = 'button';
+        toggleBtn.className = 'msg-translation-action';
+        toggleBtn.textContent = result.collapsed ? '展开' : '收起';
+        toggleBtn.onclick = (e) => {
+          e.stopPropagation();
+          result.collapsed = !result.collapsed;
+          syncAllViews();
+        };
+        actions.append(copyBtn, toggleBtn);
+        head.append(actions);
+
+        const body = document.createElement('div');
+        body.className = 'msg-translation-body';
+        body.hidden = !!result.collapsed;
+        body.textContent = result.translatedText;
+
+        card.append(head, body);
+        if (!existing) bubble.append(card);
+        return;
+      }
+
+      if (pendingByKey.has(key)) {
+        const card = existing || document.createElement('div');
+        card.className = 'msg-translation-card is-loading';
+        card.classList?.add('msg-translation-card', 'is-loading');
+        card.replaceChildren();
+        const head = document.createElement('div');
+        head.className = 'msg-translation-head';
+        const dot = document.createElement('span');
+        dot.className = 'msg-translation-spinner';
+        dot.setAttribute('aria-hidden', 'true');
+        const label = document.createElement('span');
+        label.className = 'msg-translation-status';
+        label.textContent = '正在中英互译…';
+        head.append(dot, label);
+        const line1 = document.createElement('span');
+        line1.className = 'msg-translation-shimmer';
+        const line2 = document.createElement('span');
+        line2.className = 'msg-translation-shimmer is-short';
+        card.append(head, line1, line2);
+        if (!existing) bubble.append(card);
+        return;
+      }
+
+      existing?.remove?.();
+    };
+
+    const startTranslation = async ({ chatContext, messages, scopeType }) => {
+      ensureProgressBound();
+      if (!chatContext?.provider || !chatContext?.chatId) {
+        showNotice('请先打开具体会话后再使用中英互译。', 'error');
+        return;
+      }
+      if (activeTask?.status === 'running') {
+        showNotice('已有中英互译任务正在运行，可先点击底部状态栏「停止」。', 'error');
+        return;
+      }
+      const candidates = (Array.isArray(messages) ? messages : []).filter((m) => m && m.id);
+      const translatable = candidates.filter((m) => hasTranslatableText(m));
+      if (!translatable.length) {
+        showNotice('选中的消息中没有可互译的中文或英文文本（已自动跳过图片、语音和系统提示）。', 'error');
+        return;
+      }
+
+      const bridge = getBridge();
+      if (typeof bridge?.translateMessages !== 'function') {
+        showNotice('当前环境暂不支持中英互译。', 'error');
+        return;
+      }
+
+      const operationId = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `tr-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
+
+      barDismissed = false;
+      for (const m of translatable) {
+        pendingByKey.set(translationKey(chatContext, m.id), operationId);
+      }
+      activeTask = {
+        taskId: operationId,
+        provider: chatContext.provider,
+        chatId: chatContext.chatId,
+        chatName: chatContext.chatName || '会话',
+        modelName: 'AI 模型',
+        completed: 0,
+        total: translatable.length,
+        status: 'running',
+        results: [],
+        stats: { zhToEn: 0, enToZh: 0, translated: 0 },
+      };
+      exitAllSelections();
+      syncAllViews();
+
+      const compactMessages = candidates.map((m) => ({
+        id: m.id,
+        senderName: m.senderName,
+        fromMe: !!m.fromMe,
+        timestamp: m.timestamp,
+        type: m.type,
+        body: m.body,
+      }));
+
+      const reply = await bridge.translateMessages({
+        provider: chatContext.provider,
+        chatId: chatContext.chatId,
+        chatName: chatContext.chatName,
+        isGroup: !!chatContext.isGroup,
+        readyAt: chatContext.readyAt,
+        scopeType,
+        operationId,
+        messages: compactMessages,
+      }).catch((err) => ({ ok: false, error: err?.message || '中英互译请求失败。' }));
+
+      if (!reply?.ok) {
+        for (const [k, id] of pendingByKey.entries()) {
+          if (id === operationId) pendingByKey.delete(k);
+        }
+        if (activeTask?.taskId === operationId) {
+          activeTask = null;
+        }
+        syncAllViews();
+        showNotice(reply?.error || '中英互译失败，请检查模型配置后重试。', 'error');
+        return;
+      }
+
+      for (const [k, id] of pendingByKey.entries()) {
+        if (id === operationId) pendingByKey.delete(k);
+      }
+      if (Array.isArray(reply.results)) {
+        for (const item of reply.results) {
+          const key = translationKey(chatContext, item.id);
+          if (key && !resultsByKey.has(key)) {
+            resultsByKey.set(key, {
+              taskId: reply.taskId || operationId,
+              id: item.id,
+              sender: item.sender,
+              sourceText: item.sourceText,
+              translatedText: item.translatedText,
+              direction: item.direction,
+              modelName: item.modelName || reply.modelName || '',
+              collapsed: false,
+            });
+          }
+        }
+      }
+      if (activeTask && activeTask.taskId === operationId && activeTask.status === 'running') {
+        activeTask.status = reply.status || 'done';
+        if (reply.stats) activeTask.stats = reply.stats;
+        if (Array.isArray(reply.results)) activeTask.results = reply.results;
+      }
+      syncAllViews();
+    };
+
+    return {
+      registerView(view) {
+        ensureProgressBound();
+        registeredViews.add(view);
+      },
+      syncDomNode,
+      syncTranslateBar,
+      startTranslation,
+    };
+  }
+
+  const translationHub = createTranslationHub();
+
+  function openMessageContextMenu(event, { message, onCopy, onTranslate, onTranslateVisible, onMultiSelect, onAskAi, onExport, onJumpQuote }) {
     if (typeof document === 'undefined' || !document.body || !message) return;
     closeMessageContextMenu();
     window.ChatsHubQuote?.closeQuoteContextMenu?.();
@@ -148,6 +558,8 @@
 
     const copyContent = message.body || message.attachment?.name || message.filename || message.quote?.text || '';
     if (copyContent && typeof onCopy === 'function') addItem('复制消息内容', '⎘', () => onCopy(message));
+    if (hasTranslatableText(message) && typeof onTranslate === 'function') addItem('中英互译此条', '译', () => onTranslate(message));
+    if (typeof onTranslateVisible === 'function') addItem('互译当前已加载消息', '文', () => onTranslateVisible());
     if (typeof onMultiSelect === 'function') addItem('多选消息…', '☑', () => onMultiSelect(message));
     if (typeof onAskAi === 'function') addItem('AI 总结/提问此消息', '✦', () => onAskAi(message));
     if (message.quote && typeof onJumpQuote === 'function') addItem('定位引用原消息', '⌖', () => onJumpQuote(message.quote));
@@ -188,13 +600,25 @@
     }
   }
 
-  function createSelectionController({ getStream, getRowMessage, isActiveView, onCopy, onAskAi, onExport, onJumpQuote }) {
+  function createSelectionController({ getStream, getRowMessage, getChatContext, isActiveView, onCopy, onAskAi, onExport, onJumpQuote }) {
     let active = false;
     let selectedIds = new Map();
     let lastIndex = -1;
 
     const bar = () => typeof document !== 'undefined' ? document.getElementById('threadSelectBar') : null;
     const countEl = () => typeof document !== 'undefined' ? document.getElementById('threadSelectCount') : null;
+
+    function getVisibleMessages() {
+      const stream = getStream();
+      if (!stream) return [];
+      const rows = [];
+      for (const node of [...(stream.children || [])]) {
+        if (node.hidden || node.classList?.contains('wx-recall-notice') || node.classList?.contains('wx-system-notice')) continue;
+        const msg = getRowMessage(node);
+        if (msg?.id) rows.push(msg);
+      }
+      return rows;
+    }
 
     function syncBar() {
       const b = bar();
@@ -205,17 +629,23 @@
       if (!show) return;
       const count = selectedIds.size;
       if (countEl()) countEl().textContent = `已选 ${count} 条`;
-      for (const id of ['threadSelectCopy', 'threadSelectAsk', 'threadSelectExport']) {
+      for (const id of ['threadSelectCopy', 'threadSelectTranslate', 'threadSelectAsk', 'threadSelectExport']) {
         const btn = document.getElementById(id);
         if (btn) btn.disabled = count === 0;
       }
       const allBtn = document.getElementById('threadSelectAll');
       const copyBtn = document.getElementById('threadSelectCopy');
+      const transBtn = document.getElementById('threadSelectTranslate');
       const askBtn = document.getElementById('threadSelectAsk');
       const expBtn = document.getElementById('threadSelectExport');
       const cancelBtn = document.getElementById('threadSelectCancel');
       if (allBtn) allBtn.onclick = () => selectAllVisible();
       if (copyBtn) copyBtn.onclick = () => onCopy?.(orderedMessages());
+      if (transBtn) transBtn.onclick = () => translationHub.startTranslation({
+        chatContext: getChatContext?.(),
+        messages: orderedMessages(),
+        scopeType: 'selected',
+      });
       if (askBtn) askBtn.onclick = () => onAskAi?.(orderedMessages());
       if (expBtn) expBtn.onclick = () => onExport?.(orderedMessages());
       if (cancelBtn) cancelBtn.onclick = () => setEnabled(false);
@@ -223,6 +653,17 @@
 
     function orderedMessages() {
       return [...selectedIds.values()].sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
+    }
+
+    function syncTranslations() {
+      const stream = getStream();
+      const chatContext = getChatContext?.();
+      if (!stream) return;
+      for (const node of [...(stream.children || [])]) {
+        if (!node.dataset?.messageId || node.classList?.contains('wx-recall-notice') || node.classList?.contains('wx-system-notice')) continue;
+        const msg = getRowMessage(node);
+        if (msg?.id) translationHub.syncDomNode(node, msg, chatContext);
+      }
     }
 
     function syncDomRows() {
@@ -234,7 +675,9 @@
         if (!id) continue;
         node.classList?.toggle('is-selected', active && selectedIds.has(id));
       }
+      syncTranslations();
       syncBar();
+      translationHub.syncTranslateBar();
     }
 
     function setEnabled(next, initialMessage = null) {
@@ -297,6 +740,16 @@
         openMessageContextMenu(e, {
           message: msg,
           onCopy: (m) => onCopy?.([m]),
+          onTranslate: (m) => void translationHub.startTranslation({
+            chatContext: getChatContext?.(),
+            messages: [m],
+            scopeType: 'single',
+          }),
+          onTranslateVisible: getChatContext ? () => void translationHub.startTranslation({
+            chatContext: getChatContext?.(),
+            messages: getVisibleMessages(),
+            scopeType: 'visible',
+          }) : undefined,
           onMultiSelect: (m) => setEnabled(true, m),
           onAskAi: (m) => onAskAi?.([m]),
           onExport: (m) => onExport?.([m]),
@@ -305,7 +758,12 @@
       });
     }
 
-    selectionExitHooks.add(() => { if (active) setEnabled(false); });
+    translationHub.registerView({
+      syncTranslations,
+      isActiveView,
+      getChatContext,
+    });
+    selectionExitHooks.add(() => { if (active) setEnabled(false); translationHub.syncTranslateBar(); });
 
     return {
       isEnabled: () => active,
@@ -344,5 +802,6 @@
     createSelectionController,
     exitAllSelections,
     highlightLocatedRow,
+    syncTranslationBar: () => translationHub.syncTranslateBar(),
   };
 });

@@ -69,6 +69,7 @@ function bindTaskCenter() {
   const state=(kind,row)=>(kind==='export'?exportStates:kind==='backup'?backupStates:summaryStatus)[row.status]||'状态未知';
   const count=n=>Number(n).toLocaleString('zh-CN');
   const stage=(kind,row)=>kind==='backup' ? backupStages[row.phase]||state(kind,row) : kind==='export' ? exportPhases[row.phase]||exportPhases[row.stage]||state(kind,row)
+    : row.progress?.stage==='translate' ? `已译 ${count(row.progress.count||0)} / ${count(row.progress.total||0)} 条`
     : row.progress?.stage==='summarize' ? `第 ${row.progress.count+1} / ${row.progress.total} 批` : row.progress?.stage==='read' ? `已读取 ${count(row.progress.count)} 条` : state(kind,row);
   const pct=row=>Number.isFinite(row.phasePercent)?Math.max(0,Math.min(100,row.phasePercent)):null;
   const range=(r)=>!r?'未记录':r.all||(!r.from&&!r.until)?'全部可读记录':`${r.from?fmtTime(r.from*1000):'不限起点'} – ${r.until?fmtTime((r.until-1)*1000):'不限终点'}`;
@@ -174,7 +175,7 @@ function bindTaskCenter() {
     const labelMap = {
       export: ['选择一条导出任务查看详情', '在会话顶栏导出或智能工作台导出台账后，进度、条件与输出位置会显示在这里。'],
       backup: ['选择一条归档任务查看详情', '可在「设置 → 自动归档」创建定时计划并查看离线档案进度。'],
-      summary: ['选择一条总结或简报查看详情', '在会话阅读页生成「AI 摘要」或在工作台生成「每日简报」后，版本与结果会保留在这里。'],
+      summary: ['选择一条总结、互译或简报查看详情', '在会话阅读页执行「中英互译」「AI 摘要」，或在工作台生成「每日简报」后，记录与结果会保留在这里。'],
     };
     const [headline, desc] = labelMap[type] || labelMap.export;
     card.append(node('strong', headline), node('p', desc, 'hint'));
@@ -207,7 +208,7 @@ function bindTaskCenter() {
     const hero=taskCard(null,'task-hero-card');
     const head=node('header',null,'task-detail-header');head.append(node('h3',taskTitle(row)),chip(type,row));hero.append(head);
     const plainFormat=row.format?.toUpperCase()||'档案';
-    const format=type==='backup'?'本地自动归档':type==='export'?(row.provider==='workbench'?(row.clipboardOnly?`${plainFormat} · 剪贴板`:`${plainFormat} 台账`):`${plainFormat}${row.zip?' + ZIP':''}`):(row.taskKind==='daily_briefing'?`每日简报 · ${briefingSourceLabel(row.triggerSource)}`:row.model||'会话摘要');
+    const format=type==='backup'?'本地自动归档':type==='export'?(row.provider==='workbench'?(row.clipboardOnly?`${plainFormat} · 剪贴板`:`${plainFormat} 台账`):`${plainFormat}${row.zip?' + ZIP':''}`):(row.taskKind==='daily_briefing'?`每日简报 · ${briefingSourceLabel(row.triggerSource)}`:row.taskKind==='chat_translation'?`中英互译 · ${row.scopeLabel||'会话消息'} · ${row.model||'AI 模型'}`:row.model||'会话摘要');
     hero.append(node('p',`${source(row)} · ${format}`,'task-detail-meta hint'));
     if(type!=='backup'&&taskIsActive(type,row)&&row.status!=='waiting'){
       const block=node('section',null,'task-detail-progress');
@@ -400,6 +401,71 @@ function bindTaskCenter() {
       if(row.status!=='running'){
         actions.append(action(type,row,'移除记录',()=>window.bridge.removeSummaryTask(row.id),{refresh:true}));
       }
+    } else if(row.taskKind==='chat_translation'){
+      detail.append(hero);
+      const durationMs=row.stats?.durationMs??(row.finishedAt&&row.createdAt?Math.max(0,row.finishedAt-row.createdAt):null);
+      const items=Array.isArray(row.items)?row.items:[];
+      const metricCard=taskCard('互译统计','','stats');
+      const kpis=[
+        ['已译条数',`${count(row.stats?.translated??items.length)} 条`,`中→英 ${count(row.stats?.zhToEn||0)} · En→中 ${count(row.stats?.enToZh||0)}`],
+        ['纳入范围',`${count(row.stats?.translatable??items.length)} 条文本`,row.stats?.skipped?`跳过 ${count(row.stats.skipped)} 条非文本`:'全部含可译文本'],
+      ];
+      if(durationMs!=null&&row.status!=='running')kpis.push(['任务耗时',safeDuration(durationMs)]);
+      metricCard.append(metricGrid(kpis));
+      detail.append(metricCard);
+
+      const infoCard=taskCard('互译信息','','info');
+      infoCard.append(fieldList([
+        ['所在会话',row.chat?.name||'会话'],
+        ['触发范围',row.scopeLabel||'会话消息'],
+        ['使用模型',row.model||'AI 模型'],
+        ['开始时间',row.createdAt?fmtTime(row.createdAt):null],
+      ]));
+      detail.append(infoCard);
+
+      const block=taskCard('译文对照预览','task-summary-preview','preview');
+      if(!items.length){
+        block.append(node('p',row.status==='running'?'正在调用模型进行分批中英互译，请稍候…':(row.error||'暂无可展示的译文内容。'),'hint'));
+      }else{
+        const listEl=node('div',null,'task-translation-list');
+        for(const item of items){
+          const pair=node('article',null,'task-translation-item');
+          const topLine=node('div',null,'task-translation-item-head');
+          const tag=node('span',item.direction==='zh-to-en'?'中→英':'En→中','task-translation-dir');
+          const who=node('strong',item.sender||'成员');
+          const timeText=item.timestamp?fmtTime(item.timestamp*1000):'';
+          topLine.append(tag,who);
+          if(timeText)topLine.append(node('span',timeText,'hint'));
+          pair.append(
+            topLine,
+            node('p',item.sourceText||'','task-translation-source'),
+            node('p',item.translatedText||'','task-translation-target'),
+          );
+          listEl.append(pair);
+        }
+        block.append(listEl);
+      }
+      detail.append(block);
+
+      if(row.status==='running'){
+        actions.append(action(type,row,'停止互译',()=>window.bridge.cancelTranslation?.(row.id),{refresh:true}));
+      }else{
+        if(items.length){
+          actions.append(
+            action(type,row,'复制全部译文',async()=>{
+              const res=await window.bridge.copyTranslationTask?.({id:row.id,bilingual:false});
+              if(res?.ok)notifyApp('已复制全部译文到剪贴板。');
+              return res;
+            },{primary:true}),
+            action(type,row,'复制中英对照',async()=>{
+              const res=await window.bridge.copyTranslationTask?.({id:row.id,bilingual:true});
+              if(res?.ok)notifyApp('已复制中英对照记录到剪贴板。');
+              return res;
+            }),
+          );
+        }
+        actions.append(action(type,row,'移除记录',()=>window.bridge.removeSummaryTask(row.id),{refresh:true}));
+      }
     } else {
       detail.append(hero);
       const duration=taskIsActive(type,row)||!row.createdAt||!row.updatedAt?null:safeDuration(taskTime(row)-new Date(row.createdAt).getTime());
@@ -433,7 +499,7 @@ function bindTaskCenter() {
     clear.hidden=!['export','summary'].includes(type);
     clear.disabled=!views[type].rows.some(r=>!taskIsActive(type,r))||pending.has('clear');
     $('taskPage').textContent=`共 ${count(result.total)} 条`;
-    $('taskListNotice').textContent=view.error?'读取失败，可刷新重试。':type==='summary'?'会话摘要随连接账号显示；工作台每日简报跨会话持久保留。':'';
+    $('taskListNotice').textContent=view.error?'读取失败，可刷新重试。':type==='summary'?'会话摘要随连接账号显示；中英互译与每日简报跨会话持久保留。':'';
     const y=list.scrollTop, focus=list.contains(document.activeElement)?document.activeElement.dataset.taskId:null;
     const now=new Date();
     const elements=rows.map(r=>{
@@ -452,6 +518,7 @@ function bindTaskCenter() {
         desc=[phase===state(type,r)?'':phase,percent!=null?`${percent}%`:''].filter(Boolean).join(' ');
       }else if(r.status==='done'&&type==='export')desc=r.clipboardOnly?[r.format?.toUpperCase(),'剪贴板'].filter(Boolean).join(' · '):[r.format?.toUpperCase(),r.zip?'ZIP':''].filter(Boolean).join(' + ');
       else if(type==='summary'&&r.taskKind==='daily_briefing')desc=[briefingSourceLabel(r.triggerSource),r.model].filter(Boolean).join(' · ');
+      else if(type==='summary'&&r.taskKind==='chat_translation')desc=[r.scopeLabel,r.stats?.translated?`已译 ${count(r.stats.translated)} 条`:'',r.model].filter(Boolean).join(' · ');
       const updated=taskTime(r), stamp=node('time',taskListTime(updated,now));
       if(updated){stamp.dateTime=new Date(updated).toISOString();stamp.title=fmtTime(updated);}
       sub.append(node('span',[source(r),desc].filter(Boolean).join(' · ')),stamp);b.append(top,sub);return b;
@@ -492,7 +559,7 @@ function bindTaskCenter() {
   $('btnRefreshExportTasks').onclick=()=>{dropPreview();void load('export');void load('summary');void load('backup');};
   $('btnClearExportTasks').onclick=async()=>{
     const kind=type==='summary'?'summary':'export';
-    const msg=kind==='summary'?'移除所有已结束的总结与简报任务记录？':'移除所有已结束的导出任务记录？';
+    const msg=kind==='summary'?'移除所有已结束的总结、互译与简报任务记录？':'移除所有已结束的导出任务记录？';
     const detailText=kind==='summary'?'仅从任务列表移除记录，不会删除原会话摘要或每日简报历史版本。':'不会删除已导出的文件。';
     if(!await confirmAction({title:'清理已结束任务',message:msg,detail:detailText,confirmText:'清理记录',danger:true}))return;
     pending.add('clear');render();let failures=0;

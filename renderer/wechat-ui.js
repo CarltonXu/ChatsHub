@@ -552,6 +552,7 @@ function bindWechat() {
   const wxSelection = window.ChatsHubThreadTools?.createSelectionController?.({
     getStream: () => stack,
     getRowMessage: (node) => seen.get(node.dataset?.messageId),
+    getChatContext: () => selected && status?.connectionId ? { provider: 'wechat', chatId: selected.id, chatName: selected.name, isGroup: !!selected.isGroup, readyAt: status.connectionId } : null,
     isActiveView: () => currentPage === 'chats' && !wx.hidden && !!selected,
     onCopy: (rows) => {
       const txt = window.ChatsHubThreadTools.formatSelectedTranscript(rows);
