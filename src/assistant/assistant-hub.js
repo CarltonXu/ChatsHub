@@ -117,6 +117,7 @@ function createAssistantHub({
   listSubscriptions,
   upsertSubscription,
   deleteSubscription,
+  getMissedReplyDigest,
   onDailyBriefStart,
   onDailyBriefFinish,
 }) {
@@ -554,12 +555,19 @@ function createAssistantHub({
           }).slice(0, 6);
           const missed = scan.rows.filter((p) => p.payload?.radarType === 'missed_reply' || p.payload?.awaitingParty === 'me').slice(0, 6);
           const todos = scan.rows.filter((p) => TODO_KINDS.has(p.kind) && p.payload?.radarType !== 'missed_reply').slice(0, 6);
+          const digestMissed = (!missed.length && typeof getMissedReplyDigest === 'function')
+            ? ((await getMissedReplyDigest().catch(() => null))?.items || [])
+              .filter((d) => d && !isExcluded(d.provider, d.chatId))
+              .slice(0, 6)
+            : [];
           sections.push(events.length
             ? `📅 ${slot === 'evening' ? '明日日程预告' : '今日日程'}（${events.length}）\n${events.map((e) => `• ${formatDateTimeShort(e.payload?.startIso || e.payload?.dueIso)} ${text(e.title, 90)}`).join('\n')}`
             : `📅 ${slot === 'evening' ? '明日日程预告' : '今日日程'}：暂无`);
           if (missed.length) {
             sections.push(`⚠️ 待我回复 / 防漏提醒（${missed.length}）\n${missed.map((m, i) => `${i + 1}. ${text(m.title, 90)}${m.payload?.waitingHours ? `（已等待 ${m.payload.waitingHours}h）` : ''}`).join('\n')}`);
             memoryItems.push(...missed.map(({ id, updatedAt }) => ({ id, updatedAt })));
+          } else if (digestMissed.length) {
+            sections.push(`⚠️ 可能遗漏待回复（轻量汇总 ${digestMissed.length}）\n${digestMissed.map((m, i) => `${i + 1}. ${text(m.title, 90)}（${m.waitingHours || 1}h 未回）`).join('\n')}`);
           }
           if (todos.length) {
             sections.push(`✅ 未完成待办（${todos.length}）\n${todos.map((t, i) => `${i + 1}. ${text(t.title, 90)}（${t.status === 'pending' ? '待确认' : '跟进中'}）`).join('\n')}`);

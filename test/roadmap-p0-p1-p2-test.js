@@ -43,6 +43,7 @@ test('P0: missed-reply radar detects overdue DM and @me group messages, supports
         chatName: '李总',
         isGroup: false,
         messages: [
+          { id: 'u0', fromMe: true, senderName: '我', timestamp: nowSec - 8 * 3600, body: '好的李总，我今天核对完发您。' },
           { id: 'u1', fromMe: false, senderName: '李总', timestamp: nowSec - 4 * 3600, body: '合同盖章扫描件今天能发我吗？' },
         ],
       },
@@ -54,7 +55,28 @@ test('P0: missed-reply radar detects overdue DM and @me group messages, supports
         isGroup: true,
         messages: [
           { id: 'g-noise', fromMe: false, senderName: '路人', timestamp: nowSec - 4 * 3600, body: '大家午饭吃什么？' },
+          { id: 'g-all', fromMe: false, senderName: '行政', mentionsMe: true, timestamp: nowSec - 3.5 * 3600, body: '@所有人 本周五下午茶报名' },
           { id: 'g-mention', fromMe: false, senderName: '项目经理', mentionsMe: true, timestamp: nowSec - 3 * 3600, body: '@Carlton 请确认下周发布窗口' },
+        ],
+      },
+      {
+        provider: 'wechat',
+        connection: 'wx-1',
+        chatId: 'dm-cold',
+        chatName: '陌生合作',
+        isGroup: false,
+        messages: [
+          { id: 'c1', fromMe: false, senderName: '张销售', timestamp: nowSec - 5 * 3600, body: '您好，我们做财税代账了解一下吗？' },
+        ],
+      },
+      {
+        provider: 'wechat',
+        connection: 'wx-1',
+        chatId: 'gh_service_01',
+        chatName: '服务号推送',
+        isGroup: false,
+        messages: [
+          { id: 's1', fromMe: false, senderName: '公众号', timestamp: nowSec - 5 * 3600, body: '您有一条新的账单提醒请查看？' },
         ],
       },
       {
@@ -67,10 +89,10 @@ test('P0: missed-reply radar detects overdue DM and @me group messages, supports
           { id: 'p1', fromMe: false, senderName: '活动号', timestamp: nowSec - 5 * 3600, body: '双12会员限时优惠立减100元点击领取' },
         ],
       },
-    ], { nowSec, thresholdHours: 2, includeGroupsMentioned: true });
+    ], { nowSec, thresholdHours: 2, includeGroupsMentioned: true, requirePriorInteraction: true });
 
     assert.equal(unitHits.length, 2);
-    assert.deepEqual(unitHits.map((h) => h.chatId), ['dm-1', 'grp-1']);
+    assert.deepEqual(unitHits.map((h) => h.chatId), ['grp-1', 'dm-1']);
 
     const engine = createProactiveEngine({
       assistantStore: store,
@@ -86,6 +108,7 @@ test('P0: missed-reply radar detects overdue DM and @me group messages, supports
             chats: [
               { id: 'dm-1', name: '李总', isGroup: false, lastMessageTime: userReplied ? nowSec - 60 : nowSec - 4 * 3600 },
               { id: 'grp-1', name: '交付群', isGroup: true, lastMessageTime: nowSec - 3 * 3600 },
+              { id: 'dm-cold', name: '陌生推销', isGroup: false, lastMessageTime: nowSec - 4 * 3600 },
             ],
           }),
           messages: async (id) => {
@@ -93,8 +116,17 @@ test('P0: missed-reply radar detects overdue DM and @me group messages, supports
               return {
                 ok: true,
                 messages: [
+                  { id: 'm0', fromMe: true, senderName: '我', timestamp: nowSec - 8 * 3600, type: 'chat', body: '好的李总，协议条款确认中' },
                   { id: 'm1', fromMe: false, senderName: '李总', timestamp: nowSec - 4 * 3600, type: 'chat', body: '合同盖章扫描件今天能发我吗？' },
                   ...(userReplied ? [{ id: 'm2', fromMe: true, senderName: '我', timestamp: nowSec - 60, type: 'chat', body: '已盖章发你邮箱，请查收' }] : []),
+                ],
+              };
+            }
+            if (id === 'dm-cold') {
+              return {
+                ok: true,
+                messages: [
+                  { id: 'cm1', fromMe: false, senderName: '推销', timestamp: nowSec - 4 * 3600, type: 'chat', body: '请问您这边需要企业贷款或者优惠开户吗？' },
                 ],
               };
             }
@@ -119,6 +151,7 @@ test('P0: missed-reply radar detects overdue DM and @me group messages, supports
       filters: { tab: 'pending', awaitingMe: true, source: 'all', kind: 'all', sort: 'active' },
     });
     assert.ok(awaitingOnly.proposals.some((p) => p.payload?.radarType === 'missed_reply' && p.evidence.some((e) => e.chatId === 'dm-1')));
+    assert.ok(!awaitingOnly.proposals.some((p) => p.evidence?.some((e) => e.chatId === 'dm-cold')));
 
     // Simulate user sending reply in dm-1; next cycle should auto-resolve the missed-reply alert
     userReplied = true;
@@ -128,6 +161,127 @@ test('P0: missed-reply radar detects overdue DM and @me group messages, supports
     const dmClosed = doneRows.find((p) => p.evidence?.some((e) => e.chatId === 'dm-1') && p.payload?.closureReason === 'auto_reply_detected');
     assert.ok(dmClosed, 'Expected missed_reply alert to auto-resolve once user replied');
     assert.ok(dmClosed.evidence.some((e) => e.id === 'm2' && e.fromMe));
+
+    await store.close();
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('P0: missed-reply radar Way A digest/whitelist modes and 2-dismiss auto-mute', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chatshub-p0-radar-modes-'));
+  try {
+    const store = await openAssistantStore(path.join(dir, 'assistant.db'));
+    const connectors = createConnectorManager(path.join(dir, 'connectors.json'));
+    const nowSec = Math.floor(Date.now() / 1000);
+
+    // 1. Digest mode stores light candidates without inserting missed_reply cards
+    connectors.updatePreferences({
+      missedReplyRadar: {
+        enabled: true,
+        mode: 'digest',
+        thresholdHours: 2,
+        requirePriorInteraction: true,
+      },
+    });
+    const engine = createProactiveEngine({
+      assistantStore: store,
+      connectors,
+      modelStore: { list: () => ({ models: [], defaultId: '' }), get: () => null },
+      getWechat: () => ({
+        readyAt: 'wx-1',
+        account: 'self-wx',
+        service: {
+          ready: () => true,
+          profile: async () => ({ name: 'Carlton' }),
+          conversations: async () => ({
+            chats: [
+              { id: 'dm-vip', name: '张总', isGroup: false, lastMessageTime: nowSec - 3 * 3600 },
+              { id: 'dm-other', name: '普通联系人', isGroup: false, lastMessageTime: nowSec - 3 * 3600 },
+            ],
+          }),
+          messages: async (id) => ({
+            ok: true,
+            messages: id === 'dm-vip'
+              ? [{ id: 'v1', fromMe: false, senderName: '张总', timestamp: nowSec - 3 * 3600, type: 'chat', body: '刚发的预算表有两处数字对不上。' }]
+              : [
+                  { id: 'o0', fromMe: true, senderName: '我', timestamp: nowSec - 6 * 3600, type: 'chat', body: '好的我看看' },
+                  { id: 'o1', fromMe: false, senderName: '普通联系人', timestamp: nowSec - 3 * 3600, type: 'chat', body: '请问周报模板发一下？' },
+                ],
+          }),
+        },
+      }),
+      getWhatsapp: () => null,
+    });
+
+    await engine.runCycle({ days: 3, force: true });
+    const pendingInDigest = await store.listProposals({ status: 'pending' });
+    assert.equal(pendingInDigest.filter((p) => p.payload?.radarType === 'missed_reply').length, 0);
+    const cachedDigest = await store.getScanBacklog('missed_reply_digest_v1');
+    assert.equal(cachedDigest.items.length, 1);
+    assert.equal(cachedDigest.items[0].chatId, 'dm-other');
+
+    const hub = createAssistantHub({
+      sourceFor: () => null,
+      listProposals: (opts) => store.listProposals(opts),
+      getProposal: (id) => store.getProposal(id),
+      createProposal: async (item) => (await store.upsertProposals([item])).inserted[0] || null,
+      updateTodoStatus: async () => true,
+      startFollowing: async () => true,
+      modelFor: () => ({ primary: null, backup: null }),
+      infer: async () => '',
+      searchAcross: async () => ({ enabled: false, hits: [] }),
+      listSubscriptions: () => store.listSubscriptions(),
+      upsertSubscription: (s) => store.upsertSubscription(s),
+      deleteSubscription: (id) => store.deleteSubscription(id),
+      getMissedReplyDigest: () => store.getScanBacklog('missed_reply_digest_v1'),
+    });
+    const brief = await hub.dailyBrief({ workbench: true, history: false, scopeMode: 'all', slot: 'evening' }, new AbortController().signal, () => {});
+    assert.match(brief.text, /可能遗漏待回复/);
+    assert.match(brief.text, /普通联系人/);
+
+    // 2. Whitelist mode focuses exclusively on whitelisted VIP contacts (even before first reply)
+    connectors.updatePreferences({
+      missedReplyRadar: {
+        mode: 'whitelist',
+        whitelistAdd: { provider: 'wechat', chatId: 'dm-vip', chatName: '张总' },
+      },
+    });
+    await engine.runCycle({ days: 3, force: true });
+    const wlPending = (await store.listProposals({ status: 'pending' })).filter((p) => p.payload?.radarType === 'missed_reply');
+    assert.equal(wlPending.length, 1);
+    assert.equal(wlPending[0].evidence[0].chatId, 'dm-vip');
+
+    // 3. Dismissing missed_reply twice for same chat auto-mutes that chat
+    await engine.dismissProposal(wlPending[0].id);
+    assert.equal(connectors.isMissedReplyMuted('wechat', 'dm-vip'), false);
+    const secondCard = (await store.upsertProposals([{
+      dedupKey: 'missedreply:wechat:dm-vip:v2',
+      kind: 'open_loop',
+      confidence: 0.88,
+      title: '待回复 张总：二轮提问',
+      summary: 'Test',
+      payload: { radarType: 'missed_reply', awaitingParty: 'me' },
+      evidence: [{ id: 'v2', provider: 'wechat', chatId: 'dm-vip', chatName: '张总', sender: '张总', timestamp: nowSec - 3600, text: '请问几点？' }],
+    }])).inserted[0];
+    const dismissRes = await engine.dismissProposal(secondCard.id);
+    assert.equal(dismissRes.autoMutedChats.length, 1);
+    assert.equal(connectors.isMissedReplyMuted('wechat', 'dm-vip'), true);
+
+    // Muted chat no longer surfaces in subsequent scans
+    connectors.updatePreferences({ missedReplyRadar: { mode: 'precision', requirePriorInteraction: false } });
+    const hitsAfterMute = detectMissedRepliesFromThreads([{
+      provider: 'wechat',
+      chatId: 'dm-vip',
+      chatName: '张总',
+      isGroup: false,
+      messages: [{ id: 'v3', fromMe: false, senderName: '张总', timestamp: nowSec - 3 * 3600, body: '还在吗请问收到没？' }],
+    }], {
+      nowSec,
+      requirePriorInteraction: false,
+      mutedChatKeys: new Set((connectors.status().missedReplyRadar.mutedChats || []).map((x) => x.key)),
+    });
+    assert.equal(hitsAfterMute.length, 0);
 
     await store.close();
   } finally {

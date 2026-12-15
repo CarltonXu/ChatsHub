@@ -83,6 +83,37 @@
     if (byId('blacklistPagination')) byId('blacklistPagination').hidden = pages <= 1;
   }
 
+  function renderChatChipList(container, list, { emptyText, actionText, ariaPrefix, disabled = false, onRemove }) {
+    if (!container) return;
+    if (!list.length) {
+      const empty = document.createElement('span');
+      empty.className = 'hint';
+      empty.textContent = emptyText;
+      container.replaceChildren(empty);
+      return;
+    }
+    const frag = document.createDocumentFragment();
+    for (const item of list) {
+      const chip = document.createElement('span');
+      chip.className = 'blacklist-chip';
+      const pTag = document.createElement('span');
+      pTag.className = `platform-pill is-${item.provider === 'wechat' ? 'wx' : item.provider === 'mail' ? 'mail' : 'wa'}`;
+      pTag.textContent = item.provider === 'wechat' ? '微信' : item.provider === 'mail' ? '邮件' : 'WhatsApp';
+      const label = document.createElement('span');
+      label.textContent = item.chatName || item.chatId;
+      const rm = document.createElement('button');
+      rm.type = 'button';
+      rm.className = 'quiet';
+      rm.textContent = actionText;
+      rm.disabled = disabled;
+      rm.setAttribute('aria-label', `${ariaPrefix}「${item.chatName || item.chatId}」`);
+      rm.onclick = () => onRemove?.(item);
+      chip.append(pTag, label, rm);
+      frag.append(chip);
+    }
+    container.replaceChildren(frag);
+  }
+
   function renderBlacklist() {
     const chipsEl = byId('blacklistChips');
     const candEl = byId('blacklistCandidates');
@@ -93,37 +124,93 @@
     const savedTitle = byId('blacklistSavedTitle');
     if (savedTitle) savedTitle.textContent = list.length ? `已排除 ${list.length} 个会话` : '已排除';
 
-    if (chipsEl) {
-      if (!list.length) {
-        const empty = document.createElement('span');
-        empty.className = 'hint';
-        empty.textContent = '还没有排除任何会话。';
-        chipsEl.replaceChildren(empty);
-      } else {
-        const frag = document.createDocumentFragment();
-        for (const item of list) {
-          const chip = document.createElement('span');
-          chip.className = 'blacklist-chip';
-          const pTag = document.createElement('span');
-          pTag.className = `platform-pill is-${item.provider === 'wechat' ? 'wx' : 'wa'}`;
-          pTag.textContent = item.provider === 'wechat' ? '微信' : 'WhatsApp';
-          const text = document.createElement('span');
-          text.textContent = item.chatName;
-          const rm = document.createElement('button');
-          rm.type = 'button';
-          rm.className = 'quiet';
-          rm.textContent = '移除';
-          rm.disabled = blacklistSaving;
-          rm.setAttribute('aria-label', `不再排除「${item.chatName}」`);
-          rm.onclick = () => updateBlacklist({ blacklistRemoveKey: item.key }, `已移除「${item.chatName}」的排除设置。`);
-          chip.append(pTag, text, rm);
-          frag.append(chip);
-        }
-        chipsEl.replaceChildren(frag);
-      }
-    }
+    renderChatChipList(chipsEl, list, {
+      emptyText: '还没有排除任何会话。',
+      actionText: '移除',
+      ariaPrefix: '不再排除',
+      disabled: blacklistSaving,
+      onRemove: (item) => updateBlacklist({ blacklistRemoveKey: item.key }, `已移除「${item.chatName}」的排除设置。`),
+    });
 
     renderCandidates(searchVal, blockedKeys, list.length, candEl);
+  }
+
+  function renderMissedReplyLists(radar = {}) {
+    const mode = radar.mode || 'precision';
+    const wlPanel = byId('missedReplyWhitelistPanel');
+    if (wlPanel) wlPanel.hidden = mode !== 'whitelist';
+    const whitelist = Array.isArray(radar.whitelistChats) ? radar.whitelistChats : [];
+    renderChatChipList(byId('missedReplyWhitelistChips'), whitelist, {
+      emptyText: '尚未添加白名单会话，请下方搜索或点击「选择会话」添加。',
+      actionText: '移除',
+      ariaPrefix: '移出白名单',
+      onRemove: async (item) => {
+        const res = await window.bridge?.connectorsUpdate?.({ missedReplyRadar: { whitelistRemoveKey: item.key } }).catch(() => null);
+        if (res?.ok) renderState(res);
+      },
+    });
+    const muted = Array.isArray(radar.mutedChats) ? radar.mutedChats : [];
+    const mutedWrap = byId('missedReplyMutedWrap');
+    if (mutedWrap) mutedWrap.hidden = !muted.length;
+    const mutedTitle = byId('missedReplyMutedTitle');
+    if (mutedTitle) mutedTitle.textContent = muted.length ? `已静默防漏提醒的会话（${muted.length}）` : '已静默防漏提醒的会话';
+    renderChatChipList(byId('missedReplyMutedChips'), muted, {
+      emptyText: '暂无静默会话。',
+      actionText: '恢复提醒',
+      ariaPrefix: '恢复防漏提醒',
+      onRemove: async (item) => {
+        const res = await window.bridge?.connectorsUpdate?.({ missedReplyRadar: { muteRemoveKey: item.key } }).catch(() => null);
+        if (res?.ok) renderState(res);
+      },
+    });
+    renderWhitelistPicker(whitelist);
+  }
+
+  let wlBrowse = false;
+  function renderWhitelistPicker(whitelist = latestState?.missedReplyRadar?.whitelistChats || []) {
+    const candEl = byId('missedReplyWhitelistCandidates');
+    if (!candEl) return;
+    const q = normalizeSearch(byId('missedReplyWhitelistSearch')?.value).trim();
+    const visible = !!(q || wlBrowse);
+    candEl.hidden = !visible;
+    if (!visible) return;
+    const existingKeys = new Set(whitelist.map((x) => x.key));
+    const matches = candidateChats
+      .filter((c) => !existingKeys.has(c.key) && (!q || fuzzyMatch(q, c.searchText)))
+      .slice(0, 12);
+    if (!matches.length) {
+      const empty = document.createElement('div');
+      empty.className = 'blacklist-results-empty';
+      empty.textContent = candidateRequest ? '正在读取会话…' : '未找到可添加的匹配会话。';
+      candEl.replaceChildren(empty);
+      return;
+    }
+    const frag = document.createDocumentFragment();
+    for (const c of matches) {
+      const row = document.createElement('div');
+      row.className = 'blacklist-option';
+      const left = document.createElement('div');
+      left.className = 'blacklist-option-left';
+      const pTag = document.createElement('span');
+      pTag.className = `platform-pill is-${c.provider === 'wechat' ? 'wx' : 'wa'}`;
+      pTag.textContent = c.provider === 'wechat' ? '微信' : 'WhatsApp';
+      const name = document.createElement('strong');
+      name.textContent = c.chatName;
+      const add = document.createElement('button');
+      add.type = 'button';
+      add.className = 'quiet blacklist-row-action';
+      add.textContent = '加入白名单';
+      add.onclick = async () => {
+        const res = await window.bridge?.connectorsUpdate?.({
+          missedReplyRadar: { whitelistAdd: { provider: c.provider, chatId: c.chatId, chatName: c.chatName } },
+        }).catch(() => null);
+        if (res?.ok) renderState(res);
+      };
+      left.append(pTag, name);
+      row.append(left, add);
+      frag.append(row);
+    }
+    candEl.replaceChildren(frag);
   }
 
   function renderCandidates(searchVal = normalizeSearch(byId('blacklistSearchInput')?.value).trim(),
@@ -214,8 +301,14 @@
 
     const radar = state.missedReplyRadar || {};
     if (byId('chkMissedReplyEnabled')) byId('chkMissedReplyEnabled').checked = radar.enabled !== false;
+    if (byId('missedReplyMode')) byId('missedReplyMode').value = radar.mode || 'precision';
     if (byId('missedReplyThresholdHours')) byId('missedReplyThresholdHours').value = String(radar.thresholdHours || 2);
+    if (byId('missedReplyMaxAgeHours')) byId('missedReplyMaxAgeHours').value = String(radar.maxAgeHours || 24);
+    if (byId('chkMissedReplyPriorInteraction')) byId('chkMissedReplyPriorInteraction').checked = radar.requirePriorInteraction !== false;
+    if (byId('chkMissedReplyAiVerify')) byId('chkMissedReplyAiVerify').checked = radar.aiVerify !== false;
     if (byId('chkMissedReplyGroups')) byId('chkMissedReplyGroups').checked = radar.includeGroupsMentioned !== false;
+    if (byId('chkMissedReplyAutoSync')) byId('chkMissedReplyAutoSync').checked = radar.autoSyncExternal === true;
+    renderMissedReplyLists(radar);
 
     const bs = state.briefingSchedule || {};
     if (byId('chkBriefingMorningEnabled')) byId('chkBriefingMorningEnabled').checked = bs.morningEnabled === true;
@@ -321,7 +414,7 @@
       candidateChats = [...rows.values()];
       candidatesLoaded = true;
       for (const key of selected.keys()) if (!rows.has(key)) selected.delete(key);
-    }).catch(() => { candidateError = true; }).finally(() => { candidateRequest = null; renderCandidates(); });
+    }).catch(() => { candidateError = true; }).finally(() => { candidateRequest = null; renderCandidates(); renderWhitelistPicker(); });
     renderCandidates();
     return candidateRequest;
   }
@@ -360,17 +453,49 @@
     };
 
     const saveMissedReply = async () => {
+      const mode = byId('missedReplyMode')?.value || 'precision';
+      if (mode === 'whitelist' && !candidatesLoaded) void loadCandidates();
       const res = await window.bridge?.connectorsUpdate?.({
         missedReplyRadar: {
           enabled: byId('chkMissedReplyEnabled')?.checked !== false,
+          mode,
           thresholdHours: Number(byId('missedReplyThresholdHours')?.value || 2),
+          maxAgeHours: Number(byId('missedReplyMaxAgeHours')?.value || 24),
+          requirePriorInteraction: byId('chkMissedReplyPriorInteraction')?.checked !== false,
+          aiVerify: byId('chkMissedReplyAiVerify')?.checked !== false,
           includeGroupsMentioned: byId('chkMissedReplyGroups')?.checked !== false,
+          autoSyncExternal: byId('chkMissedReplyAutoSync')?.checked === true,
         },
       }).catch(() => null);
       if (res?.ok) renderState(res);
     };
-    for (const id of ['chkMissedReplyEnabled', 'missedReplyThresholdHours', 'chkMissedReplyGroups']) {
+    for (const id of [
+      'chkMissedReplyEnabled',
+      'missedReplyMode',
+      'missedReplyThresholdHours',
+      'missedReplyMaxAgeHours',
+      'chkMissedReplyPriorInteraction',
+      'chkMissedReplyAiVerify',
+      'chkMissedReplyGroups',
+      'chkMissedReplyAutoSync',
+    ]) {
       if (byId(id)) byId(id).onchange = () => void saveMissedReply();
+    }
+    const wlSearch = byId('missedReplyWhitelistSearch');
+    if (wlSearch) {
+      wlSearch.oninput = () => {
+        if (wlSearch.value.trim() && !candidatesLoaded) void loadCandidates();
+        renderWhitelistPicker();
+      };
+    }
+    const wlBrowseBtn = byId('btnMissedReplyWhitelistBrowse');
+    if (wlBrowseBtn) {
+      wlBrowseBtn.onclick = () => {
+        wlBrowse = !wlBrowse;
+        wlBrowseBtn.textContent = wlBrowse ? '收起列表' : '选择会话';
+        if (wlBrowse && !candidatesLoaded) void loadCandidates();
+        renderWhitelistPicker();
+      };
     }
 
     const briefingNote = byId('briefingScheduleNote');

@@ -1423,12 +1423,28 @@
       leftGroup.append(exportOneBtn);
 
       if (prop.status !== 'dismissed') {
+        if (prop.payload?.radarType === 'missed_reply') {
+          const muteChatBtn = document.createElement('button');
+          muteChatBtn.type = 'button';
+          muteChatBtn.className = 'quiet';
+          muteChatBtn.textContent = '不再提醒此会话';
+          muteChatBtn.title = '不再针对此会话生成“待我回复”防漏提醒（可在设置恢复）';
+          muteChatBtn.onclick = async () => {
+            await window.bridge?.assistantDismiss?.(prop.id, { muteMissedReplyChat: true });
+            if (typeof notifyApp === 'function') notifyApp('已静默该会话的“待我回复”提醒，后续不再推送（可在「设置 → 联动 → 防漏雷达」恢复）。');
+            await loadAssistantState();
+          };
+          rightGroup.append(muteChatBtn);
+        }
         const ignoreBtn = document.createElement('button');
         ignoreBtn.type = 'button';
         ignoreBtn.className = 'quiet';
         ignoreBtn.textContent = '忽略';
         ignoreBtn.onclick = async () => {
-          await window.bridge?.assistantDismiss?.(prop.id, { blacklistChat: false });
+          const res = await window.bridge?.assistantDismiss?.(prop.id, { blacklistChat: false });
+          if (res?.autoMutedChats?.length && typeof notifyApp === 'function') {
+            notifyApp(`已连续忽略「${res.autoMutedChats[0].chatName}」2 次未回复提醒，已自动静默该会话（可在设置恢复）。`);
+          }
           await loadAssistantState();
         };
         rightGroup.append(ignoreBtn);

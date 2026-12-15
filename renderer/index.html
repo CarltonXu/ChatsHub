@@ -1484,10 +1484,17 @@
 
             <section class="settings-card integration-card" aria-labelledby="missedReplyRadarTitle">
               <div class="section-heading">
-                <div><h3 id="missedReplyRadarTitle">防漏回复与沉默承诺雷达</h3><p class="hint">自动盯住私聊提问和群内 @我 但超过阈值仍未回复的消息，当你回复后自动闭环。</p></div>
+                <div><h3 id="missedReplyRadarTitle">防漏回复与沉默承诺雷达</h3><p class="hint">自动过滤公众号、营销广告和无关群消息，只聚焦你真正需要响应的重要提问；回复后自动闭环。</p></div>
                 <label class="log-detail-choice"><input type="checkbox" id="chkMissedReplyEnabled" checked><span>启用</span></label>
               </div>
               <div class="integration-fields-inline">
+                <label>工作模式
+                  <select id="missedReplyMode">
+                    <option value="precision">精准模式（推荐 · 互动校验 + 拦截推销 + AI 把关）</option>
+                    <option value="digest">早晚报轻量汇总（不在工作台建卡，仅早晚报盘点）</option>
+                    <option value="whitelist">仅重要会话白名单（仅盯住指定联系人/群）</option>
+                  </select>
+                </label>
                 <label>未回复触发阈值
                   <select id="missedReplyThresholdHours">
                     <option value="1">超过 1 小时未回</option>
@@ -1497,7 +1504,33 @@
                     <option value="24">超过 24 小时未回</option>
                   </select>
                 </label>
-                <label class="log-detail-choice"><input type="checkbox" id="chkMissedReplyGroups" checked><span>包含群聊中 @我 的待回消息</span></label>
+                <label>回溯时间范围
+                  <select id="missedReplyMaxAgeHours">
+                    <option value="12">最近 12 小时</option>
+                    <option value="24">最近 24 小时（推荐）</option>
+                    <option value="48">最近 48 小时</option>
+                    <option value="72">最近 72 小时</option>
+                  </select>
+                </label>
+              </div>
+              <div class="briefing-channels-row">
+                <label class="log-detail-choice"><input type="checkbox" id="chkMissedReplyPriorInteraction" checked><span>仅盯住曾互动过的私聊（拦截陌生单向推销）</span></label>
+                <label class="log-detail-choice"><input type="checkbox" id="chkMissedReplyAiVerify" checked><span>AI 复核过滤营销与寒暄</span></label>
+                <label class="log-detail-choice"><input type="checkbox" id="chkMissedReplyGroups" checked><span>包含群聊单独 @我（跳过 @所有人）</span></label>
+                <label class="log-detail-choice"><input type="checkbox" id="chkMissedReplyAutoSync"><span>允许自动直写外部提醒事项</span></label>
+              </div>
+              <div id="missedReplyWhitelistPanel" class="blacklist-block" hidden>
+                <h4>重要会话白名单</h4>
+                <div id="missedReplyWhitelistChips" class="blacklist-chips"></div>
+                <div class="blacklist-input-row">
+                  <input type="search" id="missedReplyWhitelistSearch" autocomplete="off" placeholder="搜索联系人或群聊加入白名单，例如：李总、交付群">
+                  <button type="button" id="btnMissedReplyWhitelistBrowse" class="quiet">选择会话</button>
+                </div>
+                <div id="missedReplyWhitelistCandidates" class="blacklist-candidates" hidden></div>
+              </div>
+              <div id="missedReplyMutedWrap" class="blacklist-block" hidden>
+                <h4 id="missedReplyMutedTitle">已静默防漏提醒的会话</h4>
+                <div id="missedReplyMutedChips" class="blacklist-chips"></div>
               </div>
             </section>
 

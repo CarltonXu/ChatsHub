@@ -19,7 +19,16 @@ async function exportProfileBundle({ connectors, assistantStore, modelStore, bac
       crossChatCloudAllowed: conn.crossChatCloudAllowed === true,
       customPrompt: conn.customPrompt || '',
       blacklist: Array.isArray(conn.blacklist) ? conn.blacklist.map(({ provider, chatId, chatName }) => ({ provider, chatId, chatName })) : [],
-      missedReplyRadar: conn.missedReplyRadar || { enabled: true, thresholdHours: 2, includeGroupsMentioned: true },
+      missedReplyRadar: conn.missedReplyRadar || {
+        enabled: true,
+        mode: 'precision',
+        thresholdHours: 2,
+        maxAgeHours: 24,
+        includeGroupsMentioned: true,
+        requirePriorInteraction: true,
+        aiVerify: true,
+        autoSyncExternal: false,
+      },
       briefingSchedule: conn.briefingSchedule
         ? {
             morningEnabled: !!conn.briefingSchedule.morningEnabled,

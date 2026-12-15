@@ -1293,6 +1293,7 @@ function registerIpc() {
       push('bridge:assistant-updated', { type: 'subscriptions-updated' });
       return removed;
     },
+    getMissedReplyDigest: async () => (await ensureAssistant()).assistantStore.getScanBacklog('missed_reply_digest_v1'),
     modelFor(_settings) {
       try {
         const { primary, backup } = store.resolveScene('assistant');
@@ -1523,10 +1524,18 @@ function registerIpc() {
     if (service === wa) collect('whatsapp', waRows?.chats);
     return { ok: true, chats };
   }, { ok: false, chats: [] });
-  handleMain('bridge:connectors-update', (_event, patch) => {
+  handleMain('bridge:connectors-update', async (_event, patch) => {
     const res = connectors.updatePreferences(patch);
+    if (patch?.missedReplyRadar?.muteRemoveKey && assistantStore) {
+      const counts = (await assistantStore.getScanBacklog?.('missed_reply_dismiss_counts_v1').catch(() => null)) || {};
+      if (patch.missedReplyRadar.muteRemoveKey in counts) {
+        delete counts[patch.missedReplyRadar.muteRemoveKey];
+        await assistantStore.saveScanBacklog?.('missed_reply_dismiss_counts_v1', counts).catch(() => {});
+      }
+    }
     if (typeof patch?.autopilot === 'boolean' || Number.isInteger(patch?.autoIntervalMinutes)) proactiveEngine?.startAutopilot();
     if (typeof patch?.customPrompt === 'string') proactiveEngine?.scheduleLiveCheck?.({ trigger: 'prompt_update', reason: '自定义规则修改' });
+    if (patch?.missedReplyRadar) proactiveEngine?.scheduleLiveCheck?.({ trigger: 'radar_update', reason: '防漏规则修改' });
     if (patch?.briefingSchedule) briefingScheduler?.start();
     return res;
   }, { ok: false });

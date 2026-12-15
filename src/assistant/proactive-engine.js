@@ -576,18 +576,54 @@ function normalizeTimeline(rows = [], maxItems = 24) {
     .map((item, idx) => ({ ...item, ref: idx + 1 }));
 }
 
-const PROMO_BROADCAST_RE = /(?:限时优惠|双1[12]|秒杀|永久卡|扫码领取|立减\d+元|全场\d+折|退订|回复TD|点击领取|开户福利|优惠券)/;
+const SYSTEM_CHAT_ID_RE = /^(?:gh_|weixin$|filehelper$|fmessage$|medianote$|floatbottle$|qqmail$|newsapp$|mphelper$|qmessage$|tmessage$|brandsession|notif|official|service_?notif)/i;
+const SYSTEM_CHAT_NAME_RE = /^(?:微信团队|微信支付|微信运动|服务通知|订阅号消息|订阅号|公众号|腾讯新闻|微信游戏|京东购物|拼多多官方|QQ邮箱提醒|文件传输助手|Official Accounts|Service Notifications)$/i;
+const PROMO_BROADCAST_RE = /(?:限时优惠|双1[12]|秒杀|永久卡|扫码领取|立减\d+元|全场\d+折|退订|回复\s*(?:TD|td|T)|点击(?:领取|查看|详情|链接)|开户福利|优惠券|代金券|满减|免费领|体验课|公开课|训练营|训练班|贷款|放款|财税代账|代开发票|诚聘|猎头|诚邀您?|尊敬的(?:用户|客户|会员)|亲爱的(?:用户|客户|会员)|如有打扰|了解(?:一?下)?.*(?:方案|服务|产品|合作|优惠)|加(?:我)?微信|验证码|取件码|还款提醒|账单提醒|物流通知|快递已|已发货|实名认证|系统自动发送)/i;
+const MASS_MENTION_RE = /@(?:所有人|全体成员|all|everyone)(?:\b|\s|$)/i;
+const DM_ACTION_ASK_RE = /[?？]|(?:请问|麻烦|帮我|帮忙|能否|能不能|可否|可不可以|是否|方不方便|什么时候|几点|多久|怎么|哪里|为什么|核对|确认|查收|回复|回我|发我|发一下|给我|等你|推进|跟进|审批|盖章|报价|合同|方案|汇报|对齐|参会)/;
 
-function detectMissedRepliesFromThreads(threads = [], { nowSec = Math.floor(Date.now() / 1000), thresholdHours = 2, includeGroupsMentioned = true } = {}) {
+function isSystemOrServiceChat(provider, chatId = '', chatName = '') {
+  const id = String(chatId || '').trim();
+  const name = String(chatName || '').trim();
+  if (!id) return true;
+  if (provider === 'whatsapp') {
+    return id === 'status@broadcast' || /@newsletter$/i.test(id) || /@broadcast$/i.test(id);
+  }
+  return SYSTEM_CHAT_ID_RE.test(id) || SYSTEM_CHAT_NAME_RE.test(name);
+}
+
+function detectMissedRepliesFromThreads(threads = [], {
+  nowSec = Math.floor(Date.now() / 1000),
+  thresholdHours = 2,
+  maxAgeHours = 24,
+  includeGroupsMentioned = true,
+  requirePriorInteraction = true,
+  mode = 'precision',
+  mutedChatKeys = new Set(),
+  whitelistChatKeys = new Set(),
+  priorInteractedChatKeys = new Set(),
+  maxCandidates = 6,
+} = {}) {
   const minWaitSec = Math.max(1, Number(thresholdHours) || 2) * 3600;
-  const maxAgeSec = 72 * 3600;
+  const maxAgeSec = Math.max(6, Math.min(72, Number(maxAgeHours) || 24)) * 3600;
   const candidates = [];
   for (const thread of threads) {
     if (!thread?.chatId) continue;
+    const chatKey = `${thread.provider}:${thread.chatId}`;
+    if (isSystemOrServiceChat(thread.provider, thread.chatId, thread.chatName)) continue;
+    if (mutedChatKeys instanceof Set && mutedChatKeys.has(chatKey)) continue;
+    const isWhitelisted = whitelistChatKeys instanceof Set && whitelistChatKeys.has(chatKey);
+    if (mode === 'whitelist' && !isWhitelisted) continue;
+
     const msgs = [...(thread.messages || [])].filter((m) => Number.isFinite(m?.timestamp) && m.timestamp > 0)
       .sort((a, b) => a.timestamp - b.timestamp);
     if (!msgs.length) continue;
     const latestFromMeTs = msgs.reduce((max, m) => (m.fromMe && m.timestamp > max ? m.timestamp : max), 0);
+    const hasPriorInteraction = latestFromMeTs > 0
+      || thread.hasPriorInteraction === true
+      || (priorInteractedChatKeys instanceof Set && priorInteractedChatKeys.has(chatKey));
+    if (!thread.isGroup && requirePriorInteraction && !hasPriorInteraction && !isWhitelisted) continue;
+
     const pendingIncoming = msgs.filter((m) => {
       if (m.fromMe || m.timestamp <= latestFromMeTs) return false;
       const ageSec = nowSec - m.timestamp;
@@ -595,10 +631,10 @@ function detectMissedRepliesFromThreads(threads = [], { nowSec = Math.floor(Date
       const body = String(m.body || '').trim();
       if (!body || isBanterNoise(body) || ACK_CLOSE_RE.test(body) || PROMO_BROADCAST_RE.test(body)) return false;
       if (thread.isGroup) {
-        return includeGroupsMentioned && !!m.mentionsMe;
+        return includeGroupsMentioned && !!m.mentionsMe && !MASS_MENTION_RE.test(body);
       }
-      const looksSubstantive = body.length >= 4 || /[?？请帮能可查核看确认发回给]/.test(body);
-      return looksSubstantive;
+      if (isWhitelisted) return body.length >= 2;
+      return body.length >= 4 && DM_ACTION_ASK_RE.test(body);
     });
     if (!pendingIncoming.length) continue;
     const lastIn = pendingIncoming[pendingIncoming.length - 1];
@@ -611,13 +647,76 @@ function detectMissedRepliesFromThreads(threads = [], { nowSec = Math.floor(Date
       chatId: thread.chatId,
       chatName: thread.chatName,
       isGroup: !!thread.isGroup,
+      hasPriorInteraction,
+      whitelisted: isWhitelisted,
       message: lastIn,
       waitingSince: lastIn.timestamp,
       ageHours,
       timeline: contextBurst,
     });
   }
-  return candidates.slice(0, 15);
+  candidates.sort((a, b) => Number(b.whitelisted) - Number(a.whitelisted)
+    || Number(!!b.message?.mentionsMe) - Number(!!a.message?.mentionsMe)
+    || Number(b.hasPriorInteraction) - Number(a.hasPriorInteraction)
+    || b.waitingSince - a.waitingSince);
+  return candidates.slice(0, Math.max(1, Number(maxCandidates) || 6));
+}
+
+const MISSED_REPLY_VERIFY_INSTRUCTION = [
+  '你是 ChatsHub 工作台的防漏回复质量守门员。用户收到了以下超出阈值尚未回复的消息候选，请严格过滤推销、群发广告、自动系统通知、纯客套寒暄和无需用户动作的闲聊，只保留真正需要用户本人回复或交付的会话。',
+  '严格按以下 JSON 格式输出（不要附加解释文字）：',
+  '{"verdicts":[{"ref":1,"keep":true,"reason":"简洁中文原因","title":"简洁明确的待回复标题"}]}',
+  '判断标准：',
+  '1) keep=false：推销合作、贷款/财税/课程/促销广告、公众号/系统自动通知、无明确诉求的问候("在吗/你好/周末愉快")、以及符合用户忽略偏好或与工作交付无关的闲聊。',
+  '2) keep=true：真实同事/客户/熟人的具体工作提问、审批确认、报价交付、时间对齐或明确的个人事务问询。',
+  '3) keep=true 时可给出 8~24 字精炼 title（如「回复李总：确认合同盖章时间」）；若原消息本身不够明确则返回 keep=false。',
+].join('\n');
+
+async function verifyMissedReplyCandidatesWithModel(hits = [], { model, backupModel = null, modelStore, customPrompt = '', ignoredPatterns = [] } = {}) {
+  if (!hits.length || !model?.tested || !modelStore?.credentials) return hits;
+  const batch = hits.slice(0, 8);
+  const items = batch.map((hit, idx) => ({
+    ref: idx + 1,
+    platform: hit.provider,
+    chatName: hit.chatName,
+    isGroup: !!hit.isGroup,
+    whitelisted: !!hit.whitelisted,
+    hasPriorInteraction: !!hit.hasPriorInteraction,
+    waitingHours: hit.ageHours,
+    sender: hit.message?.senderName || hit.chatName,
+    message: clampMessageForPrompt(hit.message?.body || '', 400),
+    recentContext: (hit.timeline || []).map((x) => `${x.fromMe ? '我' : (x.senderName || '对方')}: ${clampMessageForPrompt(x.body || '', 180)}`),
+  }));
+  try {
+    const out = await askModelWithFallback({
+      primary: model,
+      backup: backupModel,
+      getKey: (record) => modelStore.credentials(record),
+      instruction: MISSED_REPLY_VERIFY_INSTRUCTION,
+      data: {
+        userDirectives: String(customPrompt || '').slice(0, 800),
+        recentlyIgnoredByUser: (ignoredPatterns || []).slice(0, 6).map((x) => x.title),
+        candidates: items,
+      },
+      options: { scene: 'assistant', instructionOnly: true, timeoutMs: 25_000, reasoningEffort: 'low' },
+    });
+    const parsed = JSON.parse(extractJsonObjectText(out?.text || ''));
+    const verdicts = Array.isArray(parsed?.verdicts) ? parsed.verdicts : null;
+    if (!verdicts) return hits;
+    const byRef = new Map(verdicts.map((v) => [Number(v?.ref), v]));
+    const kept = [];
+    for (let i = 0; i < batch.length; i++) {
+      const hit = batch[i];
+      const v = byRef.get(i + 1);
+      if (v && v.keep === false && !hit.whitelisted) continue;
+      kept.push(v && typeof v.title === 'string' && v.title.trim()
+        ? { ...hit, verifiedTitle: v.title.trim().slice(0, 80), verifiedReason: typeof v.reason === 'string' ? v.reason.trim().slice(0, 120) : '' }
+        : hit);
+    }
+    return kept;
+  } catch {
+    return hits;
+  }
 }
 
 function buildMissedReplyProposal(hit) {
@@ -625,6 +724,7 @@ function buildMissedReplyProposal(hit) {
   const platName = hit.provider === 'wechat' ? '微信' : hit.provider === 'mail' ? '邮件' : 'WhatsApp';
   const sender = m.senderName || (hit.isGroup ? '群成员' : hit.chatName) || '对方';
   const topic = synthesizeTopicPhrase(m.body || '', '待回复消息');
+  const title = hit.verifiedTitle || (hit.isGroup ? `待回复 @我：${hit.chatName}（${topic}）` : `待回复 ${sender}：${topic}`);
   const tl = normalizeTimeline(
     (hit.timeline || [m]).map((x) => ({
       id: x.id,
@@ -641,8 +741,8 @@ function buildMissedReplyProposal(hit) {
   return {
     dedupKey: `missedreply:${hit.provider}:${hit.chatId}:${m.id}`,
     kind: 'open_loop',
-    confidence: 0.88,
-    title: hit.isGroup ? `待回复 @我：${hit.chatName}（${topic}）` : `待回复 ${sender}：${topic}`,
+    confidence: hit.verifiedTitle ? 0.9 : 0.84,
+    title,
     summary: `${sender} 在${platName}「${hit.chatName}」发来消息已等待约 ${hit.ageHours} 小时尚未回复，建议尽快响应避免遗漏。`,
     payload: {
       title: `回复「${hit.chatName}」：${topic}`,
@@ -651,7 +751,7 @@ function buildMissedReplyProposal(hit) {
       waitingSince: hit.waitingSince,
       waitingHours: hit.ageHours,
       replySender: sender,
-      analysisReason: `${platName}防漏回复雷达：${sender} 发言已超阈值（等待 ${hit.ageHours}h）且之后暂无我方回复。`,
+      analysisReason: hit.verifiedReason || `${platName}精准防漏回复：${sender} 发言已超阈值（等待 ${hit.ageHours}h）且之后暂无我方回复。`,
       dueIso: new Date(Date.now() + 2 * 3600_000).toISOString(),
       targetConnector: 'reminders',
     },
@@ -1969,10 +2069,12 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
   }
 
   async function applyAutoPolicies(proposals = [], record = () => {}) {
+    const radarAutoSync = connectors?.status?.()?.missedReplyRadar?.autoSyncExternal === true;
     const connState = connectors?.status?.()?.connectors || {};
     const autoResults = [];
     for (const prop of proposals) {
       if (prop.status !== 'pending' && prop.status !== 'progressing') continue;
+      if (prop.payload?.radarType === 'missed_reply' && !radarAutoSync) continue;
       const targetConnector = prop.payload?.targetConnector
         || (prop.kind === 'calendar_event' ? 'calendar' : (prop.kind === 'note_digest' || prop.kind === 'meeting_briefing' || prop.kind === 'conflict_alert') ? 'notes' : 'reminders');
       const policy = connState[targetConnector];
@@ -2244,8 +2346,7 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
 
         async function runMissedReplyPass() {
           if (backfill) return { insertedMissed: [], resolvedMissed: 0 };
-          const radarCfg = connectors.status()?.missedReplyRadar || { enabled: true, thresholdHours: 2, includeGroupsMentioned: true };
-          if (radarCfg.enabled === false) return { insertedMissed: [], resolvedMissed: 0 };
+          const radarCfg = connectors.status()?.missedReplyRadar || { enabled: true, mode: 'precision', thresholdHours: 2, maxAgeHours: 24, includeGroupsMentioned: true, requirePriorInteraction: true, aiVerify: true };
           const threadByKey = new Map(threads.map((t) => [`${t.provider}:${t.chatId}`, t]));
           let resolvedMissed = 0;
           for (const prop of catalog) {
@@ -2283,18 +2384,66 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
               Object.assign(prop, updated);
             }
           }
-          const hits = detectMissedRepliesFromThreads(threads, {
+          if (radarCfg.enabled === false) {
+            await assistantStore.saveScanBacklog?.('missed_reply_digest_v1', { updatedAt: nowSec, items: [] }).catch(() => {});
+            return { insertedMissed: [], resolvedMissed };
+          }
+          const mutedChatKeys = new Set((radarCfg.mutedChats || []).map((item) => item.key));
+          const whitelistChatKeys = new Set((radarCfg.whitelistChats || []).map((item) => item.key));
+          const priorInteractedChatKeys = new Set();
+          for (const p of catalog) {
+            for (const ev of p.evidence || []) {
+              if (ev.fromMe && ev.provider && ev.chatId) priorInteractedChatKeys.add(`${ev.provider}:${ev.chatId}`);
+            }
+          }
+          const rawHits = detectMissedRepliesFromThreads(threads, {
             nowSec,
             thresholdHours: radarCfg.thresholdHours || 2,
+            maxAgeHours: radarCfg.maxAgeHours || 24,
             includeGroupsMentioned: radarCfg.includeGroupsMentioned !== false,
+            requirePriorInteraction: radarCfg.requirePriorInteraction !== false,
+            mode: radarCfg.mode || 'precision',
+            mutedChatKeys,
+            whitelistChatKeys,
+            priorInteractedChatKeys,
+            maxCandidates: 8,
           });
+          const uncoveredHits = [];
+          for (const hit of rawHits) {
+            const probe = { dedupKey: `missedreply:${hit.provider}:${hit.chatId}:${hit.message.id}`, evidence: [{ provider: hit.provider, chatId: hit.chatId, id: hit.message.id }] };
+            const covered = catalog.some((p) => completable.has(p.status)
+              && shareChatIdentity(p, probe)
+              && (p.dedupKey === probe.dedupKey || shareExactEvidence(p, probe) || p.payload?.radarType === 'missed_reply'));
+            if (!covered) uncoveredHits.push(hit);
+          }
+          const verifiedHits = (radarCfg.aiVerify !== false && chosen?.tested && uncoveredHits.length)
+            ? await verifyMissedReplyCandidatesWithModel(uncoveredHits, { model: chosen, backupModel, modelStore, customPrompt, ignoredPatterns })
+            : uncoveredHits;
+
+          if (radarCfg.mode === 'digest') {
+            const digestItems = verifiedHits.slice(0, 6).map((hit) => {
+              const built = buildMissedReplyProposal(hit);
+              return {
+                provider: hit.provider,
+                chatId: hit.chatId,
+                chatName: hit.chatName,
+                sender: hit.message?.senderName || hit.chatName,
+                title: built.title,
+                waitingHours: hit.ageHours,
+                waitingSince: hit.waitingSince,
+                snippet: clampMessageForPrompt(hit.message?.body || '', 80),
+              };
+            });
+            await assistantStore.saveScanBacklog?.('missed_reply_digest_v1', { updatedAt: nowSec, items: digestItems }).catch(() => {});
+            return { insertedMissed: [], resolvedMissed, digestItems };
+          }
+          await assistantStore.saveScanBacklog?.('missed_reply_digest_v1', { updatedAt: nowSec, items: [] }).catch(() => {});
+
           const pendingToInsert = [];
-          for (const hit of hits) {
+          for (const hit of verifiedHits) {
             const cand = buildMissedReplyProposal(hit);
-            const covered = [...catalog, ...pendingToInsert].some((p) => completable.has(p.status)
-              && shareChatIdentity(p, cand)
-              && (p.dedupKey === cand.dedupKey || shareExactEvidence(p, cand) || p.payload?.radarType === 'missed_reply'));
-            if (!covered) pendingToInsert.push(cand);
+            const dup = pendingToInsert.some((p) => shareChatIdentity(p, cand));
+            if (!dup) pendingToInsert.push(cand);
           }
           if (!pendingToInsert.length) return { insertedMissed: [], resolvedMissed };
           const { inserted: insertedMissed } = await assistantStore.upsertProposals(pendingToInsert);
@@ -3252,31 +3401,62 @@ function createProactiveEngine({ assistantStore, connectors, modelStore, searchI
     return { ok: true, proposal: updated };
   }
 
-  async function dismissProposal(id, { reason = '', blacklistChat = false } = {}) {
+  async function dismissProposal(id, { reason = '', blacklistChat = false, muteMissedReplyChat = false } = {}) {
     const prop = await assistantStore.getProposal(id);
     if (!prop) throw new Error('找不到该事件。');
     await assistantStore.recordIgnoredPattern({ title: prop.title, reason: reason || prop.payload?.analysisReason || '' });
-    if (blacklistChat) {
-      const seen = new Set();
-      for (const ev of prop.evidence || []) {
-        if (!ev.provider || !ev.chatId) continue;
-        const k = `${ev.provider}:${ev.chatId}`;
-        if (seen.has(k)) continue;
-        seen.add(k);
-        connectors?.updatePreferences?.({ blacklistAdd: { provider: ev.provider, chatId: ev.chatId, chatName: ev.chatName } });
-      }
+    const chatEntries = [];
+    const seen = new Set();
+    for (const ev of prop.evidence || []) {
+      if (!ev.provider || !ev.chatId) continue;
+      const k = `${ev.provider}:${ev.chatId}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      chatEntries.push({ provider: ev.provider, chatId: ev.chatId, chatName: ev.chatName || ev.chatId });
+    }
+    if (blacklistChat && chatEntries.length) {
+      connectors?.updatePreferences?.({ blacklistAdd: chatEntries });
       await dismissProposalsForChats([...seen]);
+    }
+    const autoMutedChats = [];
+    const isMissedReply = prop.payload?.radarType === 'missed_reply';
+    if (!blacklistChat && chatEntries.length && (muteMissedReplyChat || isMissedReply)) {
+      if (muteMissedReplyChat) {
+        connectors?.updatePreferences?.({
+          missedReplyRadar: {
+            muteAdd: chatEntries.map((item) => ({ ...item, reason: reason || '用户手动静默该会话的待回复提醒' })),
+          },
+        });
+        autoMutedChats.push(...chatEntries);
+        await dismissProposalsForChats([...seen], { missedReplyOnly: true });
+      } else {
+        const counts = (await assistantStore.getScanBacklog?.('missed_reply_dismiss_counts_v1').catch(() => null)) || {};
+        const toMute = [];
+        for (const item of chatEntries) {
+          const k = `${item.provider}:${item.chatId}`;
+          const nextCount = Number(counts[k] || 0) + 1;
+          counts[k] = nextCount;
+          if (nextCount >= 2) toMute.push({ ...item, reason: '连续忽略 2 次未回复提醒，已自动静默' });
+        }
+        await assistantStore.saveScanBacklog?.('missed_reply_dismiss_counts_v1', counts).catch(() => {});
+        if (toMute.length) {
+          connectors?.updatePreferences?.({ missedReplyRadar: { muteAdd: toMute } });
+          autoMutedChats.push(...toMute);
+          await dismissProposalsForChats(toMute.map((item) => `${item.provider}:${item.chatId}`), { missedReplyOnly: true });
+        }
+      }
     }
     const updated = await assistantStore.updateProposal(id, { status: 'dismissed' });
     notify?.({ type: 'proposal-updated', proposal: updated });
-    return { ok: true, proposal: updated, connectors: connectors?.status?.() };
+    return { ok: true, proposal: updated, autoMutedChats, connectors: connectors?.status?.() };
   }
 
-  async function dismissProposalsForChats(keys = []) {
+  async function dismissProposalsForChats(keys = [], { missedReplyOnly = false } = {}) {
     if (!keys.length) return;
     const keySet = new Set(keys);
     const allOpen = await assistantStore.listProposals({ status: 'pending', limit: 200 });
     for (const p of allOpen) {
+      if (missedReplyOnly && p.payload?.radarType !== 'missed_reply') continue;
       if ((p.evidence || []).some((e) => keySet.has(`${e.provider}:${e.chatId}`))) {
         await assistantStore.updateProposal(p.id, { status: 'dismissed' });
       }
@@ -3509,6 +3689,8 @@ module.exports = {
   chunkBucketForModel,
   detectOpenLoopsFromThreads,
   detectMissedRepliesFromThreads,
+  isSystemOrServiceChat,
+  verifyMissedReplyCandidatesWithModel,
   buildMissedReplyProposal,
   buildRuleProposals,
   createProactiveEngine,

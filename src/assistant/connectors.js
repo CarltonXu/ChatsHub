@@ -8,6 +8,7 @@ const { execFile } = require('node:child_process');
 
 const CONNECTOR_IDS = ['calendar', 'reminders', 'notes', 'markdown', 'ics', 'webhook'];
 const CONNECTOR_MODES = ['approval', 'auto_high_confidence', 'manual'];
+const MISSED_REPLY_MODES = ['precision', 'digest', 'whitelist'];
 
 const LEGACY_DEFAULT_CUSTOM_PROMPT = '重点关注真实的工作任务、项目排期、合同报价变更、客户跟进、以及需要我本人回复或承诺交付的事项。群内日常闲聊、玩笑、抢红包、拼单、纯表情互动以及寒暄请全部忽略，不要作为待办。';
 const DEFAULT_CUSTOM_PROMPT = [
@@ -26,8 +27,15 @@ const DEFAULT_CONFIG = () => ({
   blacklist: [],
   missedReplyRadar: {
     enabled: true,
+    mode: 'precision',
     thresholdHours: 2,
+    maxAgeHours: 24,
     includeGroupsMentioned: true,
+    requirePriorInteraction: true,
+    aiVerify: true,
+    autoSyncExternal: false,
+    mutedChats: [],
+    whitelistChats: [],
   },
   briefingSchedule: {
     morningEnabled: false,
@@ -363,6 +371,50 @@ function detectWebhookFormat(url, explicit = 'auto') {
   return 'json';
 }
 
+function mergeChatScopeEntries(existing = [], additions = [], { max = 200, withReason = false, providers = ['wechat', 'whatsapp', 'mail'] } = {}) {
+  const list = Array.isArray(existing) ? existing.map((item) => ({ ...item })) : [];
+  const keys = new Set(list.map((item) => item.key));
+  const batch = Array.isArray(additions) ? additions.slice(0, max) : [additions];
+  for (const item of batch) {
+    if (list.length >= max) break;
+    if (!providers.includes(item?.provider) || typeof item.chatId !== 'string' || !item.chatId || item.chatId.length > 256) continue;
+    const key = `${item.provider}:${item.chatId}`;
+    if (keys.has(key)) continue;
+    keys.add(key);
+    list.unshift({
+      key,
+      provider: item.provider,
+      chatId: item.chatId,
+      chatName: String(item.chatName || item.chatId).slice(0, 120),
+      addedAt: Number(item.addedAt || item.mutedAt || Date.now()),
+      ...(withReason && item.reason ? { reason: String(item.reason).slice(0, 160) } : {}),
+    });
+  }
+  return list.slice(0, max);
+}
+
+function normalizeMissedReplyRadar(raw = {}) {
+  const r = raw && typeof raw === 'object' ? raw : {};
+  const mutedChats = mergeChatScopeEntries([], Array.isArray(r.mutedChats) ? [...r.mutedChats].reverse() : [], { max: 300, withReason: true });
+  const whitelistChats = mergeChatScopeEntries([], Array.isArray(r.whitelistChats) ? [...r.whitelistChats].reverse() : [], { max: 200 });
+  return {
+    enabled: r.enabled !== false,
+    mode: MISSED_REPLY_MODES.includes(r.mode) ? r.mode : 'precision',
+    thresholdHours: Number.isFinite(Number(r.thresholdHours))
+      ? Math.max(1, Math.min(72, Math.round(Number(r.thresholdHours))))
+      : 2,
+    maxAgeHours: Number.isFinite(Number(r.maxAgeHours))
+      ? Math.max(6, Math.min(72, Math.round(Number(r.maxAgeHours))))
+      : 24,
+    includeGroupsMentioned: r.includeGroupsMentioned !== false,
+    requirePriorInteraction: r.requirePriorInteraction !== false,
+    aiVerify: r.aiVerify !== false,
+    autoSyncExternal: r.autoSyncExternal === true,
+    mutedChats,
+    whitelistChats,
+  };
+}
+
 function normalizeClockString(raw, fallback) {
   const m = String(raw || '').trim().match(/^(\d{1,2}):(\d{2})$/);
   if (!m) return fallback;
@@ -484,13 +536,7 @@ function createConnectorManager(configFile, { platform = process.platform, runSc
       };
     }
     if (raw.missedReplyRadar && typeof raw.missedReplyRadar === 'object') {
-      base.missedReplyRadar = {
-        enabled: raw.missedReplyRadar.enabled !== false,
-        thresholdHours: Number.isFinite(Number(raw.missedReplyRadar.thresholdHours))
-          ? Math.max(1, Math.min(72, Math.round(Number(raw.missedReplyRadar.thresholdHours))))
-          : 2,
-        includeGroupsMentioned: raw.missedReplyRadar.includeGroupsMentioned !== false,
-      };
+      base.missedReplyRadar = normalizeMissedReplyRadar(raw.missedReplyRadar);
     }
     if (raw.briefingSchedule && typeof raw.briefingSchedule === 'object') {
       const bs = raw.briefingSchedule;
@@ -549,7 +595,11 @@ function createConnectorManager(configFile, { platform = process.platform, runSc
       customPrompt: state.customPrompt,
       defaultCustomPrompt: DEFAULT_CUSTOM_PROMPT,
       blacklist: state.blacklist,
-      missedReplyRadar: { ...state.missedReplyRadar },
+      missedReplyRadar: {
+        ...state.missedReplyRadar,
+        mutedChats: (state.missedReplyRadar.mutedChats || []).map((x) => ({ ...x })),
+        whitelistChats: (state.missedReplyRadar.whitelistChats || []).map((x) => ({ ...x })),
+      },
       briefingSchedule: {
         ...state.briefingSchedule,
         channels: { ...state.briefingSchedule.channels },
@@ -584,16 +634,9 @@ function createConnectorManager(configFile, { platform = process.platform, runSc
     if (typeof patch.customPrompt === 'string') {
       state.customPrompt = patch.customPrompt.trim().slice(0, 1200) || DEFAULT_CUSTOM_PROMPT;
     }
-    const additions = Array.isArray(patch.blacklistAdd) ? patch.blacklistAdd.slice(0, 200) : [patch.blacklistAdd];
-    const keys = new Set(state.blacklist.map((item) => item.key));
-    for (const item of additions) {
-      if (state.blacklist.length >= 200) break;
-      if (!['wechat', 'whatsapp'].includes(item?.provider) || typeof item.chatId !== 'string' || !item.chatId || item.chatId.length > 256) continue;
-      const key = `${item.provider}:${item.chatId}`;
-      if (keys.has(key)) continue;
-      keys.add(key);
-      state.blacklist.unshift({ key, provider: item.provider, chatId: item.chatId,
-        chatName: String(item.chatName || item.chatId).slice(0, 120), addedAt: Date.now() });
+    const blAdditions = Array.isArray(patch.blacklistAdd) ? patch.blacklistAdd : (patch.blacklistAdd ? [patch.blacklistAdd] : []);
+    if (blAdditions.length) {
+      state.blacklist = mergeChatScopeEntries(state.blacklist, blAdditions, { max: 200, providers: ['wechat', 'whatsapp'] });
     }
     if (typeof patch.blacklistRemoveKey === 'string') {
       state.blacklist = state.blacklist.filter((b) => b.key !== patch.blacklistRemoveKey);
@@ -610,12 +653,36 @@ function createConnectorManager(configFile, { platform = process.platform, runSc
       }
     }
     if (patch.missedReplyRadar && typeof patch.missedReplyRadar === 'object') {
-      if (typeof patch.missedReplyRadar.enabled === 'boolean') state.missedReplyRadar.enabled = patch.missedReplyRadar.enabled;
-      if (Number.isFinite(Number(patch.missedReplyRadar.thresholdHours))) {
-        state.missedReplyRadar.thresholdHours = Math.max(1, Math.min(72, Math.round(Number(patch.missedReplyRadar.thresholdHours))));
+      const r = patch.missedReplyRadar;
+      if (typeof r.enabled === 'boolean') state.missedReplyRadar.enabled = r.enabled;
+      if (MISSED_REPLY_MODES.includes(r.mode)) state.missedReplyRadar.mode = r.mode;
+      if (Number.isFinite(Number(r.thresholdHours))) {
+        state.missedReplyRadar.thresholdHours = Math.max(1, Math.min(72, Math.round(Number(r.thresholdHours))));
       }
-      if (typeof patch.missedReplyRadar.includeGroupsMentioned === 'boolean') {
-        state.missedReplyRadar.includeGroupsMentioned = patch.missedReplyRadar.includeGroupsMentioned;
+      if (Number.isFinite(Number(r.maxAgeHours))) {
+        state.missedReplyRadar.maxAgeHours = Math.max(6, Math.min(72, Math.round(Number(r.maxAgeHours))));
+      }
+      if (typeof r.includeGroupsMentioned === 'boolean') state.missedReplyRadar.includeGroupsMentioned = r.includeGroupsMentioned;
+      if (typeof r.requirePriorInteraction === 'boolean') state.missedReplyRadar.requirePriorInteraction = r.requirePriorInteraction;
+      if (typeof r.aiVerify === 'boolean') state.missedReplyRadar.aiVerify = r.aiVerify;
+      if (typeof r.autoSyncExternal === 'boolean') state.missedReplyRadar.autoSyncExternal = r.autoSyncExternal;
+      if (Array.isArray(r.mutedChats)) {
+        state.missedReplyRadar.mutedChats = normalizeMissedReplyRadar({ mutedChats: r.mutedChats }).mutedChats;
+      }
+      if (r.muteAdd) {
+        state.missedReplyRadar.mutedChats = mergeChatScopeEntries(state.missedReplyRadar.mutedChats, r.muteAdd, { max: 300, withReason: true });
+      }
+      if (typeof r.muteRemoveKey === 'string') {
+        state.missedReplyRadar.mutedChats = (state.missedReplyRadar.mutedChats || []).filter((item) => item.key !== r.muteRemoveKey);
+      }
+      if (Array.isArray(r.whitelistChats)) {
+        state.missedReplyRadar.whitelistChats = normalizeMissedReplyRadar({ whitelistChats: r.whitelistChats }).whitelistChats;
+      }
+      if (r.whitelistAdd) {
+        state.missedReplyRadar.whitelistChats = mergeChatScopeEntries(state.missedReplyRadar.whitelistChats, r.whitelistAdd, { max: 200 });
+      }
+      if (typeof r.whitelistRemoveKey === 'string') {
+        state.missedReplyRadar.whitelistChats = (state.missedReplyRadar.whitelistChats || []).filter((item) => item.key !== r.whitelistRemoveKey);
       }
     }
     if (patch.briefingSchedule && typeof patch.briefingSchedule === 'object') {
@@ -995,6 +1062,8 @@ function createConnectorManager(configFile, { platform = process.platform, runSc
   return {
     status,
     isBlacklisted,
+    isMissedReplyMuted: (provider, chatId) => (state.missedReplyRadar.mutedChats || []).some((b) => b.key === `${provider}:${chatId}`),
+    isMissedReplyWhitelisted: (provider, chatId) => (state.missedReplyRadar.whitelistChats || []).some((b) => b.key === `${provider}:${chatId}`),
     updatePreferences,
     authorize,
     execute,
@@ -1037,6 +1106,7 @@ function connectorLabel(id) {
 module.exports = {
   CONNECTOR_IDS,
   CONNECTOR_MODES,
+  MISSED_REPLY_MODES,
   DEFAULT_CUSTOM_PROMPT,
   connectorLabel,
   textToNotesHtml,
