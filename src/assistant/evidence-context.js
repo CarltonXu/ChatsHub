@@ -19,6 +19,7 @@ function summarizeMessageShape(msg, targetId) {
   const quoteSender = msg.quote?.senderName || msg.quote?.sender || '';
   return {
     id: String(msg.id || ''),
+    senderId: typeof msg.senderId === 'string' ? msg.senderId : (typeof msg.author === 'string' ? msg.author : ''),
     senderName: msg.fromMe ? '我' : String(msg.senderName || msg.sender || msg.senderNumber || '成员').slice(0, 80),
     senderNumber: typeof msg.senderNumber === 'string' ? msg.senderNumber : '',
     avatarUrl: typeof msg.avatarUrl === 'string' ? msg.avatarUrl : '',
@@ -316,7 +317,8 @@ async function resolveEvidenceContext({ input, getBound, sourceIdForConnection, 
     provider,
     chatId,
     chatName: liveRes.chat?.name || input?.chatName || chatId,
-    isGroup: !!(liveRes.chat?.isGroup ?? String(chatId).endsWith('@chatroom') ?? String(chatId).endsWith('@g.us')),
+    chatAvatarUrl: liveRes.chat?.avatarUrl || (Array.isArray(liveRes.chat?.avatarUrls) ? liveRes.chat.avatarUrls[0] : '') || '',
+    isGroup: !!(liveRes.chat?.isGroup ?? (String(chatId).endsWith('@chatroom') || String(chatId).endsWith('@g.us'))),
     currentConnection: account.currentConnection,
     currentSourceId: account.currentSourceId,
     beforeCount: before,

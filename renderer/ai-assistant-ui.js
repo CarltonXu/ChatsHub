@@ -232,7 +232,9 @@
   function closeEvidenceContextDrawer() {
     contextDrawerState = { open: false, proposalId: '', ev: null, before: 8, after: 8, reqSeq: contextDrawerState.reqSeq + 1, loading: false, data: null };
     const drawer = byId('assistantContextDrawer');
+    const backdrop = byId('assistantContextBackdrop');
     if (drawer) drawer.hidden = true;
+    if (backdrop) backdrop.hidden = true;
     const listEl = byId('inspectorEvidenceList');
     if (listEl?.querySelectorAll) {
       for (const node of listEl.querySelectorAll('.timeline-node.is-context-active')) {
@@ -241,12 +243,36 @@
     }
   }
 
+  function resolveDrawerSenderAvatar(msg, ev, data) {
+    const sender = msg.senderName || (msg.fromMe ? '我' : '成员');
+    let url = msg.avatarUrl || '';
+    if (!url && msg.fromMe) {
+      if (ev.provider === 'wechat' && typeof window.wechatSidebarAccount === 'function') {
+        url = window.wechatSidebarAccount()?.profile?.avatarUrl || '';
+      } else if (ev.provider === 'whatsapp' && typeof latestStatus !== 'undefined') {
+        url = latestStatus?.me?.avatarUrl || '';
+      }
+    } else if (!url && !msg.fromMe && ev.chatId && !data?.isGroup && !/@(?:chatroom|g\.us)$/.test(ev.chatId)) {
+      const lookup = ev.provider === 'wechat' ? window.lookupWxChatAvatar : window.lookupWaChatAvatar;
+      const found = typeof lookup === 'function' ? lookup(ev.chatId) : null;
+      url = Array.isArray(found) ? '' : (found || '');
+    }
+    const key = msg.senderId || `${ev.provider || ''}:${ev.chatId || ''}:${sender}`;
+    return { sender, url, key };
+  }
+
   function renderEvidenceContextDrawer() {
     const drawer = byId('assistantContextDrawer');
+    const backdrop = byId('assistantContextBackdrop');
     if (!drawer) return;
     drawer.hidden = !contextDrawerState.open;
+    if (backdrop) {
+      backdrop.hidden = !contextDrawerState.open;
+      backdrop.onclick = () => closeEvidenceContextDrawer();
+    }
     if (!contextDrawerState.open) return;
 
+    const avatarHeaderEl = byId('assistantContextAvatar');
     const providerEl = byId('assistantContextProvider');
     const chatEl = byId('assistantContextChatName');
     const subEl = byId('assistantContextSubtitle');
@@ -258,13 +284,25 @@
     const data = contextDrawerState.data;
 
     if (closeBtn) closeBtn.onclick = () => closeEvidenceContextDrawer();
+    const displayChatName = data?.chatName || ev.chatName || ev.chatId || '会话上下文';
+    if (avatarHeaderEl) {
+      const lookup = ev.provider === 'wechat' ? window.lookupWxChatAvatar : window.lookupWaChatAvatar;
+      const cached = ev.chatId && typeof lookup === 'function' ? lookup(ev.chatId) : null;
+      const headerPhoto = data?.chatAvatarUrl || cached || null;
+      const isGrp = data?.isGroup ?? /@(?:chatroom|g\.us)$/.test(ev.chatId || '');
+      if (typeof window.setAvatar === 'function') {
+        window.setAvatar(avatarHeaderEl, displayChatName, headerPhoto, isGrp, ev.chatId || displayChatName);
+      } else {
+        avatarHeaderEl.textContent = displayChatName.slice(0, 1) || '聊';
+      }
+    }
     if (providerEl) {
       const isWx = ev.provider === 'wechat';
       const isWa = ev.provider === 'whatsapp';
       providerEl.className = `timeline-chat-pill ${isWx ? 'is-wx' : isWa ? 'is-wa' : ''}`.trim();
       providerEl.textContent = isWx ? '微信' : isWa ? 'WhatsApp' : '工作台';
     }
-    if (chatEl) chatEl.textContent = data?.chatName || ev.chatName || ev.chatId || '会话上下文';
+    if (chatEl) chatEl.textContent = displayChatName;
 
     if (contextDrawerState.loading) {
       if (subEl) subEl.textContent = `正在读取目标消息前后 ${contextDrawerState.before} 条上下文…`;
@@ -330,51 +368,82 @@
     }
 
     let targetNode = null;
+    let prevDayKey = '';
     for (const msg of messages) {
+      const dayKey = msg.timestamp ? toLocalDayKey(msg.timestamp * 1000) : '';
+      if (dayKey && dayKey !== prevDayKey) {
+        prevDayKey = dayKey;
+        const dayChip = document.createElement('div');
+        dayChip.className = 'message-day';
+        dayChip.textContent = formatTimelineDayLabel(dayKey);
+        frag.append(dayChip);
+      }
+
       const item = document.createElement('article');
-      item.className = `context-drawer-msg${msg.fromMe ? ' is-me' : ''}${msg.isTarget ? ' is-target' : ''}`;
+      item.className = `msg${msg.fromMe ? ' me' : ''}${msg.isTarget ? ' is-date-jump-target' : ''}`;
       if (msg.id) item.dataset.messageId = msg.id;
 
+      const avatar = document.createElement('span');
+      avatar.className = 'message-avatar';
+      avatar.setAttribute('aria-hidden', 'true');
+      const { sender, url, key } = resolveDrawerSenderAvatar(msg, ev, data);
+      renderTimelineAvatar(avatar, sender, url, key);
+
+      const content = document.createElement('div');
+      content.className = 'message-content';
+
       const head = document.createElement('div');
-      head.className = 'context-drawer-msg-head';
-      const sender = document.createElement('strong');
-      sender.textContent = msg.senderName || (msg.fromMe ? '我' : '成员');
-      head.append(sender);
+      head.className = 'message-header';
+      const senderSpan = document.createElement('span');
+      senderSpan.textContent = sender;
+      head.append(senderSpan);
+      if (msg.timestamp) {
+        const d = new Date(msg.timestamp * 1000);
+        const t = document.createElement('time');
+        t.className = 'message-meta-time';
+        if (Number.isFinite(d.valueOf())) {
+          t.dateTime = d.toISOString();
+          t.textContent = typeof threadClockLabel === 'function'
+            ? threadClockLabel(d)
+            : d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
+        }
+        head.append(t);
+      }
       if (msg.isTarget) {
         const badge = document.createElement('span');
         badge.className = 'context-drawer-target-pill';
         badge.textContent = '当前溯源';
         head.append(badge);
       }
-      if (msg.timestamp) {
-        const t = document.createElement('time');
-        t.textContent = formatShortTime(msg.timestamp);
-        head.append(t);
-      }
-      item.append(head);
+
+      const bubble = document.createElement('div');
+      bubble.className = 'message-bubble';
 
       if (msg.quoteText) {
-        const q = document.createElement('p');
-        q.className = 'context-drawer-msg-quote';
+        const q = document.createElement('blockquote');
+        q.className = 'context-drawer-quote';
         q.textContent = `${msg.quoteSender ? `${msg.quoteSender}：` : ''}${msg.quoteText}`;
-        item.append(q);
+        bubble.append(q);
       }
 
-      const body = document.createElement('p');
-      body.className = 'context-drawer-msg-body';
+      const body = document.createElement('div');
       if (msg.body) {
+        body.className = 'body';
         body.textContent = msg.body;
       } else if (msg.attachmentName) {
-        body.className = 'context-drawer-msg-media';
+        body.className = 'msg-media';
         body.textContent = `[文件] ${msg.attachmentName}`;
       } else if (msg.hasMedia) {
-        body.className = 'context-drawer-msg-media';
+        body.className = 'msg-media';
         body.textContent = msg.type === 'image' ? '[图片]' : msg.type === 'video' ? '[视频]' : msg.type === 'audio' ? '[语音]' : '[媒体消息]';
       } else {
-        body.className = 'context-drawer-msg-media';
+        body.className = 'msg-media';
         body.textContent = '[非文本消息]';
       }
-      item.append(body);
+      bubble.append(body);
+
+      content.append(head, bubble);
+      item.append(avatar, content);
 
       if (msg.isTarget) targetNode = item;
       frag.append(item);
@@ -1154,7 +1223,7 @@
         bodyWrap.className = 'timeline-node-body';
         bodyWrap.setAttribute('role', 'button');
         bodyWrap.tabIndex = 0;
-        bodyWrap.title = '点击在左侧抽屉查看上下聊天记录（支持跳转原会话）';
+        bodyWrap.title = '点击从右侧滑出查看上下聊天记录（支持跳转原会话）';
         const bodyEl = document.createElement('p');
         bodyEl.textContent = ev.text || '';
         bodyWrap.append(bodyEl);

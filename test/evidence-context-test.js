@@ -134,7 +134,7 @@ test('resolveEvidenceContext rejects cross-account jump and falls back to saved 
   assert.match(fallbackCtx.note, /避免串号/);
 });
 
-test('ai-assistant-ui opens left-to-right context drawer on timeline click and jumps using refreshed connection', async () => {
+test('ai-assistant-ui opens right-to-left context drawer with native left/right chat bubbles and avatars', async () => {
   const source = fs.readFileSync(require.resolve('../renderer/ai-assistant-ui'), 'utf8');
 
   function makeNode(tag = 'div', cls = '') {
@@ -195,11 +195,13 @@ test('ai-assistant-ui opens left-to-right context drawer on timeline click and j
   };
   for (const id of [
     'page-assistant', 'assistantProposalsList', 'assistantMatterInspector', 'assistantEmptyInspector',
-    'inspectorEvidenceList', 'assistantContextDrawer', 'assistantContextProvider', 'assistantContextChatName',
-    'assistantContextSubtitle', 'btnContextOpenChat', 'btnContextClose', 'assistantContextBanner', 'assistantContextBody',
+    'inspectorEvidenceList', 'assistantContextBackdrop', 'assistantContextDrawer', 'assistantContextAvatar',
+    'assistantContextProvider', 'assistantContextChatName', 'assistantContextSubtitle',
+    'btnContextOpenChat', 'btnContextClose', 'assistantContextBanner', 'assistantContextBody',
     'inspectorFooterActions', 'assistantInspectorScroll',
   ]) byId(id);
   byId('assistantContextDrawer').hidden = true;
+  byId('assistantContextBackdrop').hidden = true;
 
   let openedWechatHit = null;
   let notified = '';
@@ -229,6 +231,7 @@ test('ai-assistant-ui opens left-to-right context drawer on timeline click and j
         provider: 'wechat',
         chatId: input.chatId,
         chatName: '华为云群',
+        isGroup: true,
         currentConnection: 'fresh-new-conn',
         beforeCount: input.before,
         afterCount: input.after,
@@ -277,19 +280,32 @@ test('ai-assistant-ui opens left-to-right context drawer on timeline click and j
 
   const evidenceNodes = byId('inspectorEvidenceList').children.filter((n) => n.classList?.contains('timeline-node'));
   assert.equal(evidenceNodes.length, 1);
-  // First click inside timeline card triggers context drawer (metaLine + bodyWrap -> bodyWrap is child[1] inside card child[1])
   const card = evidenceNodes[0].children[1];
   const bodyWrap = card.children[1];
   await bodyWrap.onclick();
 
   assert.equal(byId('assistantContextDrawer').hidden, false);
+  assert.equal(byId('assistantContextBackdrop').hidden, false);
   assert.equal(byId('assistantContextChatName').textContent, '华为云群');
   assert.equal(byId('btnContextOpenChat').hidden, false);
-  // Body contains load-before button + 3 message bubbles
-  assert.equal(byId('assistantContextBody').children.length, 4);
-  const targetMsgEl = byId('assistantContextBody').children.find((n) => n.classList?.contains('is-target'));
-  assert.ok(targetMsgEl && targetMsgEl.scrollIntoViewCalled);
 
+  const msgEls = byId('assistantContextBody').children.filter((n) => n.classList?.contains('msg'));
+  assert.equal(msgEls.length, 3);
+  assert.equal(msgEls[0].classList.contains('me'), false);
+  assert.equal(msgEls[1].classList.contains('is-date-jump-target'), true);
+  assert.equal(msgEls[1].scrollIntoViewCalled, true);
+  assert.equal(msgEls[2].classList.contains('me'), true);
+  // Each msg has .message-avatar + .message-content
+  assert.ok(msgEls[0].children.some((c) => c.classList?.contains('message-avatar')));
+  assert.ok(msgEls[2].children.some((c) => c.classList?.contains('message-content')));
+
+  // Backdrop click closes drawer cleanly
+  byId('assistantContextBackdrop').onclick();
+  assert.equal(byId('assistantContextDrawer').hidden, true);
+  assert.equal(byId('assistantContextBackdrop').hidden, true);
+
+  // Reopen and jump via refreshed connection
+  await bodyWrap.onclick();
   await byId('btnContextOpenChat').onclick();
   assert.equal(notified, '');
   assert.equal(openedWechatHit.connection, 'fresh-new-conn');
