@@ -5,7 +5,6 @@ const SCHEMA_VERSION = 'chatshub.profile.v1';
 async function exportProfileBundle({ connectors, assistantStore, modelStore, backupPlans = [] } = {}) {
   const conn = connectors?.status?.() || {};
   const subscriptions = assistantStore?.listSubscriptions ? await assistantStore.listSubscriptions().catch(() => []) : [];
-  const projects = assistantStore?.listProjects ? await assistantStore.listProjects().catch(() => []) : [];
   const modelList = modelStore?.list ? modelStore.list() : { models: [] };
 
   return {
@@ -44,9 +43,6 @@ async function exportProfileBundle({ connectors, assistantStore, modelStore, bac
     subscriptions: subscriptions.map(({ kind, keyword, provider, chatId, chatName, enabled }) => ({
       kind, keyword, provider, chatId, chatName, enabled: enabled !== false,
     })),
-    projects: projects.map(({ name, client, keywords, chatKeys, notes, status }) => ({
-      name, client, keywords, chatKeys, notes, status,
-    })),
     modelsMeta: (modelList.models || []).map(({ name, type, base, model, protocol, agentKind, agentCommand }) => ({
       name, type, base, model, protocol, ...(agentKind ? { agentKind, agentCommand } : {}),
     })),
@@ -68,7 +64,6 @@ async function importProfileBundle(raw, { connectors, assistantStore } = {}) {
     rulesUpdated: false,
     blacklistAdded: 0,
     subscriptionsAdded: 0,
-    projectsAdded: 0,
   };
   if (raw.assistant && typeof raw.assistant === 'object' && connectors?.updatePreferences) {
     const a = raw.assistant;
@@ -93,15 +88,6 @@ async function importProfileBundle(raw, { connectors, assistantStore } = {}) {
       if (!sub || (!sub.keyword && !sub.chatId)) continue;
       await assistantStore.upsertSubscription(sub).catch(() => {});
       applied.subscriptionsAdded++;
-    }
-  }
-  if (Array.isArray(raw.projects) && assistantStore?.upsertProject) {
-    const existingNames = new Set((await assistantStore.listProjects().catch(() => [])).map((p) => p.name));
-    for (const proj of raw.projects.slice(0, 100)) {
-      if (!proj?.name || existingNames.has(proj.name)) continue;
-      await assistantStore.upsertProject(proj).catch(() => {});
-      existingNames.add(proj.name);
-      applied.projectsAdded++;
     }
   }
   return { ok: true, applied };

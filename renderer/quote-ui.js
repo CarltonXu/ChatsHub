@@ -81,7 +81,14 @@
     }
     activeMenu = menu;
 
-    const addItem = (label, glyph, handler) => {
+    const SVG_NS = 'http://www.w3.org/2000/svg';
+    const MENU_ICONS = {
+      locate: '<circle cx="12" cy="12" r="7"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3"/><circle cx="12" cy="12" r="2"/>',
+      view: '<path d="M2 12s3.5-6.5 10-6.5S22 12 22 12s-3.5 6.5-10 6.5S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>',
+      copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
+    };
+
+    const addItem = (label, iconKey, handler) => {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'quote-context-item';
@@ -89,7 +96,10 @@
       const icon = document.createElement('span');
       icon.className = 'quote-context-icon';
       icon.setAttribute('aria-hidden', 'true');
-      icon.textContent = glyph;
+      const svg = document.createElementNS(SVG_NS, 'svg');
+      svg.setAttribute('viewBox', '0 0 24 24');
+      svg.innerHTML = MENU_ICONS[iconKey] || MENU_ICONS.copy;
+      icon.appendChild(svg);
       const text = document.createElement('span');
       text.textContent = label;
       btn.append(icon, text);
@@ -101,17 +111,17 @@
       menu.appendChild(btn);
     };
 
-    addItem('定位到原始消息', 'Locate', () => onJump?.(quote, block));
+    addItem('定位到原始消息', 'locate', () => onJump?.(quote, block));
 
     const qType = quote?.type || 'text';
     if (['image', 'video', 'sticker'].includes(qType) && typeof onPreview === 'function') {
       const previewLabel = qType === 'video' ? '预览引用视频' : qType === 'sticker' ? '查看引用表情' : '查看引用图片';
-      addItem(previewLabel, 'View', () => onPreview(quote, block));
+      addItem(previewLabel, 'view', () => onPreview(quote, block));
     }
 
     const copyText = quote?.filename || quote?.text || '';
     if (copyText && typeof onCopy === 'function') {
-      addItem('复制引用内容', 'Copy', () => onCopy(copyText, quote));
+      addItem('复制引用内容', 'copy', () => onCopy(copyText, quote));
     }
 
     menu.hidden = false;

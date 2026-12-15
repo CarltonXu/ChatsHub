@@ -536,7 +536,18 @@
       document.body.appendChild(menu);
     }
 
-    const addItem = (label, glyph, handler) => {
+    const SVG_NS = 'http://www.w3.org/2000/svg';
+    const MENU_ICONS = {
+      copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
+      translate: '<path d="m5 8 6 6m-7 0 6-6 2-3M2 5h12M7 2h1"/><path d="m22 22-5-10-5 10m1.4-3h7.2"/>',
+      translateAll: '<rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M7 9h10M7 13h6m-6 4h4"/>',
+      select: '<rect x="3.5" y="3.5" width="17" height="17" rx="3.5"/><path d="m8.5 12 2.5 2.5 4.8-5"/>',
+      ai: '<path d="m12 3 1.9 4.7L18.5 9.5l-4.6 1.8L12 16l-1.9-4.7L5.5 9.5l4.6-1.8Z"/><path d="M19 16v4m-2-2h4"/>',
+      locate: '<circle cx="12" cy="12" r="7"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3"/><circle cx="12" cy="12" r="2"/>',
+      exportOne: '<path d="M12 3v12m0 0-4-4m4 4 4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>',
+    };
+
+    const addItem = (label, iconKey, handler) => {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'quote-context-item';
@@ -544,7 +555,10 @@
       const icon = document.createElement('span');
       icon.className = 'quote-context-icon';
       icon.setAttribute('aria-hidden', 'true');
-      icon.textContent = glyph;
+      const svg = document.createElementNS(SVG_NS, 'svg');
+      svg.setAttribute('viewBox', '0 0 24 24');
+      svg.innerHTML = MENU_ICONS[iconKey] || MENU_ICONS.copy;
+      icon.appendChild(svg);
       const text = document.createElement('span');
       text.textContent = label;
       btn.append(icon, text);
@@ -557,13 +571,13 @@
     };
 
     const copyContent = message.body || message.attachment?.name || message.filename || message.quote?.text || '';
-    if (copyContent && typeof onCopy === 'function') addItem('复制消息内容', '⎘', () => onCopy(message));
-    if (hasTranslatableText(message) && typeof onTranslate === 'function') addItem('中英互译此条', '译', () => onTranslate(message));
-    if (typeof onTranslateVisible === 'function') addItem('互译当前已加载消息', '文', () => onTranslateVisible());
-    if (typeof onMultiSelect === 'function') addItem('多选消息…', '☑', () => onMultiSelect(message));
-    if (typeof onAskAi === 'function') addItem('AI 总结/提问此消息', '✦', () => onAskAi(message));
-    if (message.quote && typeof onJumpQuote === 'function') addItem('定位引用原消息', '⌖', () => onJumpQuote(message.quote));
-    if (typeof onExport === 'function') addItem('导出此条消息', '⤓', () => onExport(message));
+    if (copyContent && typeof onCopy === 'function') addItem('复制消息内容', 'copy', () => onCopy(message));
+    if (hasTranslatableText(message) && typeof onTranslate === 'function') addItem('中英互译此条', 'translate', () => onTranslate(message));
+    if (typeof onTranslateVisible === 'function') addItem('互译当前已加载消息', 'translateAll', () => onTranslateVisible());
+    if (typeof onMultiSelect === 'function') addItem('多选消息…', 'select', () => onMultiSelect(message));
+    if (typeof onAskAi === 'function') addItem('AI 总结/提问此消息', 'ai', () => onAskAi(message));
+    if (message.quote && typeof onJumpQuote === 'function') addItem('定位引用原消息', 'locate', () => onJumpQuote(message.quote));
+    if (typeof onExport === 'function') addItem('导出此条消息', 'exportOne', () => onExport(message));
 
     if (!menu.children.length) return;
     menu.hidden = false;

@@ -204,6 +204,53 @@ function renderFailoverOverview(result) {
       void refreshAiTelemetry();
     };
   }
+  document.querySelectorAll?.('[data-models-tab]')?.forEach((btn) => {
+    btn.onclick = () => switchModelsSubtab(btn.dataset.modelsTab);
+  });
+  document.querySelectorAll?.('[data-telemetry-range]')?.forEach((btn) => {
+    btn.onclick = () => {
+      telemetryRange = btn.dataset.telemetryRange || '7d';
+      document.querySelectorAll?.('[data-telemetry-range]')?.forEach((b) => {
+        const active = b === btn;
+        b.classList?.toggle('is-active', active);
+        b.setAttribute?.('aria-pressed', String(active));
+      });
+      void refreshAiTelemetry();
+    };
+  });
+  document.querySelectorAll?.('[data-telemetry-metric]')?.forEach((btn) => {
+    btn.onclick = () => {
+      telemetryMetric = btn.dataset.telemetryMetric || 'calls';
+      document.querySelectorAll?.('[data-telemetry-metric]')?.forEach((b) => {
+        const active = b === btn;
+        b.classList?.toggle('is-active', active);
+        b.setAttribute?.('aria-pressed', String(active));
+      });
+      if (latestTelemetryData) renderTelemetryTrendChart(latestTelemetryData);
+    };
+  });
+  document.querySelectorAll?.('[data-telemetry-pie]')?.forEach((btn) => {
+    btn.onclick = () => {
+      telemetryPieDim = btn.dataset.telemetryPie || 'scene';
+      document.querySelectorAll?.('[data-telemetry-pie]')?.forEach((b) => {
+        const active = b === btn;
+        b.classList?.toggle('is-active', active);
+        b.setAttribute?.('aria-pressed', String(active));
+      });
+      if (latestTelemetryData) renderTelemetryPieChart(latestTelemetryData);
+    };
+  });
+  document.querySelectorAll?.('[data-telemetry-ev-filter]')?.forEach((btn) => {
+    btn.onclick = () => {
+      telemetryEventFilter = btn.dataset.telemetryEvFilter || 'all';
+      document.querySelectorAll?.('[data-telemetry-ev-filter]')?.forEach((b) => {
+        const active = b === btn;
+        b.classList?.toggle('is-active', active);
+        b.setAttribute?.('aria-pressed', String(active));
+      });
+      if (latestTelemetryData) renderTelemetryEvents(latestTelemetryData);
+    };
+  });
   if ($('aiBackupSelect')) {
     const candidates = models.filter((m) => m.tested && m.id !== defaultId);
     $('aiBackupSelect').replaceChildren(
@@ -239,45 +286,336 @@ function renderFailoverOverview(result) {
   }
 }
 
+let latestTelemetryData = null;
+let telemetryRange = '7d';
+let telemetryMetric = 'calls';
+let telemetryPieDim = 'scene';
+let telemetryEventFilter = 'all';
+const TELEMETRY_COLORS = ['#2563eb', '#059669', '#d97706', '#7c3aed', '#db2777', '#0891b2', '#64748b'];
+
+function switchModelsSubtab(tab = 'config') {
+  const safeTab = tab === 'telemetry' ? 'telemetry' : 'config';
+  document.querySelectorAll?.('[data-models-tab]')?.forEach((btn) => {
+    const active = btn.dataset.modelsTab === safeTab;
+    btn.classList?.toggle('is-active', active);
+    btn.setAttribute?.('aria-selected', String(active));
+  });
+  document.querySelectorAll?.('[data-models-panel]')?.forEach((panel) => {
+    panel.hidden = panel.dataset.modelsPanel !== safeTab;
+  });
+  if (safeTab === 'telemetry') void refreshAiTelemetry();
+}
+
+function fmtCompactNum(n) {
+  const v = Number(n || 0);
+  if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(1)}M`;
+  if (v >= 10_000) return `${(v / 1000).toFixed(1)}K`;
+  return v.toLocaleString('zh-CN');
+}
+
+function renderTelemetryTrendChart(data) {
+  const svg = $('telemetryTrendSvg');
+  const tip = $('telemetryTrendTooltip');
+  const cap = $('telemetryTrendCaption');
+  if (!svg || typeof document.createElementNS !== 'function') return;
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  const series = Array.isArray(data?.series) ? data.series : [];
+  if (cap) {
+    cap.textContent = data?.range === 'today' ? '按小时追踪今日 AI 调用、Token 消耗与耗时走势' : '按日追踪调用次数、Token 消耗与平均响应耗时走势';
+  }
+  svg.replaceChildren();
+  if (tip) tip.hidden = true;
+  if (!series.length) return;
+
+  const W = 560, H = 196, padL = 42, padR = 14, padT = 16, padB = 26;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+  const metric = telemetryMetric;
+  const primaryVals = series.map((pt) => metric === 'tokens' ? pt.tokens : metric === 'latency' ? pt.avgDurationMs : pt.calls);
+  const secondaryVals = series.map((pt) => metric === 'calls' ? (pt.failedCalls + pt.failovers) : metric === 'tokens' ? pt.outputTokens : 0);
+  const maxVal = Math.max(metric === 'latency' ? 200 : 4, ...primaryVals, ...secondaryVals);
+  const yTicks = [0, 0.25, 0.5, 0.75, 1];
+
+  const defs = document.createElementNS(SVG_NS, 'defs');
+  const grad = document.createElementNS(SVG_NS, 'linearGradient');
+  grad.setAttribute('id', 'telemetryAreaGrad');
+  grad.setAttribute('x1', '0'); grad.setAttribute('y1', '0');
+  grad.setAttribute('x2', '0'); grad.setAttribute('y2', '1');
+  const s1 = document.createElementNS(SVG_NS, 'stop');
+  s1.setAttribute('offset', '0%'); s1.setAttribute('stop-color', metric === 'tokens' ? '#059669' : metric === 'latency' ? '#7c3aed' : '#2563eb');
+  s1.setAttribute('stop-opacity', '0.26');
+  const s2 = document.createElementNS(SVG_NS, 'stop');
+  s2.setAttribute('offset', '100%'); s2.setAttribute('stop-color', metric === 'tokens' ? '#059669' : metric === 'latency' ? '#7c3aed' : '#2563eb');
+  s2.setAttribute('stop-opacity', '0.02');
+  grad.append(s1, s2);
+  defs.appendChild(grad);
+  svg.appendChild(defs);
+
+  const lineColor = metric === 'tokens' ? '#059669' : metric === 'latency' ? '#7c3aed' : '#2563eb';
+  for (const r of yTicks) {
+    const y = padT + plotH * (1 - r);
+    const gl = document.createElementNS(SVG_NS, 'line');
+    gl.setAttribute('x1', String(padL)); gl.setAttribute('x2', String(W - padR));
+    gl.setAttribute('y1', y.toFixed(1)); gl.setAttribute('y2', y.toFixed(1));
+    gl.setAttribute('stroke', 'currentColor'); gl.setAttribute('stroke-opacity', '0.09');
+    gl.setAttribute('stroke-dasharray', r === 0 ? '0' : '3 3');
+    svg.appendChild(gl);
+    const lbl = document.createElementNS(SVG_NS, 'text');
+    lbl.setAttribute('x', String(padL - 6)); lbl.setAttribute('y', (y + 3.5).toFixed(1));
+    lbl.setAttribute('text-anchor', 'end'); lbl.setAttribute('fill', 'currentColor');
+    lbl.setAttribute('fill-opacity', '0.55'); lbl.setAttribute('font-size', '10');
+    lbl.textContent = fmtCompactNum(Math.round(maxVal * r));
+    svg.appendChild(lbl);
+  }
+
+  const pts = series.map((pt, i) => {
+    const x = padL + (series.length === 1 ? plotW / 2 : (i / (series.length - 1)) * plotW);
+    const y = padT + plotH - (primaryVals[i] / maxVal) * plotH;
+    const y2 = padT + plotH - (secondaryVals[i] / maxVal) * plotH;
+    return { x, y, y2, pt, i };
+  });
+
+  if (pts.length > 1) {
+    let areaD = `M ${pts[0].x.toFixed(1)} ${(padT + plotH).toFixed(1)} L ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
+    let lineD = `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
+    for (let i = 1; i < pts.length; i++) {
+      const prev = pts[i - 1], cur = pts[i];
+      const cx = ((prev.x + cur.x) / 2).toFixed(1);
+      const seg = ` C ${cx} ${prev.y.toFixed(1)}, ${cx} ${cur.y.toFixed(1)}, ${cur.x.toFixed(1)} ${cur.y.toFixed(1)}`;
+      areaD += seg;
+      lineD += seg;
+    }
+    areaD += ` L ${pts[pts.length - 1].x.toFixed(1)} ${(padT + plotH).toFixed(1)} Z`;
+    const areaPath = document.createElementNS(SVG_NS, 'path');
+    areaPath.setAttribute('d', areaD);
+    areaPath.setAttribute('fill', 'url(#telemetryAreaGrad)');
+    svg.appendChild(areaPath);
+
+    const linePath = document.createElementNS(SVG_NS, 'path');
+    linePath.setAttribute('d', lineD);
+    linePath.setAttribute('fill', 'none');
+    linePath.setAttribute('stroke', lineColor);
+    linePath.setAttribute('stroke-width', '2.2');
+    linePath.setAttribute('stroke-linecap', 'round');
+    svg.appendChild(linePath);
+
+    if (metric === 'calls' && secondaryVals.some((v) => v > 0)) {
+      const secD = pts.map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y2.toFixed(1)}`).join(' ');
+      const secPath = document.createElementNS(SVG_NS, 'path');
+      secPath.setAttribute('d', secD);
+      secPath.setAttribute('fill', 'none');
+      secPath.setAttribute('stroke', '#d97706');
+      secPath.setAttribute('stroke-width', '1.6');
+      secPath.setAttribute('stroke-dasharray', '4 3');
+      svg.appendChild(secPath);
+    }
+  }
+
+  const step = Math.max(1, Math.ceil(series.length / 7));
+  for (const p of pts) {
+    if (p.i % step === 0 || p.i === pts.length - 1) {
+      const xl = document.createElementNS(SVG_NS, 'text');
+      xl.setAttribute('x', p.x.toFixed(1)); xl.setAttribute('y', String(H - 6));
+      xl.setAttribute('text-anchor', 'middle'); xl.setAttribute('fill', 'currentColor');
+      xl.setAttribute('fill-opacity', '0.58'); xl.setAttribute('font-size', '10');
+      xl.textContent = p.pt.label;
+      svg.appendChild(xl);
+    }
+    const dot = document.createElementNS(SVG_NS, 'circle');
+    dot.setAttribute('cx', p.x.toFixed(1)); dot.setAttribute('cy', p.y.toFixed(1));
+    dot.setAttribute('r', primaryVals[p.i] > 0 ? '3.2' : '2');
+    dot.setAttribute('fill', lineColor);
+    svg.appendChild(dot);
+
+    const hit = document.createElementNS(SVG_NS, 'circle');
+    hit.setAttribute('cx', p.x.toFixed(1)); hit.setAttribute('cy', p.y.toFixed(1));
+    hit.setAttribute('r', '10'); hit.setAttribute('fill', 'transparent'); hit.style.cursor = 'pointer';
+    hit.onmouseenter = () => {
+      if (!tip) return;
+      tip.textContent = metric === 'tokens'
+        ? `${p.pt.label} · 总 ${fmtCompactNum(p.pt.tokens)} tok（入 ${fmtCompactNum(p.pt.inputTokens)} / 出 ${fmtCompactNum(p.pt.outputTokens)}）`
+        : metric === 'latency'
+          ? `${p.pt.label} · 平均 ${p.pt.avgDurationMs} ms（${p.pt.calls} 次）`
+          : `${p.pt.label} · ${p.pt.calls} 次调用（失败 ${p.pt.failedCalls} · 切备 ${p.pt.failovers}）`;
+      tip.style.left = `${Math.min(78, Math.max(6, (p.x / W) * 100 - 15))}%`;
+      tip.hidden = false;
+    };
+    hit.onmouseleave = () => { if (tip) tip.hidden = true; };
+    svg.appendChild(hit);
+  }
+}
+
+function renderTelemetryPieChart(data) {
+  const svg = $('telemetryPieSvg');
+  const legend = $('telemetryPieLegend');
+  const totalEl = $('telemetryPieTotal');
+  const labelEl = $('telemetryPieLabel');
+  if (!svg || !legend || typeof document.createElementNS !== 'function') return;
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  let entries = [];
+  let centerTitle = '总调用';
+  let centerVal = Number(data?.totalCalls || 0);
+
+  if (telemetryPieDim === 'model') {
+    entries = (data?.byModel || []).slice(0, 6).map((m, idx) => ({
+      label: m.name || m.id,
+      value: Number(m.calls || 0),
+      extra: `${fmtCompactNum(m.tokens)} tok`,
+      color: TELEMETRY_COLORS[idx % TELEMETRY_COLORS.length],
+    }));
+    centerTitle = '模型调用';
+  } else if (telemetryPieDim === 'status') {
+    const directOk = Math.max(0, Number(data?.successCalls || 0) - Number(data?.failoverCount || 0));
+    const failovers = Number(data?.failoverCount || 0);
+    const failed = Number(data?.failedCalls || 0);
+    entries = [
+      { label: '主力直通成功', value: directOk, extra: '', color: '#059669' },
+      { label: '容灾切备成功', value: failovers, extra: '', color: '#d97706' },
+      { label: '调用失败', value: failed, extra: '', color: '#dc2626' },
+    ].filter((e) => e.value > 0);
+    centerTitle = `${data?.successRate ?? 100}% 成功`;
+  } else {
+    entries = (data?.byScene || []).slice(0, 6).map((s, idx) => ({
+      label: s.label || s.key,
+      value: Number(s.calls || 0),
+      extra: `${fmtCompactNum(s.tokens)} tok`,
+      color: TELEMETRY_COLORS[idx % TELEMETRY_COLORS.length],
+    }));
+    centerTitle = '分场景';
+  }
+
+  const sum = entries.reduce((acc, e) => acc + e.value, 0);
+  if (totalEl) totalEl.textContent = fmtCompactNum(centerVal);
+  if (labelEl) labelEl.textContent = centerTitle;
+  svg.replaceChildren();
+  const cx = 90, cy = 90, r = 64, strokeW = 24;
+  const circ = 2 * Math.PI * r;
+
+  if (!sum) {
+    const ring = document.createElementNS(SVG_NS, 'circle');
+    ring.setAttribute('cx', String(cx)); ring.setAttribute('cy', String(cy)); ring.setAttribute('r', String(r));
+    ring.setAttribute('fill', 'none'); ring.setAttribute('stroke', 'currentColor'); ring.setAttribute('stroke-opacity', '0.1');
+    ring.setAttribute('stroke-width', String(strokeW));
+    svg.appendChild(ring);
+    const emptyLi = document.createElement('li');
+    emptyLi.className = 'hint';
+    emptyLi.textContent = '当前周期暂无调用分布数据。';
+    legend.replaceChildren(emptyLi);
+    return;
+  }
+
+  let offset = 0;
+  for (const seg of entries) {
+    const len = (seg.value / sum) * circ;
+    const arc = document.createElementNS(SVG_NS, 'circle');
+    arc.setAttribute('cx', String(cx)); arc.setAttribute('cy', String(cy)); arc.setAttribute('r', String(r));
+    arc.setAttribute('fill', 'none');
+    arc.setAttribute('stroke', seg.color);
+    arc.setAttribute('stroke-width', String(strokeW));
+    arc.setAttribute('stroke-dasharray', `${Math.max(1.5, len - 1.2).toFixed(2)} ${circ.toFixed(2)}`);
+    arc.setAttribute('stroke-dashoffset', (-offset).toFixed(2));
+    arc.setAttribute('transform', `rotate(-90 ${cx} ${cy})`);
+    svg.appendChild(arc);
+    offset += len;
+  }
+
+  legend.replaceChildren(...entries.map((seg) => {
+    const pct = Math.round((seg.value / sum) * 1000) / 10;
+    const li = document.createElement('li');
+    li.className = 'telemetry-pie-item';
+    const dot = document.createElement('span');
+    dot.className = 'telemetry-pie-swatch';
+    dot.style.background = seg.color;
+    const name = document.createElement('span');
+    name.className = 'telemetry-pie-name';
+    name.textContent = seg.label;
+    const val = document.createElement('strong');
+    val.textContent = `${pct}% (${seg.value})`;
+    li.append(dot, name, val);
+    return li;
+  }));
+}
+
+function renderTelemetryModelBars(data) {
+  const el = $('telemetryModelBars');
+  if (!el) return;
+  const models = Array.isArray(data?.byModel) ? data.byModel : [];
+  if (!models.length) {
+    const p = document.createElement('p');
+    p.className = 'hint';
+    p.textContent = '暂无分模型调用数据。';
+    el.replaceChildren(p);
+    return;
+  }
+  const maxCalls = Math.max(1, ...models.map((m) => Number(m.calls || 0)));
+  el.replaceChildren(...models.slice(0, 8).map((m, idx) => {
+    const wrap = document.createElement('div');
+    wrap.className = 'telemetry-model-row';
+    const head = document.createElement('div');
+    head.className = 'telemetry-model-head';
+    const name = document.createElement('strong');
+    name.textContent = m.name || m.id;
+    const meta = document.createElement('span');
+    meta.className = 'hint';
+    meta.textContent = `${m.calls} 次 · 成功 ${m.successRate ?? 100}% · ${m.avgDurationMs || 0}ms · ~${fmtCompactNum(m.tokens)} tok${m.failoverHits ? ` · 切备 ${m.failoverHits}` : ''}`;
+    head.append(name, meta);
+    const track = document.createElement('div');
+    track.className = 'telemetry-bar-track';
+    const fill = document.createElement('div');
+    fill.className = 'telemetry-bar-fill';
+    fill.style.width = `${Math.max(4, Math.round((Number(m.calls || 0) / maxCalls) * 100))}%`;
+    fill.style.background = TELEMETRY_COLORS[idx % TELEMETRY_COLORS.length];
+    track.appendChild(fill);
+    wrap.append(head, track);
+    return wrap;
+  }));
+}
+
+function renderTelemetryEvents(data) {
+  const eventsEl = $('aiTelemetryEvents');
+  if (!eventsEl) return;
+  const all = Array.isArray(data?.recentEvents) ? data.recentEvents : [];
+  const filtered = telemetryEventFilter === 'issues' ? all.filter((ev) => !ev.ok || ev.failedOver) : all;
+  if (!filtered.length) {
+    const p = document.createElement('p');
+    p.className = 'hint';
+    p.textContent = telemetryEventFilter === 'issues' ? '当前时间范围未发生异常或容灾切备。' : '暂无调用记录；工作台、摘要或互译调用模型后会实时汇总在这里。';
+    eventsEl.replaceChildren(p);
+    return;
+  }
+  eventsEl.replaceChildren(...filtered.slice(0, 12).map((ev) => {
+    const row = document.createElement('div');
+    row.className = `telemetry-event-row${ev.ok ? '' : ' is-err'}${ev.failedOver ? ' is-failover' : ''}`;
+    const timeStr = ev.at ? new Date(ev.at).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }) : '';
+    row.textContent = `${timeStr} [${ev.sceneLabel}] ${ev.modelName}${ev.failedOver ? `（由 ${ev.fromModelName} 容灾切换）` : ''} · ${ev.durationMs}ms · ~${fmtCompactNum(ev.tokens)} tok${ev.ok ? '' : ` · ✕ ${ev.error}`}`;
+    return row;
+  }));
+}
+
 async function refreshAiTelemetry() {
   if (!window.bridge?.summaryTelemetry || !$('aiTelemetryCard')) return;
-  const data = await window.bridge.summaryTelemetry().catch(() => null);
+  const data = await window.bridge.summaryTelemetry(telemetryRange).catch(() => null);
   if (!data?.ok) return;
+  latestTelemetryData = data;
   const fmtNum = (n) => Number(n || 0).toLocaleString('zh-CN');
-  if ($('telemetryTotalCalls')) $('telemetryTotalCalls').textContent = `${fmtNum(data.totalCalls)}${data.failedCalls ? `（失败 ${data.failedCalls}）` : ''}`;
-  if ($('telemetryFailovers')) $('telemetryFailovers').textContent = fmtNum(data.failoverCount);
-  if ($('telemetryTokens')) $('telemetryTokens').textContent = fmtNum(data.estimatedTotalTokens);
+  if ($('telemetryTotalCalls')) $('telemetryTotalCalls').textContent = fmtCompactNum(data.totalCalls);
+  if ($('telemetryTotalSub')) $('telemetryTotalSub').textContent = `成功率 ${data.successRate ?? 100}% · 失败 ${fmtNum(data.failedCalls)} 次`;
+  if ($('telemetryTokens')) $('telemetryTokens').textContent = fmtCompactNum(data.estimatedTotalTokens);
+  if ($('telemetryTokensSub')) $('telemetryTokensSub').textContent = `输入 ${fmtCompactNum(data.estimatedInputTokens)} · 输出 ${fmtCompactNum(data.estimatedOutputTokens)}`;
   if ($('telemetryAvgMs')) $('telemetryAvgMs').textContent = `${fmtNum(data.avgDurationMs)} ms`;
-  const scenesEl = $('aiTelemetryScenes');
-  if (scenesEl) {
-    if (!data.byScene?.length) {
-      scenesEl.replaceChildren();
-    } else {
-      scenesEl.replaceChildren(...data.byScene.map((s) => {
-        const chip = document.createElement('div');
-        chip.className = 'telemetry-scene-chip';
-        chip.textContent = `${s.label} · ${fmtNum(s.calls)} 次 · ${fmtNum(s.tokens)} tok${s.failovers ? ` · 切备 ${s.failovers}` : ''}`;
-        return chip;
-      }));
-    }
+  if ($('telemetryLatSub')) $('telemetryLatSub').textContent = `P50 ${fmtNum(data.p50DurationMs)} · P95 ${fmtNum(data.p95DurationMs)} ms`;
+  if ($('telemetryFailovers')) $('telemetryFailovers').textContent = fmtNum(data.failoverCount);
+  if ($('telemetryFailoverSub')) $('telemetryFailoverSub').textContent = `切备率 ${data.failoverRate ?? 0}%`;
+  const topModel = data.byModel?.[0];
+  if ($('telemetryTopModel')) $('telemetryTopModel').textContent = topModel ? topModel.name : '—';
+  if ($('telemetryTopModelSub')) {
+    const share = topModel && data.totalCalls ? Math.round((topModel.calls / data.totalCalls) * 100) : 0;
+    $('telemetryTopModelSub').textContent = topModel ? `占比 ${share}% · ${fmtNum(topModel.calls)} 次调用` : '暂无调用分布';
   }
-  const eventsEl = $('aiTelemetryEvents');
-  if (eventsEl) {
-    if (!data.recentEvents?.length) {
-      const p = document.createElement('p');
-      p.className = 'hint';
-      p.textContent = '暂无调用记录；工作台、摘要或互译调用模型后会实时汇总在这里。';
-      eventsEl.replaceChildren(p);
-    } else {
-      eventsEl.replaceChildren(...data.recentEvents.slice(0, 6).map((ev) => {
-        const row = document.createElement('div');
-        row.className = `telemetry-event-row${ev.ok ? '' : ' is-err'}${ev.failedOver ? ' is-failover' : ''}`;
-        const timeStr = ev.at ? new Date(ev.at).toLocaleTimeString('zh-CN', { hour12: false }) : '';
-        row.textContent = `${timeStr} [${ev.sceneLabel}] ${ev.modelName}${ev.failedOver ? `（由 ${ev.fromModelName} 容灾切换）` : ''} · ${ev.durationMs}ms · ~${fmtNum(ev.tokens)} tok${ev.ok ? '' : ` · ✕ ${ev.error}`}`;
-        return row;
-      }));
-    }
-  }
+  renderTelemetryTrendChart(data);
+  renderTelemetryPieChart(data);
+  renderTelemetryModelBars(data);
+  renderTelemetryEvents(data);
 }
 
 function renderModelSettings(result) {
@@ -458,6 +796,53 @@ function bindModelSettings() {
       void refreshAiTelemetry();
     };
   }
+  document.querySelectorAll?.('[data-models-tab]')?.forEach((btn) => {
+    btn.onclick = () => switchModelsSubtab(btn.dataset.modelsTab);
+  });
+  document.querySelectorAll?.('[data-telemetry-range]')?.forEach((btn) => {
+    btn.onclick = () => {
+      telemetryRange = btn.dataset.telemetryRange || '7d';
+      document.querySelectorAll?.('[data-telemetry-range]')?.forEach((b) => {
+        const active = b === btn;
+        b.classList?.toggle('is-active', active);
+        b.setAttribute?.('aria-pressed', String(active));
+      });
+      void refreshAiTelemetry();
+    };
+  });
+  document.querySelectorAll?.('[data-telemetry-metric]')?.forEach((btn) => {
+    btn.onclick = () => {
+      telemetryMetric = btn.dataset.telemetryMetric || 'calls';
+      document.querySelectorAll?.('[data-telemetry-metric]')?.forEach((b) => {
+        const active = b === btn;
+        b.classList?.toggle('is-active', active);
+        b.setAttribute?.('aria-pressed', String(active));
+      });
+      if (latestTelemetryData) renderTelemetryTrendChart(latestTelemetryData);
+    };
+  });
+  document.querySelectorAll?.('[data-telemetry-pie]')?.forEach((btn) => {
+    btn.onclick = () => {
+      telemetryPieDim = btn.dataset.telemetryPie || 'scene';
+      document.querySelectorAll?.('[data-telemetry-pie]')?.forEach((b) => {
+        const active = b === btn;
+        b.classList?.toggle('is-active', active);
+        b.setAttribute?.('aria-pressed', String(active));
+      });
+      if (latestTelemetryData) renderTelemetryPieChart(latestTelemetryData);
+    };
+  });
+  document.querySelectorAll?.('[data-telemetry-ev-filter]')?.forEach((btn) => {
+    btn.onclick = () => {
+      telemetryEventFilter = btn.dataset.telemetryEvFilter || 'all';
+      document.querySelectorAll?.('[data-telemetry-ev-filter]')?.forEach((b) => {
+        const active = b === btn;
+        b.classList?.toggle('is-active', active);
+        b.setAttribute?.('aria-pressed', String(active));
+      });
+      if (latestTelemetryData) renderTelemetryEvents(latestTelemetryData);
+    };
+  });
   if ($('aiBackupSelect')) {
     $('aiBackupSelect').onchange = () => {
       if (!window.bridge?.fallbackSummaryModel) return;

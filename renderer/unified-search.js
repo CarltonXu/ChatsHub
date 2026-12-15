@@ -4,8 +4,7 @@ function bindUnifiedSearch(){
   const PAGE_SIZE=40;
   const modal=$('unifiedSearchDialog'),form=$('unifiedSearchForm'),results=$('unifiedResults'),note=$('unifiedNote');
   const source=$('unifiedSource'),query=$('unifiedQuery'),kind=$('unifiedKind'),prev=$('unifiedPrev'),next=$('unifiedNext');
-  const setupBox=$('unifiedSearchSetup'),syncPill=$('unifiedSyncPill');
-  const aiExpandChk=$('chkUnifiedAiExpand'),btnSummarize=$('btnUnifiedSummarize'),btnCreateTodo=$('btnUnifiedCreateTodo'),aiSummaryBox=$('unifiedAiSummaryBox');
+  const setupBox=$('unifiedSearchSetup'),syncPill=$('unifiedSyncPill'),btnCreateTodo=$('btnUnifiedCreateTodo');
   const pageInfo=$('unifiedPageInfo'),pageJumpForm=$('unifiedPageJumpForm'),pageInput=$('unifiedPageInput'),pageTotal=$('unifiedPageTotal');
   const chkSetting=$('chkSearchIndex'),settingSummary=$('settingsSearchIndexSummary'),settingScopes=$('settingsSearchIndexScopes'),settingClear=$('settingsSearchIndexClear'),settingNote=$('settingsSearchIndexNote');
   const element=(tag,text,cls)=>{const node=document.createElement(tag);if(text)node.textContent=text;if(cls)node.className=cls;return node;};
@@ -187,38 +186,13 @@ function bindUnifiedSearch(){
   async function search(request){
     const run=++token;prev.disabled=next.disabled=true;
     if(pageInput)pageInput.disabled=true;
-    if(aiSummaryBox){aiSummaryBox.hidden=true;aiSummaryBox.textContent='';}
-    if(btnSummarize)btnSummarize.hidden=true;
     if(btnCreateTodo)btnCreateTodo.hidden=true;
     note.textContent='正在查找本机索引…';
     try{
-      let data;
-      let expandedLabel='';
-      if(aiExpandChk?.checked&&request.offset===0&&bridge.searchAiExpand){
-        note.textContent='正在用 AI 扩写语义检索词…';
-        const exp=await bridge.searchAiExpand(request.q).catch(()=>null);
-        const terms=(exp?.terms||[]).filter(Boolean);
-        if(terms.length>1){
-          expandedLabel=`（语义扩写：${terms.join(' / ')}）`;
-          const pages=await Promise.all(terms.slice(0,4).map(t=>bridge.searchIndexQuery({...request,q:t,offset:0}).catch(()=>null)));
-          const merged=[];const seenHit=new Set();
-          for(const p of pages){
-            if(!p?.ok)continue;
-            for(const h of p.hits||[]){
-              const hk=`${h.provider}:${h.chat}:${h.id}:${h.ts}`;
-              if(!seenHit.has(hk)){seenHit.add(hk);merged.push(h);}
-            }
-          }
-          merged.sort((a,b)=>(b.ts||0)-(a.ts||0));
-          const firstOk=pages.find(p=>p?.ok)||{ok:true,hits:[]};
-          data={...firstOk,hits:merged.slice(0,PAGE_SIZE),total:merged.length,nextOffset:null};
-        }
-      }
-      if(!data)data=await bridge.searchIndexQuery(request);
+      const data=await bridge.searchIndexQuery(request);
       if(!modal.open||token!==run)return;
       if(!data?.ok)throw new Error(data?.error);
       last=request;lastHits=data.hits||[];applyState(data);
-      if(btnSummarize)btnSummarize.hidden=!lastHits.length;
       if(btnCreateTodo)btnCreateTodo.hidden=!lastHits.length;
       const pendingWxAvatars=[];
       results.replaceChildren(...data.hits.map(hit=>{
@@ -304,9 +278,9 @@ function bindUnifiedSearch(){
         if(pageTotal)pageTotal.textContent=`/ ${countLabel(totalPages)} 页`;
       }
       if(data.hits.length){
-        note.textContent=`共找到 ${countLabel(total)} 条结果（当前第 ${countLabel(request.offset+1)}–${countLabel(request.offset+data.hits.length)} 条）${expandedLabel}。`;
+        note.textContent=`共找到 ${countLabel(total)} 条结果（当前第 ${countLabel(request.offset+1)}–${countLabel(request.offset+data.hits.length)} 条）。`;
       }else{
-        note.textContent=`当前索引范围未找到结果${expandedLabel}；尚未索引或不可用的来源不在范围内。`;
+        note.textContent='当前索引范围未找到结果；尚未索引或不可用的来源不在范围内。';
       }
 
       if(pendingWxAvatars.length&&typeof window.hydrateWxSearchAvatars==='function'){
@@ -328,17 +302,6 @@ function bindUnifiedSearch(){
     }
   }
   form.onsubmit=event=>{event.preventDefault();const q=query.value.trim();if(q)void search({q,kind:kind.value,source:source.value,offset:0});};
-  if(btnSummarize){
-    btnSummarize.onclick=async()=>{
-      if(!lastHits.length||!bridge.searchAiSummarize)return;
-      btnSummarize.disabled=true;
-      if(aiSummaryBox){aiSummaryBox.hidden=false;aiSummaryBox.textContent='正在汇总检索命中内容…';}
-      try{
-        const res=await bridge.searchAiSummarize({query:last?.q||query.value,hits:lastHits}).catch(()=>null);
-        if(aiSummaryBox)aiSummaryBox.textContent=res?.ok?res.markdown:(res?.error||'汇总失败。');
-      }finally{btnSummarize.disabled=false;}
-    };
-  }
   if(btnCreateTodo){
     btnCreateTodo.onclick=async()=>{
       if(!lastHits.length||!bridge.assistantCreate)return;

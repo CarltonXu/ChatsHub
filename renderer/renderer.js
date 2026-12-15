@@ -2515,7 +2515,7 @@ function bindEvents() {
     button.onclick = () => {
       selectSettingsTab(button);
       if (button.dataset.setting === 'backup') void window.refreshBackupPlans?.();
-      if (button.dataset.setting === 'integrations') void window.refreshIntegrationsSettings?.();
+      if (button.dataset.setting === 'assistant-rules' || button.dataset.setting === 'third-party-sync') void window.refreshIntegrationsSettings?.();
       if (button.dataset.setting === 'sources') {
         selectSetupSource();
         if (!sourcePreferences.configured && !latestStatus?.savedSource && !wxNavigationStatus?.saved) startupMode='onboarding';

@@ -321,7 +321,7 @@ test('conversation exclusions load on demand, find inactive chats, and support d
   const groups = make('button');
   groups.dataset.blacklistKind = 'group';
   panel.querySelectorAll = (selector) => selector === '[data-blacklist-kind]' ? [groups] : [];
-  document.querySelector = (selector) => selector === '[data-settings-panel="integrations"]' ? panel : null;
+  document.querySelector = (selector) => selector === '[data-settings-panel="assistant-rules"]' ? panel : null;
   const now = Math.floor(Date.now() / 1000);
   const group = { provider: 'wechat', chatId: 'team@chatroom', chatName: '产品交付小组', isGroup: true, lastMessageTime: now };
   const contact = { provider: 'whatsapp', chatId: 'customer@c.us', chatName: '客户 A', lastMessageTime: now };

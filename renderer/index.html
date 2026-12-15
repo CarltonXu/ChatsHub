@@ -964,7 +964,8 @@
             <button type="button" data-setting="sources"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 12h8M8 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0Zm14 0a3 3 0 1 1-6 0 3 3 0 1 1 6 0Z"/></svg><span><strong>数据源</strong><small>账号与连接设置</small></span></button>
             <button type="button" data-setting="api"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v5c0 5-4 8-7 10-3-2-7-5-7-10V6zM9 12l2 2 4-4"/></svg><span><strong>API 与权限</strong><small>读取授权与网络监听</small></span></button>
             <button type="button" data-setting="models"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3v4m8-4v4M6 7h12v4a6 6 0 0 1-12 0V7zm6 10v4"/></svg><span><strong>AI 能力</strong><small>模型连接与能力分配</small></span></button>
-            <button type="button" data-setting="integrations"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v5m0 10v5M4.9 4.9l3.5 3.5m7.2 7.2 3.5 3.5M2 12h5m10 0h5M4.9 19.1l3.5-3.5m7.2-7.2 3.5-3.5"/><circle cx="12" cy="12" r="3"/></svg><span><strong>外部联动</strong><small>日历、提醒、备忘与自动化</small></span></button>
+            <button type="button" data-setting="assistant-rules"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v5m0 10v5M4.9 4.9l3.5 3.5m7.2 7.2 3.5 3.5M2 12h5m10 0h5M4.9 19.1l3.5-3.5m7.2-7.2 3.5-3.5"/><circle cx="12" cy="12" r="3"/></svg><span><strong>智能助手规则</strong><small>分析范围、防漏与早晚报</small></span></button>
+            <button type="button" data-setting="third-party-sync"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h11m0 0-4-4m4 4-4 4"/><path d="M14 5h4a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-4"/></svg><span><strong>第三方同步</strong><small>日历、提醒、文档与机器人</small></span></button>
             <button type="button" data-setting="backup"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h16v12H4zM3 4h18v4H3zM9 13h6"/></svg><span><strong>自动归档</strong><small>计划、离线档案与修复</small></span></button>
           </nav>
         </aside>
@@ -1356,8 +1357,13 @@
             <div id="backupPlans" class="backup-plans"></div>
           </section>
           <section data-settings-panel="models" hidden>
-            <header class="settings-heading model-heading" data-window-drag><div><h2>AI 能力</h2><p>配置主力与容灾备用模型，并为工作台、摘要和文件分析分配最佳算力通道。</p></div><button type="button" id="btnReturnSummary" class="quiet" hidden>返回摘要</button></header>
+            <header class="settings-heading model-heading" data-window-drag><div><h2>AI 能力</h2><p>配置主力与容灾备用模型、分配各业务算力通道，并在监控面板追踪调用趋势与容灾状态。</p></div><button type="button" id="btnReturnSummary" class="quiet" hidden>返回摘要</button></header>
+            <div class="models-subtabs" role="tablist" aria-label="AI 能力视图切换">
+              <button type="button" class="models-subtab is-active" data-models-tab="config" role="tab" aria-selected="true">模型与能力配置</button>
+              <button type="button" class="models-subtab" data-models-tab="telemetry" role="tab" aria-selected="false">用量统计与容灾监控</button>
+            </div>
 
+            <div id="modelsConfigPane" data-models-panel="config">
             <section id="aiTopologyCard" class="settings-card model-section ai-topology-card" aria-labelledby="aiTopologyTitle">
               <div class="section-heading">
                 <div><h3 id="aiTopologyTitle">高可用容灾链路</h3><p class="hint">主力模型遇响应超时、429 限流或服务异常时自动切换至备用模型，并触发短时熔断。</p></div>
@@ -1436,27 +1442,94 @@
                 <div class="actions"><button type="submit" class="primary">保存能力配置</button><span id="storageAiNote" class="hint" role="status"></span></div>
               </form>
             </section>
+            </div>
 
-            <section id="aiTelemetryCard" class="settings-card model-section ai-telemetry-card" aria-labelledby="aiTelemetryTitle">
-              <div class="section-heading">
-                <div><h3 id="aiTelemetryTitle">AI 用量与容灾监控</h3><p class="hint">统计各模块调用次数、平均耗时、估算 Token 消耗与自动容灾切换情况（仅保存在本机）。</p></div>
-                <div class="assistant-pane-actions">
-                  <button type="button" id="btnRefreshAiTelemetry" class="quiet">刷新统计</button>
-                  <button type="button" id="btnResetAiTelemetry" class="quiet">清空统计</button>
+            <div id="modelsTelemetryPane" data-models-panel="telemetry" hidden>
+            <section id="aiTelemetryCard" class="telemetry-dashboard" aria-labelledby="aiTelemetryTitle">
+              <header class="telemetry-toolbar">
+                <div>
+                  <h3 id="aiTelemetryTitle">AI 用量与容灾监控</h3>
+                  <p class="hint">统计分时段调用趋势、估算 Token 消耗、延迟分位（P50/P95）、场景占比与自动切备表现（仅存本机）。</p>
                 </div>
-              </div>
+                <div class="telemetry-toolbar-actions">
+                  <div class="telemetry-pill-tabs" id="telemetryRangeTabs" role="group" aria-label="统计时间范围">
+                    <button type="button" class="quiet" data-telemetry-range="today" aria-pressed="false">今日</button>
+                    <button type="button" class="quiet is-active" data-telemetry-range="7d" aria-pressed="true">近 7 天</button>
+                    <button type="button" class="quiet" data-telemetry-range="30d" aria-pressed="false">近 30 天</button>
+                    <button type="button" class="quiet" data-telemetry-range="all" aria-pressed="false">全部</button>
+                  </div>
+                  <button type="button" id="btnRefreshAiTelemetry" class="quiet">刷新</button>
+                  <button type="button" id="btnResetAiTelemetry" class="quiet">清空</button>
+                </div>
+              </header>
+
               <div class="telemetry-kpi-grid" id="aiTelemetryKpis">
-                <div class="telemetry-kpi"><span>累计调用</span><strong id="telemetryTotalCalls">0</strong></div>
-                <div class="telemetry-kpi"><span>容灾切备</span><strong id="telemetryFailovers">0</strong></div>
-                <div class="telemetry-kpi"><span>估算 Token</span><strong id="telemetryTokens">0</strong></div>
-                <div class="telemetry-kpi"><span>平均耗时</span><strong id="telemetryAvgMs">0 ms</strong></div>
+                <article class="telemetry-kpi"><span>调用总览</span><strong id="telemetryTotalCalls">0</strong><small id="telemetryTotalSub" class="hint">成功率 100%</small></article>
+                <article class="telemetry-kpi"><span>Token 估算</span><strong id="telemetryTokens">0</strong><small id="telemetryTokensSub" class="hint">输入 0 · 输出 0</small></article>
+                <article class="telemetry-kpi"><span>响应耗时</span><strong id="telemetryAvgMs">0 ms</strong><small id="telemetryLatSub" class="hint">P50 0 · P95 0 ms</small></article>
+                <article class="telemetry-kpi"><span>容灾切备</span><strong id="telemetryFailovers">0</strong><small id="telemetryFailoverSub" class="hint">切备率 0%</small></article>
+                <article class="telemetry-kpi"><span>主力调用</span><strong id="telemetryTopModel">—</strong><small id="telemetryTopModelSub" class="hint">暂无调用分布</small></article>
               </div>
-              <div id="aiTelemetryScenes" class="telemetry-scene-list"></div>
-              <div id="aiTelemetryEvents" class="telemetry-event-list"></div>
+
+              <div class="telemetry-charts-grid">
+                <section class="settings-card telemetry-chart-card">
+                  <div class="telemetry-card-head">
+                    <div><h4>趋势曲线与时序分析</h4><p class="hint" id="telemetryTrendCaption">按日查看调用量、Token 消耗与平均响应耗时走势</p></div>
+                    <div class="telemetry-pill-tabs" id="telemetryMetricTabs" role="group" aria-label="趋势指标">
+                      <button type="button" class="quiet is-active" data-telemetry-metric="calls" aria-pressed="true">调用 / 异常</button>
+                      <button type="button" class="quiet" data-telemetry-metric="tokens" aria-pressed="false">Token 消耗</button>
+                      <button type="button" class="quiet" data-telemetry-metric="latency" aria-pressed="false">平均耗时</button>
+                    </div>
+                  </div>
+                  <div class="telemetry-chart-stage">
+                    <svg id="telemetryTrendSvg" class="telemetry-svg" viewBox="0 0 560 196" role="img" aria-label="AI 调用趋势折线图"></svg>
+                    <div id="telemetryTrendTooltip" class="telemetry-tooltip" hidden></div>
+                  </div>
+                </section>
+
+                <section class="settings-card telemetry-chart-card">
+                  <div class="telemetry-card-head">
+                    <div><h4>维度占比分析</h4><p class="hint">识别核心算力去向与调用健康度</p></div>
+                    <div class="telemetry-pill-tabs" id="telemetryPieTabs" role="group" aria-label="饼图维度">
+                      <button type="button" class="quiet is-active" data-telemetry-pie="scene" aria-pressed="true">按场景</button>
+                      <button type="button" class="quiet" data-telemetry-pie="model" aria-pressed="false">按模型</button>
+                      <button type="button" class="quiet" data-telemetry-pie="status" aria-pressed="false">健康状态</button>
+                    </div>
+                  </div>
+                  <div class="telemetry-pie-layout">
+                    <div class="telemetry-pie-box">
+                      <svg id="telemetryPieSvg" class="telemetry-pie-svg" viewBox="0 0 180 180" role="img" aria-label="AI 用量维度占比饼图"></svg>
+                      <div class="telemetry-pie-center"><strong id="telemetryPieTotal">0</strong><span id="telemetryPieLabel">总调用</span></div>
+                    </div>
+                    <ul id="telemetryPieLegend" class="telemetry-pie-legend"></ul>
+                  </div>
+                </section>
+              </div>
+
+              <div class="telemetry-bottom-grid">
+                <section class="settings-card telemetry-chart-card">
+                  <div class="telemetry-card-head">
+                    <div><h4>分模型效能与容灾对比</h4><p class="hint">各模型调用占比、平均延迟、Token 与切备统计</p></div>
+                  </div>
+                  <div id="telemetryModelBars" class="telemetry-model-bars"></div>
+                </section>
+
+                <section class="settings-card telemetry-chart-card">
+                  <div class="telemetry-card-head">
+                    <div><h4>近期调用与容灾异常流水</h4><p class="hint">追踪最近 30 条模型调用与自动故障切备记录</p></div>
+                    <div class="telemetry-pill-tabs" id="telemetryEventFilterTabs" role="group" aria-label="流水筛选">
+                      <button type="button" class="quiet is-active" data-telemetry-ev-filter="all" aria-pressed="true">全部</button>
+                      <button type="button" class="quiet" data-telemetry-ev-filter="issues" aria-pressed="false">仅异常 / 切备</button>
+                    </div>
+                  </div>
+                  <div id="aiTelemetryEvents" class="telemetry-event-list"></div>
+                </section>
+              </div>
             </section>
+            </div>
           </section>
-          <section data-settings-panel="integrations" hidden>
-            <header class="settings-heading" data-window-drag><div><h2>外部联动与智能范围</h2><p>设置智能工作台的分析范围、排除噪声会话，并授权日历、提醒事项或备忘录实现自动追踪闭环。</p></div></header>
+          <section data-settings-panel="assistant-rules" hidden>
+            <header class="settings-heading" data-window-drag><div><h2>智能助手规则</h2><p>设定后台实时监听策略、防漏回复雷达、每日早晚报推送、自定义分析提示词与噪声排除名单。</p></div></header>
 
             <section class="settings-card integrations-core-card">
               <label class="switch-row launch-option">
@@ -1627,10 +1700,24 @@
               </section>
             </section>
 
-            <section class="settings-card integration-card"><div class="section-heading"><div><h3>微信机器人助手</h3><p class="hint">在接入中心管理连接、权限和运行记录。</p></div><button type="button" class="quiet" id="wechatBotOpenPage">打开微信机器人</button></div></section>
+            <section class="settings-card integration-card" aria-labelledby="profileMigrationTitle">
+              <div class="section-heading">
+                <div><h3 id="profileMigrationTitle">工作台配置迁移包（.json）</h3><p class="hint">一键导出/导入提示词规则、黑名单会话、订阅关键词、早晚报排期与防漏设置（不含任何 API Key 与登录凭据）。</p></div>
+                <div class="assistant-pane-actions">
+                  <button type="button" id="btnExportProfile" class="quiet">导出配置包</button>
+                  <button type="button" id="btnImportProfile" class="primary">导入配置包…</button>
+                </div>
+              </div>
+              <p id="profileMigrationNote" class="hint" role="status"></p>
+            </section>
+          </section>
+
+          <section data-settings-panel="third-party-sync" hidden>
+            <header class="settings-heading" data-window-drag><div><h2>第三方同步</h2><p>授权并管理工作台事项同步至 Apple 日历/提醒/备忘录、本地 Markdown/.ics 目录，以及外部机器人通道。</p></div></header>
+
             <section class="settings-card integrations-shell-card" aria-labelledby="externalConnectorsTitle">
               <div class="section-heading">
-                <div><h3 id="externalConnectorsTitle">外部应用联动</h3><p class="hint">一次授权后，智能工作台可自动将研判后的真实事件写入对应应用，并在后续变更时自动补充进度备注。</p></div>
+                <div><h3 id="externalConnectorsTitle">第三方应用与自动化通道</h3><p class="hint">授权后，智能工作台可按策略将确认后的真实待办写入对应应用或推送到团队群，并在进展变更时补充备注。</p></div>
               </div>
               <div class="integrations-provider-list">
                 <article class="integration-row" data-connector-card="calendar">
@@ -1768,16 +1855,7 @@
               </div>
             </section>
 
-            <section class="settings-card integration-card" aria-labelledby="profileMigrationTitle">
-              <div class="section-heading">
-                <div><h3 id="profileMigrationTitle">工作台配置迁移包（.json）</h3><p class="hint">一键导出/导入提示词规则、黑名单会话、订阅关键词、早晚报排期与项目档案（不含任何 API Key 与登录凭据）。</p></div>
-                <div class="assistant-pane-actions">
-                  <button type="button" id="btnExportProfile" class="quiet">导出配置包</button>
-                  <button type="button" id="btnImportProfile" class="primary">导入配置包…</button>
-                </div>
-              </div>
-              <p id="profileMigrationNote" class="hint" role="status"></p>
-            </section>
+            <section class="settings-card integration-card"><div class="section-heading"><div><h3>对话机器人通道（微信机器人 / Telegram Bot）</h3><p class="hint">在「接入中心」绑定机器人扫码登录、配置对话指令授权与运行详情。</p></div><button type="button" class="quiet" id="wechatBotOpenPage">打开接入中心 →</button></div></section>
           </section>
         </div>
       </div>
@@ -1794,10 +1872,9 @@
         </div>
         <div class="assistant-header-actions">
           <button type="button" id="btnAssistantCreate" class="primary">+ 新建</button>
-          <button type="button" id="btnAssistantProjects" class="quiet">项目档案</button>
           <button type="button" id="btnAssistantBriefing" class="quiet">每日简报</button>
           <button type="button" id="btnAssistantExport" class="quiet">导出台账</button>
-          <button type="button" id="btnOpenIntegrations" class="quiet">⚙ 联动与范围</button>
+          <button type="button" id="btnOpenIntegrations" class="quiet">⚙ 规则与同步</button>
           <button type="button" id="btnOpenAgentSync" class="quiet">Agent / MCP →</button>
         </div>
       </header>
@@ -1882,6 +1959,7 @@
                 <button type="button" id="btnBatchProgress" class="quiet">跟进</button>
                 <button type="button" id="btnBatchResolve" class="quiet">完成</button>
                 <button type="button" id="btnBatchDismiss" class="quiet">忽略</button>
+                <button type="button" id="btnBatchDelete" class="quiet danger">删除</button>
                 <button type="button" id="btnBatchExport" class="quiet">导出</button>
                 <button type="button" id="btnBatchExit" class="quiet">完成多选</button>
               </div>
@@ -2221,36 +2299,6 @@
   <div id="backupIssueBody" class="backup-wizard-body" role="region" aria-label="缺失附件列表"></div>
   <footer class="backup-wizard-footer"><p id="backupIssueNote" class="hint" role="status"></p><div class="backup-wizard-actions"><button id="backupIssuePrev" type="button">上一页</button><button id="backupIssueNext" type="button">下一页</button></div></footer>
 </dialog>
-<dialog id="assistantProjectsDialog" class="workspace-dialog assistant-modal is-wide" aria-labelledby="assistantProjectsTitle">
-  <header class="dialog-header"><div><h2 id="assistantProjectsTitle">项目 / 客户聚合档案</h2><p class="hint">将分散在微信、WhatsApp 与邮件里的待办、跟进与原始动态按项目或客户聚合管理。</p></div><button type="button" data-close-dialog="assistantProjectsDialog" id="assistantProjectsClose" class="dialog-close" aria-label="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></header>
-  <div class="project-crm-layout">
-    <aside class="project-crm-side">
-      <div class="project-crm-side-head">
-        <strong>项目列表</strong>
-        <button type="button" id="btnProjectNew" class="primary">+ 新建项目</button>
-      </div>
-      <div id="projectCrmList" class="project-crm-list"></div>
-    </aside>
-    <section class="project-crm-main">
-      <form id="projectCrmForm" class="project-crm-form" hidden>
-        <div class="integration-fields-inline">
-          <label>项目 / 主题名称<input type="text" id="projectNameInput" maxlength="80" required placeholder="例如：HyperBDR 交付专项"></label>
-          <label>客户 / 对接方<input type="text" id="projectClientInput" maxlength="80" placeholder="例如：HKT / 华为云香港"></label>
-        </div>
-        <label class="assistant-modal-label">聚合关键词（逗号分隔，自动匹配标题与聊天原话）<input type="text" id="projectKeywordsInput" maxlength="200" placeholder="例如：HyperBDR, OBS, HKT, 报价"></label>
-        <label class="assistant-modal-label">项目备忘（可选）<textarea id="projectNotesInput" rows="2" maxlength="800" placeholder="关键干系人、当前阶段或交付目标…"></textarea></label>
-        <div class="actions">
-          <button type="submit" class="primary">保存项目</button>
-          <button type="button" id="btnProjectCancelForm" class="quiet">取消</button>
-          <button type="button" id="btnProjectDelete" class="quiet danger" hidden>删除项目</button>
-        </div>
-      </form>
-      <div id="projectDossierView" class="project-dossier-view">
-        <p class="hint">选择左侧项目查看聚合待办进度与跨群时间线，或点击「+ 新建项目」创建客户档案。</p>
-      </div>
-    </section>
-  </div>
-</dialog>
 <dialog id="assistantExportDialog" class="workspace-dialog assistant-modal" aria-labelledby="assistantExportTitle">
   <header class="dialog-header"><div><h2 id="assistantExportTitle">导出智能工作台记录</h2><p class="hint">导出为标准 Markdown、Excel 表格或 JSON 备份，支持隐私摘要筛选。</p></div><button type="button" data-close-dialog="assistantExportDialog" id="assistantExportClose" class="dialog-close" aria-label="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></header>
   <form id="assistantExportForm" class="assistant-modal-body">
@@ -2330,18 +2378,15 @@
     <label class="unified-keyword">关键词<input type="search" id="unifiedQuery" maxlength="200" placeholder="搜索消息、会话或附件名（⌘K）"></label>
     <label>来源<select id="unifiedSource"><option value="all">全部来源</option><option value="wechat">微信</option><option value="whatsapp">WhatsApp</option><option value="mail">本地邮件</option><option value="archive">归档</option></select></label>
     <label>类型<select id="unifiedKind"><option value="all">全部类型</option><option value="messages">消息</option><option value="conversation">会话</option><option value="attachment">附件</option></select></label>
-    <label class="log-detail-choice unified-ai-toggle" title="用 AI 或同义词扩展口语检索词"><input type="checkbox" id="chkUnifiedAiExpand"><span>AI 语义扩展</span></label>
     <button class="primary" type="submit">搜索</button>
   </form>
   <div class="unified-status-bar" id="unifiedStatusBar">
     <p class="unified-note hint" id="unifiedNote" role="status"></p>
-    <div class="unified-ai-actions">
-      <button type="button" class="quiet" id="btnUnifiedSummarize" hidden>专题 AI 汇总</button>
+    <div class="unified-status-actions">
       <button type="button" class="quiet" id="btnUnifiedCreateTodo" hidden>转入工作台待办</button>
       <span class="unified-sync-pill" id="unifiedSyncPill" hidden></span>
     </div>
   </div>
-  <pre id="unifiedAiSummaryBox" class="unified-ai-summary" hidden></pre>
   <ol class="unified-results" id="unifiedResults" aria-label="搜索结果"></ol>
   <footer class="dialog-actions">
     <div class="unified-footer-tools"><button type="button" class="quiet" id="unifiedSearchSettings">索引设置</button><button type="button" class="quiet" id="unifiedSearchDirect" hidden>不使用索引，直接搜索当前来源</button></div>

@@ -31,7 +31,6 @@ const { openWechatCredentials } = require('./src/wechat/wechat-credentials');
 const { filters } = require('./src/shared/workspace-tools');
 const { registerExportIpc } = require('./src/archive/export-ipc');
 const {registerSearchIndex}=require('./src/search/index-service');
-const { expandSearchQuery, summarizeSearchHits } = require('./src/search/search-ai');
 const { registerBackup } = require('./src/backup/service');
 const { openModelStore, connectionRoute, askModelWithFallback, setTelemetryRecorder } = require('./src/summary/summary-models');
 const { createAiTelemetry } = require('./src/summary/ai-telemetry');
@@ -1571,7 +1570,7 @@ function registerIpc() {
     if (picked.canceled || !picked.filePaths?.[0]) return { ok: false, canceled: true };
     return connectors.authorize('ics', { folderPath: picked.filePaths[0] });
   }, { ok: false });
-  handleMain('bridge:summary-telemetry', () => aiTelemetry.summary(), { ok: false });
+  handleMain('bridge:summary-telemetry', (_event, range) => aiTelemetry.summary(range), { ok: false });
   handleMain('bridge:summary-telemetry-reset', () => aiTelemetry.reset(), { ok: false });
   handleMain('bridge:storage-wa-cache-summary', async () => {
     const dirBytes = async (rootDir, maxEntries = 2000) => {
@@ -1855,32 +1854,6 @@ function registerIpc() {
     const safeSlot = slot === 'evening' ? 'evening' : 'morning';
     if (!briefingScheduler) return { ok: false, error: '简报调度服务未就绪。' };
     return briefingScheduler.runSlot(safeSlot, { manual: true });
-  }, { ok: false });
-  handleMain('bridge:assistant-projects', async () => {
-    const { assistantStore: db } = await ensureAssistant();
-    return { ok: true, projects: await db.listProjects() };
-  }, { ok: false, projects: [] });
-  handleMain('bridge:assistant-project-upsert', async (_event, input = {}) => {
-    const { assistantStore: db } = await ensureAssistant();
-    const project = await db.upsertProject(input);
-    return { ok: true, project, projects: await db.listProjects() };
-  }, { ok: false });
-  handleMain('bridge:assistant-project-delete', async (_event, id) => {
-    const { assistantStore: db } = await ensureAssistant();
-    await db.deleteProject(id);
-    return { ok: true, projects: await db.listProjects() };
-  }, { ok: false });
-  handleMain('bridge:assistant-project-dossier', async (_event, id) => {
-    const { assistantStore: db } = await ensureAssistant();
-    const dossier = await db.getProjectDossier(id);
-    return dossier ? { ok: true, dossier } : { ok: false, error: '未找到该项目档案。' };
-  }, { ok: false });
-  handleMain('bridge:search-ai-expand', async (_event, query) => {
-    const res = await expandSearchQuery({ query, modelStore: store });
-    return { ok: true, ...res };
-  }, { ok: false, terms: [] });
-  handleMain('bridge:search-ai-summarize', async (_event, input = {}) => {
-    return summarizeSearchHits({ query: input.query, hits: input.hits, modelStore: store });
   }, { ok: false });
   handleMain('bridge:profile-export', async () => {
     if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, canceled: true };

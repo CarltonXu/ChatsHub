@@ -704,7 +704,7 @@
     bar.hidden = !batchMode;
     const countEl = byId('assistantBatchCount');
     if (countEl) countEl.textContent = `已选 ${batchSelected.size} 项`;
-    for (const id of ['btnBatchProgress', 'btnBatchResolve', 'btnBatchDismiss', 'btnBatchExport']) {
+    for (const id of ['btnBatchProgress', 'btnBatchResolve', 'btnBatchDismiss', 'btnBatchDelete', 'btnBatchExport']) {
       const btn = byId(id);
       if (btn) btn.disabled = !batchSelected.size;
     }
@@ -1996,6 +1996,20 @@
     if (byId('btnBatchProgress')) byId('btnBatchProgress').onclick = () => void runBatch('progress', '移入跟进');
     if (byId('btnBatchResolve')) byId('btnBatchResolve').onclick = () => void runBatch('resolve', '标为完成');
     if (byId('btnBatchDismiss')) byId('btnBatchDismiss').onclick = () => void runBatch('dismiss', '忽略');
+    if (byId('btnBatchDelete')) {
+      byId('btnBatchDelete').onclick = async () => {
+        if (!batchSelected.size) return;
+        const n = batchSelected.size;
+        const ok = await (window.confirmAction ? confirmAction({
+          title: '批量删除工作台事项',
+          message: `确认从工作台删除所选的 ${n} 项事项？`,
+          detail: '删除后仅从 ChatsHub 本地工作台列表永久移除，不影响原始聊天记录或已写入的外部日历/提醒。',
+          confirmText: '删除',
+          danger: true,
+        }) : Promise.resolve(confirm(`确认删除所选的 ${n} 项工作台事项？`)));
+        if (ok) await runBatch('delete', '删除');
+      };
+    }
 
     const openDialog = (dlg) => { if (!dlg) return; if (typeof dlg.showModal === 'function') dlg.showModal(); else dlg.hidden = false; };
     const closeDialog = (dlg) => { if (!dlg) return; if (typeof dlg.close === 'function' && dlg.open) dlg.close(); else dlg.hidden = true; };
@@ -2189,216 +2203,6 @@
         if (!text) return;
         await navigator?.clipboard?.writeText?.(text).catch(() => {});
         if (byId('assistantBriefingNote')) byId('assistantBriefingNote').textContent = '已复制简报全文到剪贴板。';
-      };
-    }
-
-    // P2: Project / Client CRM Dossier modal
-    let projectState = { list: [], activeId: '', editingId: '' };
-    const renderProjectDossier = (dossier) => {
-      const box = byId('projectDossierView');
-      if (!box) return;
-      if (!dossier?.project) {
-        box.innerHTML = '<p class="hint">选择左侧项目查看聚合待办进度与跨群时间线，或点击「+ 新建项目」创建客户档案。</p>';
-        return;
-      }
-      const { project, stats, proposals, timeline } = dossier;
-      box.replaceChildren();
-      const head = document.createElement('div');
-      head.className = 'project-dossier-head';
-      const titleWrap = document.createElement('div');
-      const h3 = document.createElement('h3');
-      h3.textContent = project.name;
-      const meta = document.createElement('p');
-      meta.className = 'hint';
-      meta.textContent = [project.client ? `客户：${project.client}` : '', project.keywords?.length ? `关键词：${project.keywords.join('、')}` : ''].filter(Boolean).join(' · ') || '未设置关键词';
-      titleWrap.append(h3, meta);
-      const editBtn = document.createElement('button');
-      editBtn.type = 'button';
-      editBtn.className = 'quiet';
-      editBtn.textContent = '编辑项目';
-      editBtn.onclick = () => openProjectForm(project);
-      head.append(titleWrap, editBtn);
-
-      const kpis = document.createElement('div');
-      kpis.className = 'telemetry-kpi-grid';
-      for (const [k, v] of [['关联事项', stats.total], ['跟进中', stats.active], ['待我回复', stats.awaitingMe], ['已完结', stats.done]]) {
-        const card = document.createElement('div');
-        card.className = 'telemetry-kpi';
-        const s = document.createElement('span');
-        s.textContent = k;
-        const b = document.createElement('strong');
-        b.textContent = String(v);
-        card.append(s, b);
-        kpis.append(card);
-      }
-
-      box.append(head, kpis);
-      if (project.notes) {
-        const noteEl = document.createElement('p');
-        noteEl.className = 'project-dossier-note';
-        noteEl.textContent = project.notes;
-        box.append(noteEl);
-      }
-      const listTitle = document.createElement('h4');
-      listTitle.textContent = `关联待办与进展（${proposals.length}）`;
-      box.append(listTitle);
-      if (!proposals.length) {
-        const empty = document.createElement('p');
-        empty.className = 'hint';
-        empty.textContent = '暂无命中该项目关键词或关联群聊的工作台事项。';
-        box.append(empty);
-      } else {
-        const ul = document.createElement('div');
-        ul.className = 'project-dossier-items';
-        for (const p of proposals.slice(0, 20)) {
-          const item = document.createElement('button');
-          item.type = 'button';
-          item.className = 'quiet project-dossier-item';
-          const statusLabel = p.status === 'auto_resolved' ? '已完结' : p.status === 'dismissed' ? '已忽略' : p.status === 'pending' ? '待确认' : '跟进中';
-          const stSpan = document.createElement('span');
-          stSpan.className = 'proposal-status-tag';
-          stSpan.textContent = statusLabel;
-          const tSpan = document.createElement('strong');
-          tSpan.textContent = p.title;
-          item.append(stSpan, tSpan);
-          item.onclick = () => {
-            closeDialog(byId('assistantProjectsDialog'));
-            selectedProposalId = p.id;
-            const targetTab = ['auto_resolved', 'dismissed'].includes(p.status) ? 'done' : p.status === 'pending' ? 'pending' : 'progressing';
-            selectProposalTab(targetTab);
-            void loadAssistantState({ offset: 0 });
-          };
-          ul.append(item);
-        }
-        box.append(ul);
-      }
-      if (timeline?.length) {
-        const tlTitle = document.createElement('h4');
-        tlTitle.textContent = `跨源原文动态（最近 ${Math.min(12, timeline.length)} 条）`;
-        box.append(tlTitle);
-        const tlBox = document.createElement('div');
-        tlBox.className = 'project-dossier-timeline';
-        for (const ev of timeline.slice(0, 12)) {
-          const row = document.createElement('div');
-          row.className = 'telemetry-event-row';
-          const dt = ev.timestamp ? new Date(ev.timestamp * 1000).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }) : '';
-          row.textContent = `[${ev.chatName || ev.provider}] ${ev.sender || ''} (${dt})：${String(ev.text || '').slice(0, 120)}`;
-          tlBox.append(row);
-        }
-        box.append(tlBox);
-      }
-    };
-
-    const openProjectForm = (project = null) => {
-      projectState.editingId = project?.id || '';
-      const form = byId('projectCrmForm');
-      if (form) form.hidden = false;
-      if (byId('projectDossierView')) byId('projectDossierView').hidden = true;
-      if (byId('projectNameInput')) byId('projectNameInput').value = project?.name || '';
-      if (byId('projectClientInput')) byId('projectClientInput').value = project?.client || '';
-      if (byId('projectKeywordsInput')) byId('projectKeywordsInput').value = Array.isArray(project?.keywords) ? project.keywords.join(', ') : '';
-      if (byId('projectNotesInput')) byId('projectNotesInput').value = project?.notes || '';
-      if (byId('btnProjectDelete')) byId('btnProjectDelete').hidden = !project?.id;
-    };
-
-    const renderProjectList = () => {
-      const list = byId('projectCrmList');
-      if (!list) return;
-      if (!projectState.list.length) {
-        const p = document.createElement('p');
-        p.className = 'hint';
-        p.textContent = '暂无项目，点击右上角「+ 新建项目」创建客户或交付专项视图。';
-        list.replaceChildren(p);
-        return;
-      }
-      list.replaceChildren(...projectState.list.map((proj) => {
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = `quiet project-crm-nav${proj.id === projectState.activeId ? ' is-selected' : ''}`;
-        const strong = document.createElement('strong');
-        strong.textContent = proj.name;
-        const small = document.createElement('small');
-        small.textContent = proj.client || (proj.keywords?.join(' · ') || '未填客户/关键词');
-        btn.append(strong, small);
-        btn.onclick = async () => {
-          projectState.activeId = proj.id;
-          if (byId('projectCrmForm')) byId('projectCrmForm').hidden = true;
-          if (byId('projectDossierView')) byId('projectDossierView').hidden = false;
-          renderProjectList();
-          const res = await window.bridge?.assistantProjectDossier?.(proj.id).catch(() => null);
-          if (res?.ok) renderProjectDossier(res.dossier);
-        };
-        return btn;
-      }));
-    };
-
-    const loadProjects = async () => {
-      const res = await window.bridge?.assistantProjects?.().catch(() => null);
-      if (res?.ok) {
-        projectState.list = res.projects || [];
-        if (!projectState.activeId && projectState.list[0]) projectState.activeId = projectState.list[0].id;
-        renderProjectList();
-        if (projectState.activeId) {
-          const dos = await window.bridge?.assistantProjectDossier?.(projectState.activeId).catch(() => null);
-          if (dos?.ok) renderProjectDossier(dos.dossier);
-        } else {
-          renderProjectDossier(null);
-        }
-      }
-    };
-
-    if (byId('btnAssistantProjects')) {
-      byId('btnAssistantProjects').onclick = () => {
-        if (byId('projectCrmForm')) byId('projectCrmForm').hidden = true;
-        if (byId('projectDossierView')) byId('projectDossierView').hidden = false;
-        openDialog(byId('assistantProjectsDialog'));
-        void loadProjects();
-      };
-    }
-    if (byId('assistantProjectsClose')) byId('assistantProjectsClose').onclick = () => closeDialog(byId('assistantProjectsDialog'));
-    if (byId('btnProjectNew')) byId('btnProjectNew').onclick = () => openProjectForm(null);
-    if (byId('btnProjectCancelForm')) {
-      byId('btnProjectCancelForm').onclick = () => {
-        if (byId('projectCrmForm')) byId('projectCrmForm').hidden = true;
-        if (byId('projectDossierView')) byId('projectDossierView').hidden = false;
-      };
-    }
-    if (byId('projectCrmForm')) {
-      byId('projectCrmForm').onsubmit = async (e) => {
-        e.preventDefault();
-        const res = await window.bridge?.assistantProjectUpsert?.({
-          id: projectState.editingId || undefined,
-          name: byId('projectNameInput')?.value?.trim() || '',
-          client: byId('projectClientInput')?.value?.trim() || '',
-          keywords: byId('projectKeywordsInput')?.value || '',
-          notes: byId('projectNotesInput')?.value || '',
-        }).catch(() => null);
-        if (res?.ok) {
-          projectState.list = res.projects || [];
-          projectState.activeId = res.project?.id || '';
-          if (byId('projectCrmForm')) byId('projectCrmForm').hidden = true;
-          if (byId('projectDossierView')) byId('projectDossierView').hidden = false;
-          renderProjectList();
-          const dos = await window.bridge?.assistantProjectDossier?.(projectState.activeId).catch(() => null);
-          if (dos?.ok) renderProjectDossier(dos.dossier);
-        }
-      };
-    }
-    if (byId('btnProjectDelete')) {
-      byId('btnProjectDelete').onclick = async () => {
-        if (!projectState.editingId) return;
-        const res = await window.bridge?.assistantProjectDelete?.(projectState.editingId).catch(() => null);
-        if (res?.ok) {
-          projectState.list = res.projects || [];
-          projectState.activeId = projectState.list[0]?.id || '';
-          if (byId('projectCrmForm')) byId('projectCrmForm').hidden = true;
-          if (byId('projectDossierView')) byId('projectDossierView').hidden = false;
-          renderProjectList();
-          if (projectState.activeId) {
-            const dos = await window.bridge?.assistantProjectDossier?.(projectState.activeId).catch(() => null);
-            if (dos?.ok) renderProjectDossier(dos.dossier);
-          } else renderProjectDossier(null);
-        }
       };
     }
 

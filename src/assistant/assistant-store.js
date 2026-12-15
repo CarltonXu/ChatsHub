@@ -136,19 +136,6 @@ CREATE TABLE IF NOT EXISTS subscriptions (
   updated_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_subscriptions_updated ON subscriptions(updated_at DESC);
-
-CREATE TABLE IF NOT EXISTS projects (
-  id TEXT PRIMARY KEY,
-  name TEXT NOT NULL,
-  client TEXT NOT NULL DEFAULT '',
-  keywords_json TEXT NOT NULL DEFAULT '[]',
-  chat_keys_json TEXT NOT NULL DEFAULT '[]',
-  notes TEXT NOT NULL DEFAULT '',
-  status TEXT NOT NULL DEFAULT 'active',
-  created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_projects_updated ON projects(updated_at DESC);
 `;
 
 function safeJsonParse(raw, fallback) {
@@ -791,99 +778,6 @@ async function openAssistantStore(file, { execute: customExecute } = {}) {
     await write(`UPDATE subscriptions SET hit_count=hit_count+1, last_hit_at=MAX(last_hit_at,${at}), updated_at=${Date.now()} WHERE id IN (${clean.map(sql).join(',')});`);
   }
 
-  function hydrateProject(row) {
-    if (!row) return null;
-    return {
-      id: row.id,
-      name: row.name,
-      client: row.client || '',
-      keywords: safeJsonParse(row.keywords_json, []),
-      chatKeys: safeJsonParse(row.chat_keys_json, []),
-      notes: row.notes || '',
-      status: row.status || 'active',
-      createdAt: Number(row.created_at || 0),
-      updatedAt: Number(row.updated_at || 0),
-    };
-  }
-
-  async function listProjects() {
-    const rows = await read('SELECT * FROM projects ORDER BY updated_at DESC, created_at DESC;');
-    return rows.map(hydrateProject);
-  }
-
-  async function upsertProject(input = {}) {
-    const name = String(input.name || '').trim().slice(0, 80);
-    if (!name) throw new Error('请填写项目或客户名称。');
-    const client = String(input.client || '').trim().slice(0, 80);
-    const notes = String(input.notes || '').trim().slice(0, 800);
-    const status = ['active', 'archived'].includes(input.status) ? input.status : 'active';
-    const rawKeywords = Array.isArray(input.keywords)
-      ? input.keywords
-      : String(input.keywords || '').split(/[,，、;\n]+/);
-    const keywords = [...new Set(rawKeywords.map((k) => String(k || '').trim().slice(0, 40)).filter(Boolean))].slice(0, 20);
-    const chatKeys = [...new Set((Array.isArray(input.chatKeys) ? input.chatKeys : []).map((k) => String(k || '').trim().slice(0, 260)).filter(Boolean))].slice(0, 40);
-    const now = Date.now();
-    const id = String(input.id || randomUUID()).slice(0, 64);
-    const [existing] = await read(`SELECT * FROM projects WHERE id=${sql(id)} LIMIT 1;`);
-    if (existing) {
-      await write(`UPDATE projects SET name=${sql(name)}, client=${sql(client)}, keywords_json=${sql(JSON.stringify(keywords))}, chat_keys_json=${sql(JSON.stringify(chatKeys))}, notes=${sql(notes)}, status=${sql(status)}, updated_at=${now} WHERE id=${sql(id)};`);
-    } else {
-      await write(`INSERT INTO projects(id,name,client,keywords_json,chat_keys_json,notes,status,created_at,updated_at) VALUES(${sql(id)},${sql(name)},${sql(client)},${sql(JSON.stringify(keywords))},${sql(JSON.stringify(chatKeys))},${sql(notes)},${sql(status)},${now},${now});`);
-    }
-    const [saved] = await read(`SELECT * FROM projects WHERE id=${sql(id)} LIMIT 1;`);
-    return hydrateProject(saved);
-  }
-
-  async function deleteProject(id) {
-    if (!id) return false;
-    await write(`DELETE FROM projects WHERE id=${sql(String(id))};`);
-    return true;
-  }
-
-  async function getProjectDossier(id) {
-    const [row] = await read(`SELECT * FROM projects WHERE id=${sql(String(id))} LIMIT 1;`);
-    const project = hydrateProject(row);
-    if (!project) return null;
-    const all = await listProposals({ status: 'all', limit: 600 });
-    const chatSet = new Set(project.chatKeys);
-    const kwLower = project.keywords.map((k) => k.toLowerCase());
-    const nameLower = project.name.toLowerCase();
-    const clientLower = project.client.toLowerCase();
-    const matched = all.filter((p) => {
-      const evList = p.evidence || [];
-      if (chatSet.size && evList.some((e) => chatSet.has(`${e.provider}:${e.chatId}`))) return true;
-      const hay = [
-        p.title,
-        p.summary,
-        p.payload?.dynamicSummary,
-        ...evList.map((e) => `${e.chatName || ''} ${e.text || ''}`),
-      ].join(' ').toLowerCase();
-      if (kwLower.some((kw) => kw.length >= 2 && hay.includes(kw))) return true;
-      if (clientLower.length >= 2 && hay.includes(clientLower)) return true;
-      return nameLower.length >= 2 && hay.includes(nameLower);
-    });
-    const active = matched.filter((p) => ['pending', 'progressing', 'approved', 'auto_executed'].includes(p.status));
-    const done = matched.filter((p) => ['auto_resolved', 'dismissed'].includes(p.status));
-    const awaitingMe = active.filter((p) => p.payload?.radarType === 'missed_reply' || p.payload?.awaitingParty === 'me' || p.kind === 'open_loop');
-    const timeline = [];
-    const seenMsg = new Set();
-    for (const p of matched) {
-      for (const ev of p.evidence || []) {
-        const key = `${ev.provider}:${ev.chatId}:${ev.id || ev.timestamp}`;
-        if (seenMsg.has(key)) continue;
-        seenMsg.add(key);
-        timeline.push({ ...ev, proposalTitle: p.title, proposalStatus: p.status });
-      }
-    }
-    timeline.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
-    return {
-      project,
-      stats: { total: matched.length, active: active.length, done: done.length, awaitingMe: awaitingMe.length },
-      proposals: matched.slice(0, 80),
-      timeline: timeline.slice(0, 50),
-    };
-  }
-
   async function close() {
     await tail.catch(() => {});
     await Promise.all([rwSession?.close?.(), roSession?.close?.()]);
@@ -932,10 +826,6 @@ async function openAssistantStore(file, { execute: customExecute } = {}) {
     toggleSubscription,
     deleteSubscription,
     recordSubscriptionHits,
-    listProjects,
-    upsertProject,
-    deleteProject,
-    getProjectDossier,
     close,
   };
 }

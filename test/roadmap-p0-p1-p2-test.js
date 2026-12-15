@@ -440,13 +440,24 @@ test('P1: AI telemetry tracks calls, failovers, tokens, and scene breakdowns acr
     assert.equal(res.failedOver, true);
     assert.ok(primaryCalls >= 1);
 
-    const sum = telemetry.summary();
+    const sum = telemetry.summary('all');
     assert.equal(sum.totalCalls, 2);
     assert.equal(sum.successCalls, 1);
     assert.equal(sum.failedCalls, 1);
     assert.equal(sum.failoverCount, 1);
+    assert.equal(sum.successRate, 50);
     assert.ok(sum.estimatedTotalTokens > 0);
     assert.equal(sum.byScene[0].key, 'translation');
+    assert.equal(sum.series.length, 14);
+
+    const todaySum = telemetry.summary('today');
+    assert.equal(todaySum.totalCalls, 2);
+    assert.equal(todaySum.series.length, 24);
+    assert.equal(todaySum.byScene[0].calls, 2);
+
+    const weekSum = telemetry.summary('7d');
+    assert.equal(weekSum.totalCalls, 2);
+    assert.equal(weekSum.series.length, 7);
 
     await telemetry.flush();
     const reloaded = createAiTelemetry(file);
@@ -559,97 +570,11 @@ test('P1: Windows voice transcription prefers local Whisper CLI and gates cloud 
   assert.equal(cloudOut, '周五发合同');
 });
 
-const { expandSearchQuery, summarizeSearchHits } = require('../src/search/search-ai');
 const { SCHEMA_VERSION, exportProfileBundle, importProfileBundle } = require('../src/assistant/profile-backup');
 const { createTelegramBot, openTelegramStorage } = require('../src/assistant/telegram-bot');
 const { parseEmlContent, parseMboxContent, createLocalMailSource } = require('../src/mail/local-mail-source');
 
-test('P2: Project CRM dossier aggregates matching proposals and cross-group timeline', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chatshub-p2-crm-'));
-  try {
-    const store = await openAssistantStore(path.join(dir, 'assistant.db'));
-    await store.upsertProposals([
-      {
-        id: 'crm-p1',
-        dedupKey: 'crm-1',
-        kind: 'reminder_todo',
-        status: 'pending',
-        title: 'HyperBDR 方案报价',
-        summary: 'HKT 项目需要补充灾备报价单',
-        payload: { awaitingParty: 'me' },
-        evidence: [{ id: 'ev1', provider: 'wechat', chatId: 'hkt-grp', chatName: 'HKT 技术群', sender: 'Eric', timestamp: 1730000100, text: 'HyperBDR 的 OBS 备份细节请确认' }],
-      },
-      {
-        id: 'crm-p2',
-        dedupKey: 'crm-2',
-        kind: 'calendar_event',
-        status: 'auto_resolved',
-        title: '其他无关项目会议',
-        summary: '内部行政例会',
-        evidence: [{ id: 'ev2', provider: 'wechat', chatId: 'admin-grp', chatName: '行政群', sender: 'HR', timestamp: 1730000200, text: '下午两点开会' }],
-      },
-    ]);
-
-    const proj = await store.upsertProject({
-      name: 'HKT 灾备专项',
-      client: 'HKT',
-      keywords: ['HyperBDR', 'OBS'],
-      notes: '核心交付项目',
-    });
-    assert.equal(proj.name, 'HKT 灾备专项');
-
-    const dossier = await store.getProjectDossier(proj.id);
-    assert.equal(dossier.stats.total, 1);
-    assert.equal(dossier.stats.active, 1);
-    assert.equal(dossier.stats.awaitingMe, 1);
-    assert.equal(dossier.proposals[0].id, 'crm-p1');
-    assert.equal(dossier.timeline.length, 1);
-
-    await store.deleteProject(proj.id);
-    assert.equal((await store.listProjects()).length, 0);
-    await store.close();
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('P2: Search AI expands natural queries and summarizes hits with local and model fallback', async () => {
-  const hits = [
-    { provider: 'wechat', chat: 'c1', chatName: '商务群', senderName: '张总', ts: 1730000000, body: '合同盖章件今天下午发出去' },
-  ];
-  const localExp = await expandSearchQuery({ query: '客户催合同进度' });
-  assert.ok(localExp.terms.length >= 1);
-  assert.equal(localExp.usedModel, false);
-
-  const localSum = await summarizeSearchHits({ query: '客户催合同进度', hits });
-  assert.equal(localSum.ok, true);
-  assert.match(localSum.markdown, /合同盖章件/);
-
-  const modelStore = {
-    resolveScene: () => ({
-      primary: { id: 'm1', name: 'TestAI', type: 'compatible', base: 'https://ai.example/v1', protocol: 'openai/chat_completions', model: 'gpt-t', tested: true },
-      backup: null,
-    }),
-    credentials: () => 'sk-test',
-  };
-  const fetcher = async (_url, init) => {
-    const req = JSON.parse(init.body);
-    const isExpand = JSON.stringify(req.messages).includes('扩写');
-    const content = isExpand
-      ? '{"terms":["合同","盖章","催促","签约"]}'
-      : '{"markdown":"### 合同推进要点\\n- [1] 张总确认合同盖章件今日发出。"}';
-    return new Response(JSON.stringify({ choices: [{ message: { content } }] }), { status: 200, headers: { 'content-type': 'application/json' } });
-  };
-  const aiExp = await expandSearchQuery({ query: '客户催合同', modelStore, fetcher });
-  assert.equal(aiExp.usedModel, true);
-  assert.ok(aiExp.terms.includes('盖章'));
-
-  const aiSum = await summarizeSearchHits({ query: '客户催合同', hits, modelStore, fetcher });
-  assert.equal(aiSum.usedModel, true);
-  assert.match(aiSum.markdown, /合同推进要点/);
-});
-
-test('P2: Profile backup exports sanitized bundle and imports rules, subscriptions, and projects cleanly', async () => {
+test('P2: Profile backup exports sanitized bundle and imports rules and subscriptions cleanly', async () => {
   const dirA = fs.mkdtempSync(path.join(os.tmpdir(), 'chatshub-p2-profA-'));
   const dirB = fs.mkdtempSync(path.join(os.tmpdir(), 'chatshub-p2-profB-'));
   try {
@@ -662,7 +587,6 @@ test('P2: Profile backup exports sanitized bundle and imports rules, subscriptio
       briefingSchedule: { morningEnabled: true, morningTime: '08:45', webhookUrl: 'https://hooks.example/a', webhookSecret: 'SECRET_MUST_NOT_LEAK' },
     });
     await storeA.upsertSubscription({ kind: 'keyword', keyword: '发票' });
-    await storeA.upsertProject({ name: '出海专项', client: 'Global', keywords: ['出海', 'OBS'] });
 
     const bundle = await exportProfileBundle({ connectors: connA, assistantStore: storeA });
     assert.equal(bundle.schema, SCHEMA_VERSION);
@@ -674,7 +598,6 @@ test('P2: Profile backup exports sanitized bundle and imports rules, subscriptio
     assert.equal(res.ok, true);
     assert.equal(res.applied.blacklistAdded, 1);
     assert.equal(res.applied.subscriptionsAdded, 1);
-    assert.equal(res.applied.projectsAdded, 1);
     assert.equal(connB.status().customPrompt, '只关注签约交付任务');
     assert.equal(connB.status().missedReplyRadar.thresholdHours, 4);
     assert.equal(connB.status().briefingSchedule.morningTime, '08:45');

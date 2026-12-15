@@ -429,7 +429,8 @@
   function bindHandlers() {
     if (initialized) return;
     initialized = true;
-    const panel = document.querySelector('[data-settings-panel="integrations"]');
+    const panel = document.querySelector('[data-settings-panel="assistant-rules"]')
+      || document.querySelector('[data-settings-panel="third-party-sync"]');
     if (!panel) return;
 
     const chkAutopilot = byId('chkAssistantAutopilot');
@@ -847,9 +848,9 @@
     }
   }
 
-  window.openIntegrationsSettings = function openIntegrationsSettings() {
+  window.openIntegrationsSettings = function openIntegrationsSettings(tab = 'assistant-rules') {
     if (typeof switchPage === 'function') switchPage('settings');
-    document.querySelector('[data-setting="integrations"]')?.click();
+    document.querySelector(`[data-setting="${tab}"]`)?.click();
   };
 
   if (typeof document !== 'undefined') {
