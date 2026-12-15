@@ -311,3 +311,101 @@ test('ai-assistant-ui opens right-to-left context drawer with native left/right 
   assert.equal(openedWechatHit.connection, 'fresh-new-conn');
   assert.equal(byId('assistantContextDrawer').hidden, true);
 });
+
+test('ai-assistant-ui hides analysisReason & blacklist button, and renders userSupplement timeline node as static user note', async () => {
+  const source = fs.readFileSync(require.resolve('../renderer/ai-assistant-ui'), 'utf8');
+
+  function makeNode(tag = 'div', cls = '') {
+    const classes = new Set(cls ? cls.split(/\s+/).filter(Boolean) : []);
+    return {
+      tagName: tag.toUpperCase(),
+      get className() { return [...classes].join(' '); },
+      set className(v) { classes.clear(); for (const c of String(v || '').split(/\s+/).filter(Boolean)) classes.add(c); },
+      hidden: false,
+      disabled: false,
+      textContent: '',
+      value: '',
+      title: '',
+      style: { setProperty() {}, removeProperty() {} },
+      dataset: {},
+      children: [],
+      setAttribute() {},
+      removeAttribute() {},
+      focus() {},
+      append(...items) {
+        for (const it of items) {
+          if (!it) continue;
+          if (it.tagName === 'FRAGMENT') this.append(...it.children);
+          else if (typeof it === 'string') this.children.push(makeNode('#text'));
+          else this.children.push(it);
+        }
+      },
+      replaceChildren(...items) { this.children = []; this.append(...items); },
+      querySelector() { return null; },
+      querySelectorAll() { return []; },
+      classList: {
+        add: (...names) => names.forEach((n) => classes.add(n)),
+        remove: (...names) => names.forEach((n) => classes.delete(n)),
+        toggle: (n, force) => (force === undefined ? (classes.has(n) ? classes.delete(n) : classes.add(n)) : (force ? classes.add(n) : classes.delete(n))),
+        contains: (n) => classes.has(n),
+      },
+    };
+  }
+
+  const ids = new Map();
+  const byId = (id) => {
+    if (!ids.has(id)) { const n = makeNode('div'); n.id = id; ids.set(id, n); }
+    return ids.get(id);
+  };
+  for (const id of [
+    'page-assistant', 'assistantProposalsList', 'assistantMatterInspector', 'assistantEmptyInspector',
+    'inspectorEvidenceList', 'inspectorSummaryText', 'inspectorReasonText', 'inspectorFooterActions',
+  ]) byId(id);
+
+  const proposal = {
+    id: 'prop-ui-clean',
+    kind: 'reminder_todo',
+    status: 'pending',
+    title: '确认报销抬头',
+    summary: '需要给财务确认客户报销抬头',
+    payload: { analysisReason: '内部规则研判字段不应直接展示', resolutionNote: '用户补充：已线下发给财务' },
+    evidence: [
+      { id: 'm1', provider: 'wechat', chatId: 'c1', chatName: '财务群', sender: '财务', timestamp: 1700000100, text: '麻烦发下开票抬头' },
+      { id: 'user-1', provider: 'platform', chatId: 'workbench', chatName: '用户补充说明', sender: '我 · 用户补充', fromMe: true, userSupplement: true, timestamp: 1700000200, text: '我已线下邮件发给财务确认了' },
+    ],
+    createdAt: 1700000100000,
+    updatedAt: 1700000200000,
+  };
+
+  const windowObj = {
+    bridge: {
+      assistantState: async () => ({ ok: true, proposals: [proposal], connectors: { connectors: {} }, traceState: {} }),
+      assistantMarkSeen: async () => ({ ok: true }),
+    },
+  };
+  const docObj = {
+    getElementById: (id) => byId(id),
+    createElement: (tag) => makeNode(tag),
+    createDocumentFragment: () => makeNode('fragment'),
+    addEventListener: () => {},
+  };
+
+  vm.runInNewContext(source, { window: windowObj, document: docObj, globalThis: { window: windowObj }, setTimeout, clearTimeout });
+  await windowObj.refreshAssistantPage();
+  await new Promise(setImmediate);
+
+  const allText = (node) => [node.textContent, ...(node.children || []).map(allText)].join(' ');
+  assert.equal(byId('inspectorSummaryText').textContent, '需要给财务确认客户报销抬头');
+  assert.equal(byId('inspectorReasonText').textContent, '');
+  assert.doesNotMatch(allText(byId('inspectorFooterActions')), /拉黑该群/);
+
+  const timelineNodes = byId('inspectorEvidenceList').children.filter((n) => n.classList?.contains('timeline-node'));
+  assert.equal(timelineNodes.length, 2);
+  const supNode = timelineNodes[1];
+  assert.equal(supNode.classList.contains('is-user-supplement'), true);
+  assert.match(allText(supNode), /用户补充/);
+  assert.match(allText(supNode), /我已线下邮件发给财务确认了/);
+  const supBody = supNode.children[1].children[1];
+  assert.equal(supBody.classList.contains('is-static'), true);
+  assert.equal(supBody.onclick, undefined);
+});

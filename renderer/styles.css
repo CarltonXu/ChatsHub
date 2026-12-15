@@ -1090,6 +1090,10 @@ button.access-action[data-action='revoke']:hover:not(:disabled) { background: va
   width: 15px; height: 15px; background: var(--success);
   color: #fff; border: 2px solid var(--surface);
 }
+.timeline-marker.is-user-supplement {
+  width: 12px; height: 12px; background: color-mix(in srgb, #6366f1 82%, var(--ui-accent));
+  border: 2px solid var(--surface);
+}
 .timeline-card {
   flex: 1; min-width: 0; display: grid; gap: 6px; padding: 10px 12px;
   border: 1px solid var(--line); border-radius: 10px; background: var(--surface);
@@ -1122,12 +1126,17 @@ button.access-action[data-action='revoke']:hover:not(:disabled) { background: va
 }
 .timeline-chat-pill.is-wx { background: color-mix(in srgb, var(--success) 10%, transparent); color: var(--success-ink); }
 .timeline-chat-pill.is-wa { background: color-mix(in srgb, #0d9488 12%, transparent); color: #0f766e; }
+.timeline-chat-pill.is-user { background: color-mix(in srgb, #6366f1 12%, transparent); color: #4338ca; }
 .timeline-role-badge {
   padding: 1px 6px; border-radius: 999px; font-size: 10.5px; font-weight: 600; line-height: 15px;
 }
 .timeline-role-badge.is-origin { background: var(--ui-accent-wash); color: var(--ui-accent-ink); }
 .timeline-role-badge.is-cross { background: var(--amber-wash); color: var(--amber); }
 .timeline-role-badge.is-resolved { background: var(--success-wash); color: var(--success-ink); }
+.timeline-role-badge.is-user-supplement { background: color-mix(in srgb, #6366f1 14%, transparent); color: #4338ca; }
+.timeline-node.is-user-supplement .timeline-card { background: color-mix(in srgb, #6366f1 5%, var(--surface)); border-color: color-mix(in srgb, #6366f1 22%, var(--line)); }
+.timeline-node-body.is-static { cursor: default; }
+.timeline-node-body.is-static:hover p { color: var(--ink); }
 .timeline-node-meta time { margin-inline-start: auto; flex: none; font-size: 11px; color: var(--ink-faint); font-variant-numeric: tabular-nums; }
 .timeline-node-actions {
   display: inline-flex; align-items: center; gap: 4px; flex: none;

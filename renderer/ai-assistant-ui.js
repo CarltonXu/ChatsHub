@@ -166,7 +166,6 @@
     for (const ev of evidence) {
       if (ev.provider === 'wechat') set.add('微信');
       else if (ev.provider === 'whatsapp') set.add('WhatsApp');
-      else if (ev.provider === 'platform') set.add('工作台');
     }
     return [...set];
   }
@@ -567,7 +566,7 @@
           const hay = [
             p.title,
             p.summary,
-            p.payload?.analysisReason,
+            p.payload?.dynamicSummary,
             p.payload?.resolutionNote,
             ...(p.evidence || []).map((e) => `${e.chatName || ''} ${e.sender || ''} ${e.text || ''}`),
           ].join(' ').toLowerCase();
@@ -906,7 +905,7 @@
 
         const sub = document.createElement('p');
         sub.className = 'triage-card-sub';
-        sub.textContent = prop.payload?.resolutionNote || prop.payload?.dynamicSummary || prop.summary || prop.payload?.analysisReason || '';
+        sub.textContent = prop.payload?.resolutionNote || prop.payload?.dynamicSummary || prop.summary || '';
 
         btn.append(top, title, sub);
         body.append(btn);
@@ -995,7 +994,6 @@
     const targetSelect = byId('inspectorTargetSelect');
     const resNotice = byId('inspectorResolutionNotice');
     const conflictBox = byId('inspectorConflictBox');
-    const reasonText = byId('inspectorReasonText');
     const summaryText = byId('inspectorSummaryText');
     const dynamicSummaryText = byId('inspectorDynamicSummaryText');
     const timelineEl = byId('inspectorEvidenceList');
@@ -1038,11 +1036,6 @@
       if (hasConflict) conflictBox.textContent = `跨源信息冲突：① ${prop.payload.conflictA}  ↔  ② ${prop.payload.conflictB}`;
     }
 
-    if (reasonText) {
-      const reason = prop.payload?.analysisReason || '';
-      reasonText.hidden = !reason;
-      if (reason) reasonText.textContent = `研判依据：${reason}`;
-    }
     if (summaryText) summaryText.textContent = prop.summary || '';
     if (dynamicSummaryText) {
       const dyn = prop.payload?.dynamicSummary || '';
@@ -1119,12 +1112,13 @@
         }
 
         const isOrigin = index === 0;
+        const isUserSupplement = !!(ev.userSupplement || ev.provider === 'platform');
         const closureEvId = prop.payload?.tracking?.closureEvidenceId;
         const isResolvedEnd = prop.status === 'auto_resolved'
           && (closureEvId ? ev.id === closureEvId : (index === timeline.length - 1 && !ev.localOnly));
-        const isCross = ev.localOnly === true && !isSameChatAsOrigin(ev);
-        const role = isOrigin ? 'origin' : isResolvedEnd ? 'resolved' : isCross ? 'cross' : 'progress';
-        const roleLabel = isOrigin ? '起点' : isResolvedEnd ? '完结依据' : isCross ? '跨消息参考' : '';
+        const isCross = !isUserSupplement && ev.localOnly === true && !isSameChatAsOrigin(ev);
+        const role = isUserSupplement ? 'user-supplement' : isOrigin ? 'origin' : isResolvedEnd ? 'resolved' : isCross ? 'cross' : 'progress';
+        const roleLabel = isUserSupplement ? (isResolvedEnd ? '用户补充 · 完结' : '用户补充') : isOrigin ? '起点' : isResolvedEnd ? '完结依据' : isCross ? '跨消息参考' : '';
 
         const nodeEl = document.createElement('article');
         const activeEvidence = contextDrawerState.open && contextDrawerState.proposalId === prop.id && contextDrawerState.ev?.id === ev.id;
@@ -1146,15 +1140,15 @@
         const avatarEl = document.createElement('span');
         avatarEl.className = 'timeline-avatar';
         avatarEl.setAttribute('aria-hidden', 'true');
-        renderTimelineAvatar(avatarEl, sender, url, `${ev.provider}:${ev.chatId}:${sender}`);
+        renderTimelineAvatar(avatarEl, isUserSupplement ? '我' : sender, url, `${ev.provider}:${ev.chatId}:${sender}`);
 
         const senderEl = document.createElement('strong');
         senderEl.className = 'timeline-sender';
-        senderEl.textContent = sender;
+        senderEl.textContent = isUserSupplement ? '我（用户补充）' : sender;
 
         const sourceEl = document.createElement('span');
-        sourceEl.className = `timeline-chat-pill is-${ev.provider === 'wechat' ? 'wx' : 'wa'}`;
-        sourceEl.textContent = `${ev.provider === 'wechat' ? '微信' : 'WA'} · ${ev.chatName || ev.chatId || '会话'}`;
+        sourceEl.className = `timeline-chat-pill ${isUserSupplement ? 'is-user' : `is-${ev.provider === 'wechat' ? 'wx' : 'wa'}`}`;
+        sourceEl.textContent = isUserSupplement ? '工作台 · 人工补充' : `${ev.provider === 'wechat' ? '微信' : 'WA'} · ${ev.chatName || ev.chatId || '会话'}`;
 
         metaLine.append(avatarEl, senderEl, sourceEl);
 
@@ -1220,20 +1214,25 @@
         }
 
         const bodyWrap = document.createElement('div');
-        bodyWrap.className = 'timeline-node-body';
-        bodyWrap.setAttribute('role', 'button');
-        bodyWrap.tabIndex = 0;
-        bodyWrap.title = '点击从右侧滑出查看上下聊天记录（支持跳转原会话）';
         const bodyEl = document.createElement('p');
         bodyEl.textContent = ev.text || '';
         bodyWrap.append(bodyEl);
-        bodyWrap.onclick = () => openEvidenceContextDrawer(ev, prop.id);
-        bodyWrap.onkeydown = (e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault();
-            void openEvidenceContextDrawer(ev, prop.id);
-          }
-        };
+        if (isUserSupplement) {
+          bodyWrap.className = 'timeline-node-body is-static';
+          bodyWrap.title = '工作台用户补充记录';
+        } else {
+          bodyWrap.className = 'timeline-node-body';
+          bodyWrap.setAttribute('role', 'button');
+          bodyWrap.tabIndex = 0;
+          bodyWrap.title = '点击从右侧滑出查看上下聊天记录（支持跳转原会话）';
+          bodyWrap.onclick = () => openEvidenceContextDrawer(ev, prop.id);
+          bodyWrap.onkeydown = (e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              void openEvidenceContextDrawer(ev, prop.id);
+            }
+          };
+        }
 
         card.append(metaLine, bodyWrap);
         nodeEl.append(marker, card);
@@ -1420,18 +1419,6 @@
         rightGroup.append(ignoreBtn);
       }
 
-      const blockBtn = document.createElement('button');
-      blockBtn.type = 'button';
-      blockBtn.className = 'quiet';
-      blockBtn.textContent = '拉黑该群';
-      blockBtn.title = '将该事件涉及的会话加入黑名单，以后不再分析';
-      blockBtn.onclick = async () => {
-        const res = await window.bridge?.assistantDismiss?.(prop.id, { blacklistChat: true });
-        if (res?.connectors) window.refreshIntegrationsSettings?.();
-        if (typeof notifyApp === 'function') notifyApp('已将相关会话加入黑名单并清理同类待办。');
-        await loadAssistantState();
-      };
-
       const delBtn = document.createElement('button');
       delBtn.type = 'button';
       delBtn.className = 'danger quiet';
@@ -1440,7 +1427,7 @@
         await window.bridge?.assistantDelete?.(prop.id);
         await loadAssistantState();
       };
-      rightGroup.append(blockBtn, delBtn);
+      rightGroup.append(delBtn);
 
       footer.append(leftGroup, rightGroup);
     }

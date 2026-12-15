@@ -2303,3 +2303,139 @@ test('Phase 2 & 3: cross-chat closure completes master card & external reminder 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('active todo groups accept unquoted colloquial follow-ups without literal keywords and auto-resolve via AI semantic closure', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chatshub-semantic-close-'));
+  const originalFetch = global.fetch;
+  const store = await openAssistantStore(path.join(dir, 'assistant.db'));
+  try {
+    const now = Math.floor(Date.now() / 1000), chatId = 'hkt-colloquial@chatroom';
+    const origin = { id: 'origin-1', body: '@CarltonXu 客户想看下容灾切换演练方案', senderName: 'Lawrence', timestamp: now - 3600 };
+    const { inserted: [card] } = await store.upsertProposals([{
+      dedupKey: 'hkt-dr-plan',
+      kind: 'reminder_todo',
+      status: 'progressing',
+      title: '给 HKT 客户准备容灾切换演练方案',
+      summary: 'Lawrence 反馈客户想评估容灾切换演练步骤',
+      evidence: [{ id: origin.id, provider: 'wechat', chatId, sender: origin.senderName, timestamp: origin.timestamp, text: origin.body }],
+    }]);
+    await store.setWatermark('proactive_last_ts_v3', origin.timestamp);
+
+    const connectors = createConnectorManager(path.join(dir, 'connectors.json'));
+    connectors.updatePreferences({ customPrompt: '只关注直接与我相关和已有待办群聊进展' });
+    const thirdPartyFollowup = { id: 'tp-1', body: '刚电话里跟张总和客户方全部拍板定下来了，就按今天邮件那版执行，这事可以收尾了', senderName: 'Eric', timestamp: now - 120 };
+
+    const engine = createProactiveEngine({
+      assistantStore: store,
+      connectors,
+      modelStore: { list: () => ({ defaultId: 'semantic-model' }), get: () => ({ id: 'semantic-model', type: 'openai', tested: true, model: 'test', base: 'https://fixture.example/v1' }), credentials: () => 'fixture-key' },
+      getWechat: () => ({
+        account: 'wx-acct',
+        readyAt: 'wx-conn',
+        service: {
+          ready: () => true,
+          profile: async () => ({ name: 'CarltonXu' }),
+          conversations: async () => ({ chats: [{ id: chatId, name: 'HKT 项目群', isGroup: true, lastMessageTime: now - 120 }] }),
+          messages: async () => ({ ok: true, messages: [origin, thirdPartyFollowup] }),
+        },
+      }),
+    });
+
+    global.fetch = async (_url, options) => {
+      const data = JSON.parse(JSON.parse(options.body).input[1].content);
+      if (data.crossChatReview) return new Response(JSON.stringify({ output_text: '{"matches":[],"deferredRefs":[]}' }));
+      const byId = new Map((data.newMessages || []).map((m) => [m.id, m]));
+      const r = byId.get('tp-1').ref;
+      if (!data.reviewCandidates) {
+        return new Response(JSON.stringify({
+          output_text: JSON.stringify({
+            events: [{
+              mergeIntoId: card.id,
+              kind: 'reminder_todo',
+              title: card.title,
+              summary: card.summary,
+              status: 'resolved',
+              closureReason: 'Eric 同步双方电话已拍板定案，无需继续跟进',
+              outcomeNote: '客户已拍板定案，按今日邮件版执行',
+              refs: [r],
+            }],
+          }),
+        }));
+      }
+      return new Response(JSON.stringify({
+        output_text: JSON.stringify({
+          decisions: [{
+            candidate: 1,
+            mergeIntoId: card.id,
+            refs: [r],
+            links: [{ ref: r, excerpt: thirdPartyFollowup.body }],
+            status: 'resolved',
+            closureReason: 'Eric 同步双方电话已拍板定案，无需继续跟进',
+            outcomeNote: '客户已拍板定案，按今日邮件版执行',
+          }],
+        }),
+      }));
+    };
+
+    const res = await engine.runCycle({ force: true });
+    assert.equal(res.evolvedCount, 1);
+    const updated = await store.getProposal(card.id);
+    assert.equal(updated.status, 'auto_resolved');
+    assert.ok(updated.evidence.some((e) => e.id === 'tp-1'));
+    assert.equal(updated.payload.tracking.closureEvidenceId, 'tp-1');
+    assert.match(updated.payload.tracking.closureReason, /拍板定案/);
+  } finally {
+    global.fetch = originalFetch;
+    await store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('reanalyzeProposal appends persistent userSupplement node into timeline and updates status', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chatshub-user-supplement-'));
+  const originalFetch = global.fetch;
+  const store = await openAssistantStore(path.join(dir, 'assistant.db'));
+  try {
+    const now = Math.floor(Date.now() / 1000);
+    const { inserted: [card] } = await store.upsertProposals([{
+      dedupKey: 'manual-sup-1',
+      kind: 'reminder_todo',
+      status: 'pending',
+      title: '确认报销发票抬头',
+      summary: '等待确认客户开票抬头',
+      evidence: [{ id: 'm1', provider: 'wechat', chatId: 'c1', sender: '财务', timestamp: now - 500, text: '请确认开票抬头' }],
+    }]);
+
+    const engine = createProactiveEngine({
+      assistantStore: store,
+      connectors: createConnectorManager(path.join(dir, 'connectors.json')),
+      modelStore: { list: () => ({ defaultId: 'reanalyze-model' }), get: () => ({ id: 'reanalyze-model', type: 'openai', tested: true, model: 'test', base: 'https://fixture.example/v1' }), credentials: () => 'fixture-key' },
+    });
+
+    global.fetch = async (_url, options) => {
+      const data = JSON.parse(JSON.parse(options.body).input[1].content);
+      assert.ok(data.timeline.some((entry) => entry.platform === '用户补充' && entry.text === '我已线下把正确发票抬头发给财务并确认收票'));
+      return new Response(JSON.stringify({
+        output_text: JSON.stringify({
+          title: card.title,
+          status: 'resolved',
+          summary: '已核对并发给财务正确抬头，完成闭环。',
+          outcomeNote: '用户线下已发财务并确认收票，待办完结',
+        }),
+      }));
+    };
+
+    const out = await engine.reanalyzeProposal(card.id, { instruction: '我已线下把正确发票抬头发给财务并确认收票' });
+    assert.equal(out.ok, true);
+    assert.equal(out.proposal.status, 'auto_resolved');
+    const supplement = out.proposal.evidence.find((e) => e.userSupplement);
+    assert.ok(supplement);
+    assert.equal(supplement.provider, 'platform');
+    assert.equal(supplement.text, '我已线下把正确发票抬头发给财务并确认收票');
+    assert.equal(out.proposal.payload.tracking.closureEvidenceId, supplement.id);
+  } finally {
+    global.fetch = originalFetch;
+    await store.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
