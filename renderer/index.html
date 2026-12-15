@@ -1399,15 +1399,22 @@
             </section>
           </section>
           <section data-settings-panel="integrations" hidden>
-            <header class="settings-heading" data-window-drag><div><h2>外部联动与智能范围</h2><p>定义幕僚的关注范围、排除噪声会话，并一次性授权日历、提醒事项或备忘录实现自动追踪闭环。</p></div></header>
+            <header class="settings-heading" data-window-drag><div><h2>外部联动与智能范围</h2><p>设置智能工作台的分析范围、排除噪声会话，并授权日历、提醒事项或备忘录实现自动追踪闭环。</p></div></header>
 
-            <section class="settings-card">
+            <section class="settings-card integrations-core-card">
               <label class="switch-row launch-option">
                 <span><strong>开启后台实时监控与自动分析</strong><small>静默监听微信与 WhatsApp 新消息，按以下范围过滤闲聊、更新事件进展并同步结果备注</small></span>
                 <input type="checkbox" id="chkAssistantAutopilot" class="toggle-switch" role="switch" checked>
               </label>
-              <p id="integrationsSummary" class="hint" role="status">正在读取智能配置与联动状态…</p>
-              <label class="switch-row launch-option"><span><strong>首次扫描范围</strong><small>从最近活跃的会话开始。仅影响尚未开始的首扫，不重置已有进度。</small></span><input type="number" id="assistantInitialScanDays" min="1" max="30" step="1" value="3" aria-label="首次扫描天数"></label>
+              <p id="integrationsSummary" class="hint integrations-core-summary" role="status">正在读取智能配置与联动状态…</p>
+              <div class="switch-row launch-option launch-number-row">
+                <span><strong>首次扫描范围</strong><small>首次开启监听时回溯的聊天天数（1–30 天）；仅影响尚未开始的首扫，不重置已有进度。</small></span>
+                <label class="scan-days-control" for="assistantInitialScanDays">
+                  <span class="scan-days-prefix">最近</span>
+                  <input type="number" id="assistantInitialScanDays" min="1" max="30" step="1" value="3" aria-label="首次扫描天数">
+                  <span class="scan-days-unit">天</span>
+                </label>
+              </div>
               <label class="switch-row launch-option">
                 <span><strong>允许云端模型进行跨会话关联</strong><small>开启后，跨会话复核会把候选原文发送给工作台所选模型（包括备用模型）。默认关闭；本机 Ollama 不受影响。</small></span>
                 <input type="checkbox" id="chkAssistantCloudCrossChat" class="toggle-switch" role="switch">
@@ -1416,13 +1423,14 @@
 
             <section class="settings-card integration-card">
               <div class="section-heading">
-                <div><h3>幕僚分析范围与提示词规则</h3><p class="hint">告诉 AI 你的关注重点、工作角色以及哪些日常对话不算待办。</p></div>
+                <div><h3>工作台分析范围与提示词规则</h3><p class="hint">设定你的核心关注重点、个人相关性边界，以及需要跳过的日常闲聊类型。</p></div>
                 <div class="assistant-pane-actions">
-                  <button type="button" class="quiet" data-prompt-preset="我是项目/研发负责人，重点追踪发版排期、阻塞风险、需求变更和我承诺的交付；任何群内寒暄、表情、开玩笑、测试消息一律忽略。">研发/交付视角</button>
-                  <button type="button" class="quiet" data-prompt-preset="我负责商务与客户对接，重点捕捉客户报价、合同审批、发票跟进和约会日程；闲聊和广告推销全部跳过。">商务/客户视角</button>
+                  <button type="button" class="quiet" id="btnResetDefaultPrompt">恢复默认规则</button>
+                  <button type="button" class="quiet" data-prompt-preset="1. 个人相关性：仅关注与我直接相关（@我、我回复或参与推进）的工作事项，无关第三方讨论一律跳过。&#10;2. 聚焦研发与交付：重点追踪需求变更、发版排期、线上故障与阻塞风险；普通闲聊、礼貌应答、测试消息忽略不建卡。&#10;3. 上下文关联：强烈结合上下文排查记录，持续归并同一问题的最新进展并在修复验证后自动完结。">研发/交付视角</button>
+                  <button type="button" class="quiet" data-prompt-preset="1. 个人相关性：仅关注与我直接相关（@我、我回复或参与推进）的工作事项，无关第三方讨论一律跳过。&#10;2. 聚焦商务与客户：重点追踪客户报价、方案沟通、合同审批、开票收款与会议约期；礼貌客套与广告寒暄忽略不建卡。&#10;3. 上下文关联：强烈结合上下文跟进客户诉求变化，持续追加时间线并在确认签约/交付后及时完结。">商务/客户视角</button>
                 </div>
               </div>
-              <textarea id="customPromptInput" class="custom-prompt-textarea" rows="3" maxlength="1200" placeholder="例如：重点关注合同、报价、排期和我答应过别人的事；日常吹水、抢红包、群内玩笑一律忽略…"></textarea>
+              <textarea id="customPromptInput" class="custom-prompt-textarea" rows="5" maxlength="1200" placeholder="例如：仅关注与我相关的真实工作任务、排期、报价和承诺交付；普通礼貌回复和群内闲聊一律忽略…"></textarea>
               <div class="actions"><button type="button" id="btnSaveCustomPrompt" class="primary">保存提示词规则</button><span id="customPromptNote" class="hint" role="status"></span></div>
             </section>
 

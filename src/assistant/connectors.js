@@ -9,7 +9,12 @@ const { execFile } = require('node:child_process');
 const CONNECTOR_IDS = ['calendar', 'reminders', 'notes', 'markdown'];
 const CONNECTOR_MODES = ['approval', 'auto_high_confidence', 'manual'];
 
-const DEFAULT_CUSTOM_PROMPT = '重点关注真实的工作任务、项目排期、合同报价变更、客户跟进、以及需要我本人回复或承诺交付的事项。群内日常闲聊、玩笑、抢红包、拼单、纯表情互动以及寒暄请全部忽略，不要作为待办。';
+const LEGACY_DEFAULT_CUSTOM_PROMPT = '重点关注真实的工作任务、项目排期、合同报价变更、客户跟进、以及需要我本人回复或承诺交付的事项。群内日常闲聊、玩笑、抢红包、拼单、纯表情互动以及寒暄请全部忽略，不要作为待办。';
+const DEFAULT_CUSTOM_PROMPT = [
+  '1. 个人相关性：仅关注与我直接相关的工作事项（群聊中 @我、我做过应答回复或参与推进的对话、以及我发出的承诺与跟进），其余与我无关的第三方讨论一律忽略；单聊/私聊中的工作诉求默认纳入。',
+  '2. 真实待办过滤：重点识别真实的工作任务、项目排期、合同报价变更、客户跟进与交付事项；若我的回复仅仅是礼貌应答或普通聊天（无后续任务价值的“收到/好的/哈哈”及群内寒暄、玩笑、抢红包、拼单、纯表情互动），请忽略不要建卡。',
+  '3. 上下文关联与闭环：强烈结合前后多轮聊天上下文分析，只要新消息与已有待办相关（哪怕换了口语表达或跨会话协同），应自动归并补充原待办的时间线并更新进展；沟通已明确收尾、确认定案或无需继续跟进时，及时完结对应待办。',
+].join('\n');
 
 const DEFAULT_CONFIG = () => ({
   autopilot: true,
@@ -327,9 +332,10 @@ function createConnectorManager(configFile, { platform = process.platform, runSc
     base.initialScanDays = Number.isInteger(raw.initialScanDays) ? Math.max(1, Math.min(30, raw.initialScanDays)) : 3;
     base.desktopNotify = raw.desktopNotify === true;
     base.crossChatCloudAllowed = raw.crossChatCloudAllowed === true;
-    base.customPrompt = typeof raw.customPrompt === 'string' && raw.customPrompt.trim()
-      ? raw.customPrompt.trim().slice(0, 1200)
-      : DEFAULT_CUSTOM_PROMPT;
+    const rawPrompt = typeof raw.customPrompt === 'string' ? raw.customPrompt.trim().slice(0, 1200) : '';
+    base.customPrompt = !rawPrompt || rawPrompt === LEGACY_DEFAULT_CUSTOM_PROMPT
+      ? DEFAULT_CUSTOM_PROMPT
+      : rawPrompt;
     if (Array.isArray(raw.blacklist)) {
       const seen = new Set();
       for (const b of raw.blacklist.slice(0, 200)) {
@@ -394,6 +400,7 @@ function createConnectorManager(configFile, { platform = process.platform, runSc
       desktopNotify: state.desktopNotify,
       crossChatCloudAllowed: state.crossChatCloudAllowed,
       customPrompt: state.customPrompt,
+      defaultCustomPrompt: DEFAULT_CUSTOM_PROMPT,
       blacklist: state.blacklist,
       connectors: Object.fromEntries(CONNECTOR_IDS.map((id) => {
         const c = state.connectors[id];
@@ -701,6 +708,7 @@ function connectorLabel(id) {
 module.exports = {
   CONNECTOR_IDS,
   CONNECTOR_MODES,
+  DEFAULT_CUSTOM_PROMPT,
   connectorLabel,
   textToNotesHtml,
   createConnectorManager,

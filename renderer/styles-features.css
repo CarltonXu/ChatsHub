@@ -271,6 +271,14 @@ button.primary.danger:hover:not(:disabled) { filter:brightness(0.92); background
   background: transparent;
 }
 .settings-card .launch-option:hover { background: transparent; }
+.integrations-core-card { display: grid; gap: 2px; }
+.integrations-core-summary { margin: 2px 0 8px; }
+.integrations-core-card .launch-option + .launch-option { margin-top: 8px; padding-top: 14px; border-top: 1px solid var(--line); }
+.launch-number-row { cursor: default; gap: 16px; }
+.scan-days-control { display: inline-flex; align-items: center; gap: 4px; height: 34px; padding: 0 10px; border: 1px solid var(--control-line); border-radius: 9px; background: var(--paper); flex: none; cursor: text; transition: border-color 120ms var(--ease), box-shadow 120ms var(--ease); }
+.scan-days-control:focus-within { border-color: var(--ui-accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--ui-accent) 18%, transparent); }
+.scan-days-control input[type='number'] { width: 46px; border: 0; background: transparent; padding: 0; text-align: center; font-size: 13.5px; font-weight: 600; color: var(--ink); font-variant-numeric: tabular-nums; outline: none; }
+.scan-days-prefix, .scan-days-unit { font-size: 12px; color: var(--ink-soft); user-select: none; }
 .settings-index-summary { margin: 10px 0 4px; font-size: 12.5px; }
 .settings-danger-row {
   display: flex;

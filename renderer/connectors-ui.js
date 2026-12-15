@@ -334,6 +334,14 @@
     for (const btn of panel.querySelectorAll('[data-prompt-preset]')) {
       btn.onclick = () => {
         if (byId('customPromptInput')) byId('customPromptInput').value = btn.dataset.promptPreset || '';
+        if (byId('customPromptNote')) byId('customPromptNote').textContent = '已填入模板，点击「保存提示词规则」后生效。';
+      };
+    }
+    if (byId('btnResetDefaultPrompt')) {
+      byId('btnResetDefaultPrompt').onclick = () => {
+        const def = latestState?.defaultCustomPrompt || '';
+        if (byId('customPromptInput') && def) byId('customPromptInput').value = def;
+        if (byId('customPromptNote')) byId('customPromptNote').textContent = '已恢复默认规则，点击「保存提示词规则」后生效。';
       };
     }
     if (byId('btnSaveCustomPrompt')) {

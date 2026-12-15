@@ -89,10 +89,19 @@ test('Connector manager persists custom prompt, blacklist, Markdown appendOutcom
 
     const reloaded = createConnectorManager(cfg, { platform: 'darwin' });
     assert.equal(reloaded.status().customPrompt, '只关注客户交付与财务发票，其余闲聊全部跳过。');
+    assert.ok(reloaded.status().defaultCustomPrompt.includes('个人相关性'));
     assert.equal(reloaded.isBlacklisted('wechat', 'spam-group'), true);
 
     reloaded.updatePreferences({ blacklistRemoveKey: 'wechat:spam-group' });
     assert.equal(reloaded.isBlacklisted('wechat', 'spam-group'), false);
+
+    // Legacy untouched default prompt automatically upgrades to the refined 3-point default
+    const legacyCfg = path.join(dir, 'legacy-connectors.json');
+    fs.writeFileSync(legacyCfg, JSON.stringify({
+      customPrompt: '重点关注真实的工作任务、项目排期、合同报价变更、客户跟进、以及需要我本人回复或承诺交付的事项。群内日常闲聊、玩笑、抢红包、拼单、纯表情互动以及寒暄请全部忽略，不要作为待办。',
+    }));
+    const upgraded = createConnectorManager(legacyCfg, { platform: 'darwin' });
+    assert.equal(upgraded.status().customPrompt, upgraded.status().defaultCustomPrompt);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
