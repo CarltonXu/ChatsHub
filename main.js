@@ -45,6 +45,7 @@ const { createWechatBot, openBotStorage } = require('./src/assistant/wechat-bot'
 const { createWechatBotTransport } = require('./src/assistant/wechat-bot-transport');
 const { createBotQueries } = require('./src/assistant/wechat-bot-queries');
 const { formatWorkbenchExport } = require('./src/assistant/workbench-export');
+const { resolveEvidenceContext, resolveEvidenceTarget } = require('./src/assistant/evidence-context');
 const { decodeVoiceInWorker } = require('./src/wechat/wechat-voice');
 const { transcribeWechatVoice } = require('./src/wechat/wechat-transcribe');
 const { decodeVoice: decodeGenericVoice, audioFormat } = require('./src/whatsapp/reader-media');
@@ -1706,6 +1707,30 @@ function registerIpc() {
       return await eng.reanalyzeProposal(id, opts || {});
     } catch (e) {
       return { ok: false, error: e?.message || '更新分析失败。' };
+    }
+  }, { ok: false });
+  handleMain('bridge:assistant-evidence-context', async (_event, input) => {
+    const { assistantStore: db } = await ensureAssistant();
+    try {
+      return await resolveEvidenceContext({
+        input: input || {},
+        getBound: getSummaryBound,
+        sourceIdForConnection: (provider, connection) => sourceRegistry.sourceIdForConnection(provider, connection),
+        assistantStore: db,
+      });
+    } catch (e) {
+      return { ok: false, error: e?.message || '读取上下文失败。' };
+    }
+  }, { ok: false });
+  handleMain('bridge:assistant-evidence-target', async (_event, input) => {
+    try {
+      return await resolveEvidenceTarget({
+        input: input || {},
+        getBound: getSummaryBound,
+        sourceIdForConnection: (provider, connection) => sourceRegistry.sourceIdForConnection(provider, connection),
+      });
+    } catch (e) {
+      return { ok: false, error: e?.message || '解析来源连接失败。' };
     }
   }, { ok: false });
   handleMain('bridge:assistant-save-briefing', async (_event, dayKey, targetConnector = 'notes') => {

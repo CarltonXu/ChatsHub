@@ -26,6 +26,7 @@
   const collapsedDayGroups = new Set();
   const seenThrough = new Map();
   const expandedSegmentsByProp = new Map();
+  let contextDrawerState = { open: false, proposalId: '', ev: null, before: 8, after: 8, reqSeq: 0, loading: false, data: null };
 
   function resolveTimelineAvatar(ev) {
     const sender = ev.fromMe ? '我' : (ev.sender || '成员');
@@ -172,30 +173,274 @@
 
   async function navigateToCitation(ref) {
     try {
+      if (ref.provider === 'wechat' || ref.provider === 'whatsapp') {
+        const resolved = await window.bridge?.assistantEvidenceTarget?.({
+          provider: ref.provider,
+          chatId: ref.chatId,
+          chatName: ref.chatName,
+          messageId: ref.id,
+          timestamp: ref.timestamp,
+          connection: ref.connection,
+          sourceId: ref.sourceId,
+        }).catch(() => null);
+        if (resolved?.ok) {
+          if (ref.provider === 'wechat') {
+            const ok = await window.openIndexedWechat?.({
+              provider: 'wechat',
+              chat: resolved.chatId,
+              id: resolved.messageId || ref.id,
+              ts: resolved.timestamp ?? ref.timestamp,
+              name: resolved.chatName || ref.chatName,
+              connection: resolved.currentConnection,
+            });
+            if (ok) {
+              closeEvidenceContextDrawer();
+              return;
+            }
+          } else if (ref.provider === 'whatsapp') {
+            if (typeof latestStatus !== 'undefined' && latestStatus?.readyAt === resolved.currentConnection) {
+              if (typeof selectConversationSource === 'function') selectConversationSource('whatsapp');
+              if (typeof switchPage === 'function') switchPage('chats');
+              if (typeof openChat === 'function') {
+                openChat(
+                  { id: resolved.chatId, name: resolved.chatName || ref.chatName, isGroup: String(resolved.chatId).endsWith('@g.us') },
+                  resolved.messageId || ref.id,
+                );
+              }
+              closeEvidenceContextDrawer();
+              return;
+            }
+          }
+        }
+        if (ref.planId && window.bridge?.backupOpen) {
+          const res = await window.bridge.backupOpen({ id: ref.planId, chat: ref.chatId, messageId: ref.id });
+          if (res?.ok) return;
+        }
+        if (resolved?.error) {
+          if (typeof notifyApp === 'function') notifyApp(resolved.error);
+          return;
+        }
+      }
       if (ref.planId && window.bridge?.backupOpen) {
         const res = await window.bridge.backupOpen({ id: ref.planId, chat: ref.chatId, messageId: ref.id });
         if (res?.ok) return;
       }
-      if (ref.provider === 'wechat') {
-        const ok = await window.openIndexedWechat?.({
-          provider: 'wechat',
-          chat: ref.chatId,
-          id: ref.id,
-          ts: ref.timestamp,
-          name: ref.chatName,
-          connection: ref.connection,
-        });
-        if (ok) return;
-      } else if (ref.provider === 'whatsapp') {
-        if (typeof latestStatus !== 'undefined' && latestStatus?.readyAt === ref.connection) {
-          if (typeof selectConversationSource === 'function') selectConversationSource('whatsapp');
-          if (typeof switchPage === 'function') switchPage('chats');
-          if (typeof openChat === 'function') openChat({ id: ref.chatId, name: ref.chatName, isGroup: String(ref.chatId).endsWith('@g.us') }, ref.id);
-          return;
-        }
-      }
     } catch { /* notify below */ }
-    if (typeof notifyApp === 'function') notifyApp('该条记录所在来源连接已变化，请刷新来源后重试。');
+    if (typeof notifyApp === 'function') notifyApp('当前来源暂未连接或消息已不在活跃会话中，请连接原账号后重试。');
+  }
+
+  function closeEvidenceContextDrawer() {
+    contextDrawerState = { open: false, proposalId: '', ev: null, before: 8, after: 8, reqSeq: contextDrawerState.reqSeq + 1, loading: false, data: null };
+    const drawer = byId('assistantContextDrawer');
+    if (drawer) drawer.hidden = true;
+    const listEl = byId('inspectorEvidenceList');
+    if (listEl?.querySelectorAll) {
+      for (const node of listEl.querySelectorAll('.timeline-node.is-context-active')) {
+        node.classList.remove('is-context-active');
+      }
+    }
+  }
+
+  function renderEvidenceContextDrawer() {
+    const drawer = byId('assistantContextDrawer');
+    if (!drawer) return;
+    drawer.hidden = !contextDrawerState.open;
+    if (!contextDrawerState.open) return;
+
+    const providerEl = byId('assistantContextProvider');
+    const chatEl = byId('assistantContextChatName');
+    const subEl = byId('assistantContextSubtitle');
+    const openBtn = byId('btnContextOpenChat');
+    const closeBtn = byId('btnContextClose');
+    const bannerEl = byId('assistantContextBanner');
+    const bodyEl = byId('assistantContextBody');
+    const ev = contextDrawerState.ev || {};
+    const data = contextDrawerState.data;
+
+    if (closeBtn) closeBtn.onclick = () => closeEvidenceContextDrawer();
+    if (providerEl) {
+      const isWx = ev.provider === 'wechat';
+      const isWa = ev.provider === 'whatsapp';
+      providerEl.className = `timeline-chat-pill ${isWx ? 'is-wx' : isWa ? 'is-wa' : ''}`.trim();
+      providerEl.textContent = isWx ? '微信' : isWa ? 'WhatsApp' : '工作台';
+    }
+    if (chatEl) chatEl.textContent = data?.chatName || ev.chatName || ev.chatId || '会话上下文';
+
+    if (contextDrawerState.loading) {
+      if (subEl) subEl.textContent = `正在读取目标消息前后 ${contextDrawerState.before} 条上下文…`;
+      if (bannerEl) bannerEl.hidden = true;
+      if (openBtn) openBtn.hidden = true;
+      if (bodyEl) {
+        const loadingBox = document.createElement('div');
+        loadingBox.className = 'context-drawer-loading';
+        const line1 = document.createElement('span');
+        line1.className = 'msg-translation-shimmer';
+        const line2 = document.createElement('span');
+        line2.className = 'msg-translation-shimmer is-short';
+        const hint = document.createElement('p');
+        hint.className = 'hint';
+        hint.textContent = '正在加载原始聊天上下文…';
+        loadingBox.append(line1, line2, hint);
+        bodyEl.replaceChildren(loadingBox);
+      }
+      return;
+    }
+
+    const messages = Array.isArray(data?.messages) ? data.messages : [];
+    if (subEl) {
+      subEl.textContent = data?.live
+        ? `共展示 ${messages.length} 条上下文消息（目标消息前后各 ${data.beforeCount || contextDrawerState.before} 条）`
+        : `工作台已保存关联记录 · ${messages.length} 条`;
+    }
+    if (openBtn) {
+      openBtn.hidden = !data?.canOpenChat;
+      openBtn.onclick = () => navigateToCitation({
+        ...ev,
+        ...(data?.currentConnection ? { connection: data.currentConnection } : {}),
+        ...(data?.currentSourceId ? { sourceId: data.currentSourceId } : {}),
+      });
+    }
+    if (bannerEl) {
+      const note = data?.note || (!data?.ok && data?.error) || '';
+      bannerEl.hidden = !note;
+      if (note) bannerEl.textContent = note;
+    }
+
+    if (!bodyEl) return;
+    if (!messages.length) {
+      const empty = document.createElement('p');
+      empty.className = 'hint';
+      empty.textContent = data?.error || '暂未读取到前后聊天上下文。';
+      bodyEl.replaceChildren(empty);
+      return;
+    }
+
+    const frag = document.createDocumentFragment();
+    if (data?.live && data.hasMoreBefore && contextDrawerState.before < 36) {
+      const moreBeforeBtn = document.createElement('button');
+      moreBeforeBtn.type = 'button';
+      moreBeforeBtn.className = 'quiet context-drawer-load-btn';
+      moreBeforeBtn.textContent = '↑ 加载更早 10 条';
+      moreBeforeBtn.onclick = () => void openEvidenceContextDrawer(ev, contextDrawerState.proposalId, {
+        before: contextDrawerState.before + 10,
+        after: contextDrawerState.after,
+        preserveScroll: true,
+      });
+      frag.append(moreBeforeBtn);
+    }
+
+    let targetNode = null;
+    for (const msg of messages) {
+      const item = document.createElement('article');
+      item.className = `context-drawer-msg${msg.fromMe ? ' is-me' : ''}${msg.isTarget ? ' is-target' : ''}`;
+      if (msg.id) item.dataset.messageId = msg.id;
+
+      const head = document.createElement('div');
+      head.className = 'context-drawer-msg-head';
+      const sender = document.createElement('strong');
+      sender.textContent = msg.senderName || (msg.fromMe ? '我' : '成员');
+      head.append(sender);
+      if (msg.isTarget) {
+        const badge = document.createElement('span');
+        badge.className = 'context-drawer-target-pill';
+        badge.textContent = '当前溯源';
+        head.append(badge);
+      }
+      if (msg.timestamp) {
+        const t = document.createElement('time');
+        t.textContent = formatShortTime(msg.timestamp);
+        head.append(t);
+      }
+      item.append(head);
+
+      if (msg.quoteText) {
+        const q = document.createElement('p');
+        q.className = 'context-drawer-msg-quote';
+        q.textContent = `${msg.quoteSender ? `${msg.quoteSender}：` : ''}${msg.quoteText}`;
+        item.append(q);
+      }
+
+      const body = document.createElement('p');
+      body.className = 'context-drawer-msg-body';
+      if (msg.body) {
+        body.textContent = msg.body;
+      } else if (msg.attachmentName) {
+        body.className = 'context-drawer-msg-media';
+        body.textContent = `[文件] ${msg.attachmentName}`;
+      } else if (msg.hasMedia) {
+        body.className = 'context-drawer-msg-media';
+        body.textContent = msg.type === 'image' ? '[图片]' : msg.type === 'video' ? '[视频]' : msg.type === 'audio' ? '[语音]' : '[媒体消息]';
+      } else {
+        body.className = 'context-drawer-msg-media';
+        body.textContent = '[非文本消息]';
+      }
+      item.append(body);
+
+      if (msg.isTarget) targetNode = item;
+      frag.append(item);
+    }
+
+    if (data?.live && data.hasMoreAfter && contextDrawerState.after < 36) {
+      const moreAfterBtn = document.createElement('button');
+      moreAfterBtn.type = 'button';
+      moreAfterBtn.className = 'quiet context-drawer-load-btn';
+      moreAfterBtn.textContent = '↓ 加载后续 10 条';
+      moreAfterBtn.onclick = () => void openEvidenceContextDrawer(ev, contextDrawerState.proposalId, {
+        before: contextDrawerState.before,
+        after: contextDrawerState.after + 10,
+        preserveScroll: true,
+      });
+      frag.append(moreAfterBtn);
+    }
+
+    bodyEl.replaceChildren(frag);
+    if (targetNode && !contextDrawerState.preserveScroll) {
+      targetNode.scrollIntoView?.({ block: 'center' });
+    }
+  }
+
+  async function openEvidenceContextDrawer(ev, proposalId = selectedProposalId, { before = 8, after = 8, preserveScroll = false } = {}) {
+    if (!ev) return;
+    const reqSeq = contextDrawerState.reqSeq + 1;
+    contextDrawerState = {
+      open: true,
+      proposalId: proposalId || selectedProposalId,
+      ev,
+      before,
+      after,
+      reqSeq,
+      loading: !preserveScroll,
+      preserveScroll,
+      data: preserveScroll ? contextDrawerState.data : null,
+    };
+    const listEl = byId('inspectorEvidenceList');
+    if (listEl?.querySelectorAll) {
+      for (const node of listEl.querySelectorAll('.timeline-node')) {
+        node.classList.toggle('is-context-active', !!(ev.id && node.dataset?.evidenceId === ev.id));
+      }
+    }
+    renderEvidenceContextDrawer();
+
+    const res = await window.bridge?.assistantEvidenceContext?.({
+      proposalId: contextDrawerState.proposalId,
+      provider: ev.provider,
+      chatId: ev.chatId,
+      chatName: ev.chatName,
+      messageId: ev.id,
+      timestamp: ev.timestamp,
+      connection: ev.connection,
+      sourceId: ev.sourceId,
+      text: ev.text,
+      senderName: ev.sender,
+      fromMe: !!ev.fromMe,
+      before,
+      after,
+    }).catch((err) => ({ ok: false, error: err?.message || '读取上下文失败。' }));
+
+    if (contextDrawerState.reqSeq !== reqSeq) return;
+    contextDrawerState.loading = false;
+    contextDrawerState.data = res || { ok: false, error: '无法读取消息上下文。' };
+    renderEvidenceContextDrawer();
   }
 
   function preferredConnectorForProposal(prop, connectorsState) {
@@ -614,6 +859,9 @@
     const prop = rows.find((p) => p.id === selectedProposalId) || null;
     if (renderedProposalId !== (prop?.id || '')) {
       renderedProposalId = prop?.id || '';
+      if (contextDrawerState.open && contextDrawerState.proposalId !== renderedProposalId) {
+        closeEvidenceContextDrawer();
+      }
       const inspectorScroll = byId('assistantInspectorScroll');
       if (inspectorScroll) inspectorScroll.scrollTop = 0;
     }
@@ -810,7 +1058,9 @@
         const roleLabel = isOrigin ? '起点' : isResolvedEnd ? '完结依据' : isCross ? '跨消息参考' : '';
 
         const nodeEl = document.createElement('article');
-        nodeEl.className = `timeline-node is-${role}${ev.fromMe ? ' is-me' : ''}`;
+        const activeEvidence = contextDrawerState.open && contextDrawerState.proposalId === prop.id && contextDrawerState.ev?.id === ev.id;
+        nodeEl.className = `timeline-node is-${role}${ev.fromMe ? ' is-me' : ''}${activeEvidence ? ' is-context-active' : ''}`;
+        if (ev.id) nodeEl.dataset.evidenceId = ev.id;
 
         const marker = document.createElement('span');
         marker.className = `timeline-marker is-${role}`;
@@ -904,15 +1154,15 @@
         bodyWrap.className = 'timeline-node-body';
         bodyWrap.setAttribute('role', 'button');
         bodyWrap.tabIndex = 0;
-        bodyWrap.title = '点击定位到原聊天消息';
+        bodyWrap.title = '点击在左侧抽屉查看上下聊天记录（支持跳转原会话）';
         const bodyEl = document.createElement('p');
         bodyEl.textContent = ev.text || '';
         bodyWrap.append(bodyEl);
-        bodyWrap.onclick = () => void navigateToCitation(ev);
+        bodyWrap.onclick = () => openEvidenceContextDrawer(ev, prop.id);
         bodyWrap.onkeydown = (e) => {
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
-            void navigateToCitation(ev);
+            void openEvidenceContextDrawer(ev, prop.id);
           }
         };
 
@@ -1979,6 +2229,10 @@
   };
 
   document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && contextDrawerState.open) {
+      closeEvidenceContextDrawer();
+      return;
+    }
     if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'j') {
       const active = document.activeElement?.tagName;
       if (['INPUT', 'TEXTAREA', 'SELECT'].includes(active)) return;

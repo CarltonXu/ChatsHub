@@ -1353,14 +1353,16 @@ async function startService(opts) {
       const items = page.messages.filter(accept).reverse().slice(0, limit);
       return { ok: true, items, hasMore: false, nextOffset: null };
     },
-    async messageContext(chatId, id) {
+    async messageContext(chatId, id, opts = {}) {
       if (stopping || clientState !== 'ready') return { ok: false, error: '数据来源还未就绪。' };
+      const before = Number.isInteger(opts?.before) ? Math.max(1, Math.min(40, opts.before)) : 12;
+      const after = Number.isInteger(opts?.after) ? Math.max(1, Math.min(40, opts.after)) : 12;
       const store = cache, local = desktop;
       const stanza = typeof id === 'string' && id.startsWith('stanza:') ? id.slice(7) : '';
       const matchMsg = (list) => stanza
         ? list?.find((m) => m.id === stanza || String(m.id || '').split('_')[2] === stanza || String(m.id || '').endsWith(`_${stanza}`))
         : list?.find((m) => m.id === id);
-      let messages = local ? await local.messageContext(chatId, id) : await store?.messageContext(chatId, id);
+      let messages = local ? await local.messageContext(chatId, id, { before, after }) : await store?.messageContext(chatId, id);
       if (stopping || (!local && store !== cache)) return { ok: false, error: '数据来源已切换。' };
       let target = matchMsg(messages);
       if (!target && !local && client) {
@@ -1372,7 +1374,7 @@ async function startService(opts) {
               ? raw.findIndex((m) => m.id?.id === stanza || m.id?._serialized === stanza)
               : raw.findIndex((m) => m.id?._serialized === id);
             if (idx >= 0) {
-              const slice = raw.slice(Math.max(0, idx - 12), idx + 13);
+              const slice = raw.slice(Math.max(0, idx - before), idx + after + 1);
               const contactCache = new Map();
               messages = await Promise.all(slice.map((m) => messageSummary(m, contactCache, client, true, true, true)));
               resolveBatchQuotes(messages);

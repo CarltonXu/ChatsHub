@@ -1716,6 +1716,24 @@
               <footer class="inspector-footer" id="inspectorFooterActions"></footer>
             </div>
           </section>
+
+          <aside id="assistantContextDrawer" class="assistant-context-drawer" aria-label="原始聊天上下文" hidden>
+            <header class="context-drawer-head">
+              <div class="context-drawer-title-wrap">
+                <div class="context-drawer-meta-row">
+                  <span id="assistantContextProvider" class="timeline-chat-pill">微信</span>
+                  <strong id="assistantContextChatName">会话上下文</strong>
+                </div>
+                <p id="assistantContextSubtitle" class="hint">正在读取前后聊天上下文…</p>
+              </div>
+              <div class="context-drawer-actions">
+                <button type="button" id="btnContextOpenChat" class="quiet" hidden>在原会话打开</button>
+                <button type="button" id="btnContextClose" class="quiet" aria-label="收起上下文抽屉">收起</button>
+              </div>
+            </header>
+            <p id="assistantContextBanner" class="context-drawer-banner hint" role="status" hidden></p>
+            <div id="assistantContextBody" class="context-drawer-body"></div>
+          </aside>
         </div>
       </div>
     </section>
