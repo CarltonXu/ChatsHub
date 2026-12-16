@@ -127,6 +127,8 @@ test('dark mode separates menu rail, conversation list and reading pane with WeC
   assert.match(css,/\.inbox-pane, \.inbox-foot \{ background: var\(--dark-inbox\)/);
   assert.match(css,/\.thread-pane, \.thread-header, \.message-list, \.thread-foot \{ background: var\(--chat-canvas\); \}/);
   assert.match(css,/--ui-accent: #167b5d;/,'light theme keeps its green accent');
+  assert.match(css,/--light-rail: #ebebed;/,'light theme uses soft WeChat-style neutral rail');
+  assert.match(css,/--sent-surface: #95ec69;/,'light theme uses WeChat mint green sent bubbles');
   const storageCss=read('renderer/storage-prototype.css');
   assert.match(storageCss,/--sp-select: var\(--ui-accent\);/);
   assert.match(storageCss,/@media \(prefers-color-scheme: dark\)[\s\S]*?--sp-select: var\(--primary-fill\)/);

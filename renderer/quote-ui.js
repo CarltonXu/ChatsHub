@@ -58,14 +58,12 @@
   let activeMenu = null;
   let menuCleanup = null;
   let activeHover = null;
-  let hoverTimer = null;
-
-  function clearHoverTimer() {
-    if (hoverTimer) { clearTimeout(hoverTimer); hoverTimer = null; }
-  }
+  let activeHoverBlock = null;
+  let hoverCleanup = null;
 
   function closeQuoteHoverPreview() {
-    clearHoverTimer();
+    if (hoverCleanup) { hoverCleanup(); hoverCleanup = null; }
+    activeHoverBlock = null;
     if (activeHover) {
       activeHover.hidden = true;
       activeHover.replaceChildren();
@@ -84,16 +82,19 @@
   function openQuoteHoverPreview(block, quote, formatText) {
     if (typeof document === 'undefined' || !document.body || !block?.isConnected) return;
     if (activeMenu && !activeMenu.hidden) return;
+    closeQuoteHoverPreview();
     let card = document.getElementById('quoteHoverPreview');
     if (!card) {
       card = document.createElement('div');
       card.id = 'quoteHoverPreview';
       card.className = 'quote-hover-preview';
-      card.setAttribute('role', 'tooltip');
+      card.setAttribute('role', 'region');
+      card.setAttribute('aria-label', '引用完整预览');
       card.hidden = true;
       document.body.appendChild(card);
     }
     activeHover = card;
+    activeHoverBlock = block;
     card.replaceChildren();
 
     const head = document.createElement('div');
@@ -154,22 +155,39 @@
 
     const foot = document.createElement('div');
     foot.className = 'quote-hover-foot';
-    foot.textContent = '左键点击或右键「Find in Chat」定位原消息';
+    foot.textContent = '右键点击引用「Find in Chat」可定位原消息';
     card.appendChild(foot);
 
     card.hidden = false;
     const anchor = block.getBoundingClientRect?.();
-    if (!anchor) return;
-    const box = card.getBoundingClientRect?.() || { width: 280, height: 140 };
-    const vw = window.innerWidth || 1024;
-    const vh = window.innerHeight || 768;
-    const w = box.width || 280;
-    const h = box.height || 140;
-    const left = Math.max(10, Math.min(anchor.left, vw - w - 10));
-    const preferTop = anchor.top - h - 8 >= 10;
-    const top = preferTop ? anchor.top - h - 8 : Math.min(vh - h - 10, anchor.bottom + 8);
-    card.style.left = `${left}px`;
-    card.style.top = `${Math.max(10, top)}px`;
+    if (anchor) {
+      const box = card.getBoundingClientRect?.() || { width: 280, height: 140 };
+      const vw = window.innerWidth || 1024;
+      const vh = window.innerHeight || 768;
+      const w = box.width || 280;
+      const h = box.height || 140;
+      const rightX = (anchor.right ?? (anchor.left + (anchor.width || 180))) + 10;
+      const left = rightX + w <= vw - 10 ? rightX : Math.max(10, anchor.left - w - 10);
+      const top = Math.max(10, Math.min(anchor.top - 4, vh - h - 10));
+      card.style.left = `${left}px`;
+      card.style.top = `${top}px`;
+    }
+
+    const onPointerDown = (e) => {
+      if (!card.contains(e.target) && !block.contains(e.target)) closeQuoteHoverPreview();
+    };
+    const onKeyDown = (e) => { if (e.key === 'Escape') closeQuoteHoverPreview(); };
+    const onDismiss = () => closeQuoteHoverPreview();
+    document.addEventListener('pointerdown', onPointerDown, true);
+    document.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('scroll', onDismiss, true);
+    window.addEventListener('resize', onDismiss);
+    hoverCleanup = () => {
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      document.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('scroll', onDismiss, true);
+      window.removeEventListener('resize', onDismiss);
+    };
   }
 
   function closeQuoteContextMenu() {
@@ -274,7 +292,7 @@
     block.className = `${baseClass} msg-quote is-${qType}`;
     block.tabIndex = 0;
     block.setAttribute('role', 'button');
-    block.setAttribute('aria-label', '引用消息，点击或右键 Find in Chat 定位原消息');
+    block.setAttribute('aria-label', '引用消息，点击查看完整内容，右键 Find in Chat 定位原消息');
     if (quote?.targetId) block.dataset.quoteTargetId = quote.targetId;
     if (quote?.targetServerId) block.dataset.quoteServerId = quote.targetServerId;
     if (quote?.targetTimestamp) block.dataset.quoteTimestamp = String(quote.targetTimestamp);
@@ -375,26 +393,22 @@
       if (next.mediaUrl) paintThumb(next.mediaUrl);
     };
 
-    block.addEventListener('mouseenter', () => {
-      clearHoverTimer();
-      hoverTimer = setTimeout(() => {
-        hoverTimer = null;
-        openQuoteHoverPreview(block, quote, formatText);
-      }, 220);
-      if (hoverTimer && typeof hoverTimer.unref === 'function') hoverTimer.unref();
-    });
-    block.addEventListener('mouseleave', () => closeQuoteHoverPreview());
+    const togglePreview = () => {
+      if (activeHover && !activeHover.hidden && activeHoverBlock === block) {
+        closeQuoteHoverPreview();
+        return;
+      }
+      openQuoteHoverPreview(block, quote, formatText);
+    };
     block.addEventListener('click', (e) => {
       e.stopPropagation();
-      closeQuoteHoverPreview();
-      options.onJump?.(quote, block);
+      togglePreview();
     });
     block.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
         e.stopPropagation();
-        closeQuoteHoverPreview();
-        options.onJump?.(quote, block);
+        togglePreview();
       }
     });
     block.addEventListener('contextmenu', (e) => {

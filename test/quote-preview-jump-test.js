@@ -292,16 +292,18 @@ test('Shared quote UI renders image/video/document/text previews, context menu, 
     items[0].click();
     assert.deepEqual(jumps, ['msg-doc-1']);
 
-    // Hovering a quote opens the preview popover after delay and mouseleave hides it
-    docBlock.dispatchEvent({ type: 'mouseenter' });
-    await new Promise((r) => setTimeout(r, 260));
+    // Left-click toggles the preview card on the right of the quote block (does NOT jump)
+    docBlock.click();
     const hoverCard = globalThis.document.getElementById('quoteHoverPreview');
     assert.ok(hoverCard);
     assert.equal(hoverCard.hidden, false);
+    assert.equal(hoverCard.style.left, '190px');
     assert.match(hoverCard.textContent, /Carol/);
     assert.match(hoverCard.textContent, /季度汇报\.pdf/);
-    docBlock.dispatchEvent({ type: 'mouseleave' });
-    await new Promise((r) => setTimeout(r, 150));
+    assert.deepEqual(jumps, ['msg-doc-1']);
+
+    // Clicking again toggles preview closed cleanly
+    docBlock.click();
     assert.equal(hoverCard.hidden, true);
 
     // Right-click on video quote includes preview & Find in Chat
@@ -311,8 +313,11 @@ test('Shared quote UI renders image/video/document/text previews, context menu, 
     vItems[1].click();
     assert.deepEqual(previews, ['msg-vid-1']);
 
-    // Left-click jumps consistently
-    imgBlock.click();
+    // Right-click Find in Chat on imgBlock jumps to original message
+    imgBlock.dispatchEvent({ type: 'contextmenu', clientX: 50, clientY: 60, preventDefault: () => {}, stopPropagation: () => {} });
+    const iItems = menu.querySelectorAll('.quote-context-item');
+    assert.equal(iItems[0].children[1].textContent, 'Find in Chat · 定位原消息');
+    iItems[0].click();
     assert.deepEqual(jumps, ['msg-doc-1', 'msg-img-1']);
   } finally {
     env.cleanup();
@@ -358,7 +363,7 @@ test('highlightLocatedRow flashes whole located row and auto-clears classes; det
   assert.equal(rowEl.classList.contains('is-date-jump-target'), true);
   assert.equal(dayEl.classList.contains('is-date-jump-day'), true);
   assert.equal(timers.length, 1);
-  assert.equal(timers[0].ms, 1750);
+  assert.equal(timers[0].ms, 1250);
 
   timers[0].fn();
   assert.equal(rowEl.classList.contains('is-locate-flash'), false);
@@ -372,9 +377,11 @@ test('highlightLocatedRow flashes whole located row and auto-clears classes; det
   const waUi = fs.readFileSync(path.join(rootDir, 'renderer/renderer.js'), 'utf8');
 
   assert.match(styles, /@keyframes row-locate-pulse/);
-  assert.match(styles, /\.message-bubble\.is-bare-media\s*\{/);
+  assert.match(styles, /\.msg:is\(\.is-locate-flash,\s*\.message-search-hit,\s*\.wx-search-jump-target,\s*\.is-date-jump-target\)::before/);
+  assert.match(styles, /\.message-bubble\.is-bare-media[\s\S]*?\{/);
+  assert.match(styles, /\.message-media-button:hover:not\(:disabled\)\s*\{[^}]*background:\s*transparent;/);
   assert.match(styles, /\.msg\.me\s+\.message-content\s*\{\s*align-items:\s*flex-end;/);
-  assert.match(styles, /\.msg-quote\s*\{/);
+  assert.match(styles, /\.msg-quote\s*\{[^}]*background:\s*transparent;/);
   assert.match(wechatUi, /quoteBlock = fillWechatBody\(body,\s*m,\s*c,\s*\{\s*detachQuote:\s*true\s*\}\)/);
   assert.match(wechatUi, /content\.append\(header,\s*bubble\);\s*if\s*\(quoteBlock\)\s*content\.append\(quoteBlock\);/);
   assert.match(waUi, /const contentEl = div\.querySelector\('\.message-content'\);[\s\S]*?contentEl\?\.append\?\.\(quoteEl\);/);

@@ -74,7 +74,7 @@ function sizeImage() {
   img.style.width = `${img.naturalWidth * scale}px`;
   img.style.height = `${img.naturalHeight * scale}px`;
   img.style.marginTop = `${Math.max(0, (stage.clientHeight - img.naturalHeight * scale) / 2)}px`;
-  $('btnZoomReset').textContent = zoom === 1 ? '适应窗口' : `${Math.round(zoom * 100)}%`;
+  $('btnZoomReset').textContent = zoom === 1 ? '1:1' : `${Math.round(zoom * 100)}%`;
 }
 
 function renderViewer() {
@@ -86,7 +86,7 @@ function renderViewer() {
   $('viewerStage').scrollTo(0, 0);
   const image = $('viewerImage');
   image.style.width = image.style.height = '';
-  $('btnZoomReset').textContent = '适应窗口';
+  $('btnZoomReset').textContent = '1:1';
   image.src = message.mediaDataUrl || message.mediaUrl;
   const info = `${viewerIndex + 1} / ${viewerItems.length} · ${viewerScope ? (message.senderName || (message.fromMe ? '我' : viewerScope.name)) : senderLabel(message, currentChatName, !!currentChat?.isGroup)} · ${fmtTime(message.time)}`;
   $('viewerInfo').textContent = info;
