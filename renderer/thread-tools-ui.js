@@ -871,7 +871,7 @@
         if (locateFlashTimers.get(container) === timer) locateFlashTimers.delete(container);
         targetRow.classList?.remove('is-locate-flash', 'wx-search-jump-target', 'message-search-hit', 'is-date-jump-target');
         dayHeader?.classList?.remove('is-date-jump-day');
-      }, 1250);
+      }, 2700);
       if (timer && typeof timer.unref === 'function') timer.unref();
       locateFlashTimers.set(container, timer);
     }

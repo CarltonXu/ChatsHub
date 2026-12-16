@@ -102,7 +102,7 @@ test('dark mode separates menu rail, conversation list and reading pane with WeC
   const tokens=block=>Object.fromEntries([...block.matchAll(/--([\w-]+):\s*(#[\da-f]{6});/gi)].map(([,k,v])=>[k,v]));
   const darkBlock=css.match(/@media \(prefers-color-scheme: dark\) \{\s*:root \{([^}]+)\}/)[1];
   const dark=tokens(darkBlock);
-  for(const name of ['dark-rail','dark-inbox','dark-inbox-head','chat-canvas','paper','surface','raised','selected-surface','wx-green','sent-surface','sent-ink','primary-fill','ui-accent-wash']) {
+  for(const name of ['dark-rail','dark-inbox','dark-inbox-head','chat-canvas','paper','surface','raised','selected-surface','selected-ink','wx-green','sent-surface','sent-ink','primary-fill','ui-accent-wash']) {
     assert.match(dark[name],/^#[\da-f]{6}$/i,name);
   }
   assert.equal(dark['dark-rail'],'#1c1c1e');
@@ -110,6 +110,8 @@ test('dark mode separates menu rail, conversation list and reading pane with WeC
   assert.equal(dark['chat-canvas'],'#19191b');
   assert.equal(dark.surface,'#202022');
   assert.equal(dark['wx-green'],'#28c468');
+  assert.equal(dark['selected-surface'],dark['wx-green']);
+  assert.equal(dark['selected-ink'],'#0a170f');
   assert.equal(dark['sent-surface'],dark['wx-green']);
   assert.equal(dark['sent-ink'],'#0a170f');
   assert.notEqual(dark['selected-surface'],dark['dark-inbox']);
@@ -118,7 +120,7 @@ test('dark mode separates menu rail, conversation list and reading pane with WeC
     const c=parseInt(hex.slice(1+2*i,3+2*i),16)/255;
     return sum+weight*(c<=0.04045?c/12.92:((c+0.055)/1.055)**2.4);
   },0);
-  for(const [fg,bg] of [[dark.ink,dark.surface],[dark.ink,dark['chat-canvas']],[dark['ink-faint'],dark['dark-inbox']],[dark['ink-faint'],dark['selected-surface']],[dark['sent-ink'],dark['sent-surface']],['#ffffff',dark['primary-fill']],['#ffffff',dark['primary-hover']]]) {
+  for(const [fg,bg] of [[dark.ink,dark.surface],[dark.ink,dark['chat-canvas']],[dark['ink-faint'],dark['dark-inbox']],[dark['selected-ink'],dark['selected-surface']],[dark['sent-ink'],dark['sent-surface']],['#ffffff',dark['primary-fill']],['#ffffff',dark['primary-hover']]]) {
     const [lo,hi]=[luminance(fg),luminance(bg)].sort((a,b)=>a-b);
     assert.ok((hi+0.05)/(lo+0.05)>=4.5,`${fg} on ${bg}`);
   }
@@ -128,7 +130,9 @@ test('dark mode separates menu rail, conversation list and reading pane with WeC
   assert.match(css,/\.thread-pane, \.thread-header, \.message-list, \.thread-foot \{ background: var\(--chat-canvas\); \}/);
   assert.match(css,/--ui-accent: #167b5d;/,'light theme keeps its green accent');
   assert.match(css,/--light-rail: #ebebed;/,'light theme uses soft WeChat-style neutral rail');
-  assert.match(css,/--sent-surface: #95ec69;/,'light theme uses WeChat mint green sent bubbles');
+  assert.match(css,/--sent-surface: #28c468;/,'light theme shares unified WeChat green sent bubbles');
+  assert.match(css,/--selected-surface: #28c468;/,'light theme shares unified WeChat green menu selection');
+  assert.match(css,/\.conversation-list \.chat-row \{[^}]*transition:\s*none;/,'chat row switches cleanly without white text transition flash');
   const storageCss=read('renderer/storage-prototype.css');
   assert.match(storageCss,/--sp-select: var\(--ui-accent\);/);
   assert.match(storageCss,/@media \(prefers-color-scheme: dark\)[\s\S]*?--sp-select: var\(--primary-fill\)/);

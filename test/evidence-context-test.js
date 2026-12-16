@@ -310,6 +310,10 @@ test('ai-assistant-ui opens right-to-left context drawer with native left/right 
   assert.equal(notified, '');
   assert.equal(openedWechatHit.connection, 'fresh-new-conn');
   assert.equal(byId('assistantContextDrawer').hidden, true);
+
+  const html = fs.readFileSync(require.resolve('../renderer/index.html'), 'utf8');
+  assert.match(html, /id="btnContextTranslateAll"[^>]*data-tooltip="中英互译"[^>]*><svg\b/);
+  assert.match(html, /id="btnContextOpenChat"[^>]*data-tooltip="在原会话中打开"[^>]*><svg\b/);
 });
 
 test('ai-assistant-ui hides analysisReason & blacklist button, and renders userSupplement timeline node as static user note', async () => {

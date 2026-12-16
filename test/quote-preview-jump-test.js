@@ -363,7 +363,7 @@ test('highlightLocatedRow flashes whole located row and auto-clears classes; det
   assert.equal(rowEl.classList.contains('is-date-jump-target'), true);
   assert.equal(dayEl.classList.contains('is-date-jump-day'), true);
   assert.equal(timers.length, 1);
-  assert.equal(timers[0].ms, 1250);
+  assert.equal(timers[0].ms, 2700);
 
   timers[0].fn();
   assert.equal(rowEl.classList.contains('is-locate-flash'), false);
@@ -378,10 +378,13 @@ test('highlightLocatedRow flashes whole located row and auto-clears classes; det
 
   assert.match(styles, /@keyframes row-locate-pulse/);
   assert.match(styles, /\.msg:is\(\.is-locate-flash,\s*\.message-search-hit,\s*\.wx-search-jump-target,\s*\.is-date-jump-target\)::before/);
-  assert.match(styles, /\.message-bubble\.is-bare-media[\s\S]*?\{/);
+  assert.match(styles, /\.message-bubble\.is-bare-media[\s\S]*?align-self:\s*flex-start;/);
+  assert.match(styles, /\.wx-bubble-media\s*\{[^}]*display:\s*flex;\s*flex-direction:\s*column;\s*align-items:\s*flex-start;/);
+  assert.match(styles, /\.wx-image-frame\.message-media-button:hover:not\(:disabled\)\s*\{[^}]*inline-size:\s*fit-content;[^}]*background:\s*transparent;/);
   assert.match(styles, /\.message-media-button:hover:not\(:disabled\)\s*\{[^}]*background:\s*transparent;/);
   assert.match(styles, /\.msg\.me\s+\.message-content\s*\{\s*align-items:\s*flex-end;/);
-  assert.match(styles, /\.msg-quote\s*\{[^}]*background:\s*transparent;/);
+  assert.match(styles, /\.msg-quote\s*\{[^}]*max-width:\s*min\(100%,\s*320px\);[^}]*background:\s*transparent;/);
+  assert.match(styles, /\.msg-quote-text\s*\{[^}]*-webkit-line-clamp:\s*2;/);
   assert.match(wechatUi, /quoteBlock = fillWechatBody\(body,\s*m,\s*c,\s*\{\s*detachQuote:\s*true\s*\}\)/);
   assert.match(wechatUi, /content\.append\(header,\s*bubble\);\s*if\s*\(quoteBlock\)\s*content\.append\(quoteBlock\);/);
   assert.match(waUi, /const contentEl = div\.querySelector\('\.message-content'\);[\s\S]*?contentEl\?\.append\?\.\(quoteEl\);/);
