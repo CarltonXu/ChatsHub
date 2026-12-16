@@ -56,7 +56,11 @@ async function sqlRun(file, command, {read=false,signal}={}) {
     child.stdin.end(`.timeout 5000\nPRAGMA trusted_schema=OFF;\n${read?'':'PRAGMA synchronous=FULL;\n'}${command}\n`);
   });
 }
-const assetPattern=new RegExp(`^[a-f0-9]{64}\\.(?:${archivedExtensions})$`);
+const assetFolders=['media','files','voices'];
+const assetFolder=category=>category==='document'?'files':category==='audio'?'voices':'media';
+const assetPattern=new RegExp(`^(?:(?:media|files|voices)/)?[a-f0-9]{64}\\.(?:${archivedExtensions})$`);
+const assetRelativePath=asset=>typeof asset==='string'&&assetPattern.test(asset)?(/^(?:media|files|voices)\//.test(asset)?asset:`media/${asset}`):null;
+const assetSha256=asset=>{const rel=assetRelativePath(asset);return rel?path.posix.basename(rel).slice(0,64):null;};
 async function fileHash(file,signal){
   const st=await regular(file); const fd=await fs.open(file,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
   try { const digest=createHash('sha256'); for await(const chunk of fd.createReadStream({autoClose:false})){signal?.throwIfAborted();digest.update(chunk);}return {sha256:digest.digest('hex'),bytes:st.size}; }
@@ -65,7 +69,7 @@ async function fileHash(file,signal){
 async function openStore(root,id,{create=false,signal}={}) {
   await marker(root,id);
   await safeDirectory(path.join(root,'data'),create);
-  for(const name of ['media','viewer','snapshots','avatars'])await safeDirectory(path.join(root,name),true);
+  for(const name of ['media','files','voices','viewer','snapshots','avatars'])await safeDirectory(path.join(root,name),true);
   const file=path.join(root,'data','archive.sqlite');
   for(const suffix of ['-journal','-wal','-shm'])await regular(file+suffix,true);
   if(!await regular(file,true)){
@@ -145,4 +149,4 @@ async function openRecoverableStore(root,id,{signal,mayRebuild=()=>false}={}) {
   }
   return {store:await openStore(root,id,{create:true,signal}),recovery:{kind:'rebuild'}};
 }
-module.exports={atomic,assetPattern,fileHash,hash,marker,openStore,openReadOnlyArchive,openRecoverableStore,regular,restore,safeDirectory,snapshot,sql,verifySnapshot};
+module.exports={atomic,assetFolder,assetFolders,assetPattern,assetRelativePath,assetSha256,fileHash,hash,marker,openStore,openReadOnlyArchive,openRecoverableStore,regular,restore,safeDirectory,snapshot,sql,verifySnapshot};

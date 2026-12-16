@@ -11,7 +11,7 @@ function voiceDuration(content){
 }
 function voiceRecord(row,chatId,timestamp){
   const pick=(names)=>names.map((n)=>row[n]).find(v=>v!=null);
-  const raw=pick(['server_id','serverId','svr_id','msg_svr_id','WCDB_CT_server_id']);
+  const raw=pick(['chatsHubExactServerId','server_id','serverId','svr_id','msg_svr_id','WCDB_CT_server_id']);
   const text=typeof raw==='string'||Number.isSafeInteger(raw)?String(raw):'';
   let server='0';
   if(/^-?[1-9]\d{0,18}$/.test(text)) { const n=BigInt(text);if(BigInt.asIntN(64,n)===n)server=text; }

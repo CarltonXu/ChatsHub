@@ -667,7 +667,10 @@ async function createWechatSource({ directory, resources, staging, key, reader, 
                   if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) extra = `${extra.slice(0, sep)}:${path.join(nativeRoot, rel)}`;
                 }
               }
-              return worker.query(action, chat, time, local, extra);
+              return serial(() => {
+                check();
+                return worker.query(action, chat, time, local, extra);
+              });
             });
             const decoded = await heavy(() => decodeVoiceInWorker(raw));
             return { bytes: decoded.wav, ext: 'wav', mime: 'audio/wav' };

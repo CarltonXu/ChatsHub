@@ -3,7 +3,7 @@ const fs=require('node:fs/promises');
 const path=require('node:path');
 const {randomUUID}=require('node:crypto');
 const {exportRecord,writeAsset,imageFromData,describeMediaReason}=require('../archive/conversation-archive');
-const {assetPattern,fileHash,hash,marker,openRecoverableStore,regular,safeDirectory,snapshot,sql,verifySnapshot}=require('./store');
+const {assetFolder,assetPattern,assetRelativePath,assetSha256,fileHash,hash,marker,openRecoverableStore,regular,safeDirectory,snapshot,sql,verifySnapshot}=require('./store');
 const {publish}=require('./viewer');
 const allTypes=['text','image','video','audio','document','other'];
 const seconds=()=>Math.floor(Date.now()/1000);
@@ -17,12 +17,13 @@ function errorText(e){
   if(['ENOENT','ENOTDIR','ESTALE','EACCES','EPERM','EIO'].includes(e?.code))return '档案目录、磁盘或权限不可用。';
   return /^[\p{Script=Han}\p{P}\p{N}\p{Zs}A-Za-z／]+$/u.test(e?.message||'')?e.message.slice(0,240):'归档操作未完成，请检查来源与目录。';
 }
-async function saveMedia(store,asset,signal){
+async function saveMedia(store,asset,signal,category){
   if(asset?.dataUrl)asset=imageFromData(asset.dataUrl);
-  const id=randomUUID(), dir=path.join(store.root,'media');await safeDirectory(dir);await marker(store.root,store.id);
-  const result=await writeAsset(store.root,`pending-${id}`,asset,128*1024**2,signal);
-  const temp=path.join(store.root,result.path), file=`${result.sha256}${path.extname(temp)}`;
-  const target=path.join(dir,file), previous=mediaLocks.get(target);
+  const folder=assetFolder(category);
+  const id=randomUUID(), dir=path.join(store.root,folder);await safeDirectory(dir);await marker(store.root,store.id);
+  const result=await writeAsset(store.root,`pending-${id}`,asset,128*1024**2,signal,folder);
+  const temp=path.join(store.root,result.path), filename=`${result.sha256}${path.extname(temp)}`, file=`${folder}/${filename}`;
+  const target=path.join(dir,filename), previous=mediaLocks.get(target);
   let release;const lock=new Promise(r=>{release=r;});mediaLocks.set(target,lock);
   try {
     await previous;signal.throwIfAborted();await marker(store.root,store.id);
@@ -34,6 +35,29 @@ async function saveMedia(store,asset,signal){
     await fs.rename(temp,target);return {file,bytes:result.bytes};
   }finally{await fs.unlink(temp).catch(()=>{});release();if(mediaLocks.get(target)===lock)mediaLocks.delete(target);}
 }
+async function migrateTypedAssetFolders(store,signal){
+  const [done]=await store.q("SELECT 1 FROM meta WHERE key='typed-asset-folders-v1';");
+  if(done)return;
+  const rows=await store.q("SELECT DISTINCT asset,json_extract(payload,'$.category') category FROM messages WHERE asset IS NOT NULL AND asset NOT LIKE '%/%' AND json_extract(payload,'$.category') IN ('document','audio');");
+  if(!rows.length){await store.write("INSERT OR IGNORE INTO meta VALUES('typed-asset-folders-v1','1');");return;}
+  const shared=new Set((await store.q("SELECT DISTINCT asset FROM messages WHERE asset IS NOT NULL AND asset NOT LIKE '%/%' AND coalesce(json_extract(payload,'$.category'),'') NOT IN ('document','audio');")).map(r=>r.asset));
+  const statements=[];
+  for(const {asset,category} of rows){
+    signal.throwIfAborted();
+    if(!assetPattern.test(asset)||asset.includes('/'))continue;
+    const folder=assetFolder(category), srcDir=path.join(store.root,'media'), dstDir=path.join(store.root,folder);
+    await safeDirectory(srcDir,true);await safeDirectory(dstDir,true);await marker(store.root,store.id);
+    const src=path.join(srcDir,asset), dst=path.join(dstDir,asset), next=`${folder}/${asset}`;
+    if(await regular(dst,true)){
+      if(!shared.has(asset)&&await regular(src,true))await fs.unlink(src).catch(()=>{});
+    }else if(await regular(src,true)){
+      if(shared.has(asset)){const tmp=`${dst}.${randomUUID()}.tmp`;try{await fs.copyFile(src,tmp);await fs.rename(tmp,dst);}finally{await fs.unlink(tmp).catch(()=>{});}}
+      else await fs.rename(src,dst);
+    }else continue;
+    statements.push(`INSERT OR IGNORE INTO dirty SELECT chat,day FROM messages WHERE asset=${sql(asset)} AND json_extract(payload,'$.category')=${sql(category)}; UPDATE messages SET asset=${sql(next)} WHERE asset=${sql(asset)} AND json_extract(payload,'$.category')=${sql(category)};`);
+  }
+  await store.write(`${statements.join('\n')}\n${statements.length?"INSERT OR REPLACE INTO meta VALUES('pending','1');\n":''}INSERT OR IGNORE INTO meta VALUES('typed-asset-folders-v1','1');`);
+}
 async function checkAssets(store,deep,signal,onPhase){
   let last='', removed=0;
   for(;;){
@@ -41,9 +65,10 @@ async function checkAssets(store,deep,signal,onPhase){
     if(!rows.length)break;
     for(const {asset} of rows){
       signal.throwIfAborted();last=asset;
-      const valid=assetPattern.test(asset), file=valid?path.join(store.root,'media',asset):null;
+      const rel=assetRelativePath(asset), expected=assetSha256(asset), file=rel?path.join(store.root,...rel.split('/')):null;
+      if(rel)await safeDirectory(path.join(store.root,rel.split('/')[0]),true);
       const exists=file&&await regular(file,true);
-      if(exists&&(!deep||(await fileHash(file,signal)).sha256===asset.slice(0,64)))continue;
+      if(exists&&(!deep||(await fileHash(file,signal)).sha256===expected))continue;
       await store.write(`INSERT OR IGNORE INTO dirty SELECT chat,day FROM messages WHERE asset=${sql(asset)}; UPDATE messages SET asset=NULL,reason='归档附件缺失或损坏，等待从来源补齐',retry=0 WHERE asset=${sql(asset)}; INSERT OR REPLACE INTO meta VALUES('pending','1');`);removed++;
     }
   }
@@ -71,6 +96,11 @@ async function runArchive(plan,task,{source,valid,signal,notify=()=>{},waitForFo
     if(!upgradedAttachments){
       const retryCodes=['voice_unsupported','media_unsupported','document_changed',...(process.platform==='win32'?['image_missing','document_missing']:[])];
       await store.write(`UPDATE messages SET retry=0 WHERE asset IS NULL AND reason IN (${retryCodes.map(code=>sql(describeMediaReason(code))).join(',')}); INSERT OR IGNORE INTO meta VALUES('original-downloads-v4','1');`);
+    }
+    const [upgradedAudioRetries]=await store.q("SELECT 1 FROM meta WHERE key='original-downloads-v5';");
+    if(!upgradedAudioRetries){
+      const retryAudioReasons=['source_busy','voice_reference_missing'].map(code=>sql(describeMediaReason(code))).join(',');
+      await store.write(`UPDATE messages SET retry=0 WHERE asset IS NULL AND json_extract(payload,'$.category')='audio' AND reason IN (${retryAudioReasons}); INSERT OR IGNORE INTO meta VALUES('original-downloads-v5','1');`);
     }
   }
   if(recovery){
@@ -103,6 +133,7 @@ async function runArchive(plan,task,{source,valid,signal,notify=()=>{},waitForFo
   }
   function committed(){task.dataSaved=true;notify(task);}
   if(task.mode==='repair')await verifySnapshot(store.file,plan.id);
+  await migrateTypedAssetFolders(store,signal);
   // An interrupted publication is replayed before any source access.
   const pending=await store.q("SELECT 1 pending FROM meta WHERE key='pending' LIMIT 1;");
   if(recovery?.kind!=='rebuild'&&(recovery||pending.length||task.mode==='repair'||!await regular(path.join(plan.root,'index.html'),true))){
@@ -251,7 +282,7 @@ async function runArchive(plan,task,{source,valid,signal,notify=()=>{},waitForFo
                 phase('media',`保存 ${chat.name} 的附件`);
                 checked=1;
                 try{
-                  const result=await saveMedia(store,await adapter.media({...m,...r}),signal);
+                  const result=await saveMedia(store,await adapter.media({...m,...r}),signal,r.category);
                   asset=result.file;reason=null;retry=0;saved=1;bytes=result.bytes;
                 }catch(e){
                   check();

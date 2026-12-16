@@ -4,8 +4,8 @@ const {archivedExtensions}=require('./attachment-formats');
 
 // Serialized into an offline page. Message strings become text nodes, never HTML.
 function bootArchive(info, options = {}) {
-  const backupAsset=new RegExp(`^[a-f0-9]{64}\\.(?:${options.extensions})$`);
-  const archiveAsset=new RegExp(`^(?:(?:avatars|media|files|voices)\\/[am][0-9a-f]+|media\\/[0-9a-f]{64})\\.(?:${options.extensions})$`);
+  const backupAsset=new RegExp(`^(?:(?:media|files|voices)\\/)?[a-f0-9]{64}\\.(?:${options.extensions})$`);
+  const archiveAsset=new RegExp(`^(?:(?:avatars|media|files|voices)\\/[am][0-9a-f]+|(?:media|files|voices)\\/[0-9a-f]{64})\\.(?:${options.extensions})$`);
   const $ = (id) => document.getElementById(id);
   const list=$('messages'), status=$('status'), pane=$('reader');
   list.replaceChildren();$('timeline').replaceChildren();$('kind').replaceChildren();
@@ -70,7 +70,7 @@ function bootArchive(info, options = {}) {
       return options.loadChunk(info.chunks[index]).then(rows=>{
         const data=rows.map((row,offset)=>{
           const {asset,reason,...record}=row;
-          const path=typeof asset==='string'&&backupAsset.test(asset)?`media/${asset}`:null;
+          const path=typeof asset==='string'&&backupAsset.test(asset)?(/^(?:media|files|voices)\//.test(asset)?asset:`media/${asset}`):null;
           return {...record,id:`archive-row-${index}-${offset}`,asset:path?{status:'included',path}:reason||row.mediaOmitted?{status:'unavailable',message:reason||'计划未启用附件保存'}:null};
         });
         cache.set(index,data);if(cache.size>WINDOW)cache.delete(cache.keys().next().value);
@@ -116,14 +116,14 @@ function bootArchive(info, options = {}) {
     if (foundAt != null) return bubble;
     const asset=assetPath(row.asset?.path);
     if (asset) {
-      if (row.category==='video' && /\.mp4$/.test(asset) || row.category==='audio' && /\.(?:ogg|mp3|wav|m4a)$/.test(asset)) {
+      if (row.category==='video' && /\.mp4$/.test(asset) || row.category==='audio' && /\.(?:ogg|mp3|wav|m4a|opus)$/.test(asset)) {
         const player=document.createElement(row.category);player.controls=true;player.preload='none';player.src=asset;bubble.append(player);
       } else {
         if ((row.category==='image' || row.type==='sticker') && /\.(?:png|jpg|gif|webp|avif)$/.test(asset)) {
           const open=document.createElement('button');open.type='button';open.className='archive-image-button';open.dataset.archiveImage='';open.setAttribute('aria-label','放大图片');
           const img=document.createElement('img');img.className='attachment';img.src=asset;img.alt=names[category(row)];img.loading='lazy';img.onerror=()=>open.replaceWith(Object.assign(document.createElement('small'),{textContent:'图片文件不可用'}));open.append(img);bubble.append(open);
         } else {
-          const link=document.createElement('a');link.href=asset;link.download='';link.textContent=/\.wxgf$/.test(asset)?'下载图片原件（WXGF，无法预览）':'下载附件原件';bubble.append(link);
+          const link=document.createElement('a');link.href=asset;link.download=row.attachment?.name||'';link.textContent=/\.wxgf$/.test(asset)?'下载图片原件（WXGF，无法预览）':'下载附件原件';bubble.append(link);
         }
       }
     } else if (row.asset?.status==='unavailable') text(bubble,'small',`${names[category(row)] || '附件'}未包含：${row.asset.message || '不可用'}`);

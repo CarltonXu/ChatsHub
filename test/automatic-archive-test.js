@@ -53,8 +53,8 @@ test('an old format rejection is retried immediately and the original ZIP stays 
  const upgraded=await run(fixed);
  assert.equal(upgraded.children[0].attachmentFailed,0);
  const [stored]=await store.q("SELECT asset,reason,json_extract(payload,'$.attachment.name') name FROM messages;");
- assert.equal(stored.name,title);assert.equal(stored.reason,null);assert.match(stored.asset,assetPattern);assert.match(stored.asset,/\.zip$/);
- assert.deepEqual(await fs.readFile(path.join(root,'media',stored.asset)),bytes);
+ assert.equal(stored.name,title);assert.equal(stored.reason,null);assert.match(stored.asset,assetPattern);assert.match(stored.asset,/^files\/[a-f0-9]{64}\.zip$/);
+ assert.deepEqual(await fs.readFile(path.join(root,...stored.asset.split('/'))),bytes);
  const checked=await run(fixed,{mode:'repair'});
  assert.equal(checked.status,'done');assert.equal((await store.q('SELECT asset FROM messages;'))[0].asset,stored.asset);
 });
@@ -264,7 +264,7 @@ test('read-only archive validation reports damaged assets and absent viewer chun
  await run(source(()=>[message('proof',ts-10,'附证图片','image')]));
  const [row]=await store.q('SELECT asset FROM messages;');
  const [piece]=await store.q('SELECT parts FROM pieces;');
- const asset=path.join(root,'media',row.asset),chunk=path.join(root,'viewer',JSON.parse(piece.parts)[0]);
+ const asset=path.join(root,...row.asset.split('/')),chunk=path.join(root,'viewer',JSON.parse(piece.parts)[0]);
  await fs.writeFile(asset,'damaged content');await fs.unlink(chunk);
  const handlers=new Map(),sender={mainFrame:{}},event={sender,senderFrame:sender.mainFrame};
  const home=path.join(root,'test-settings');await fs.mkdir(home);
@@ -355,6 +355,160 @@ test('auto-archive backs up stickers, voice, and documents from WeChat source ba
  const saved=await store.q('SELECT id,asset,reason FROM messages ORDER BY id;');
  assert.equal(saved.length,2);
  for(const row of saved){assert.equal(row.reason,null);assert.match(row.asset,assetPattern);}
- assert.ok(saved.find(r=>r.id==='d1').asset.endsWith('.pdf'));
- assert.ok(saved.find(r=>r.id==='s1').asset.endsWith('.png'));
+ assert.match(saved.find(r=>r.id==='d1').asset,/^files\/[a-f0-9]{64}\.pdf$/);
+ assert.match(saved.find(r=>r.id==='s1').asset,/^media\/[a-f0-9]{64}\.png$/);
+});
+
+test('auto-archive backs up audio and documents alongside image and video, retries source_busy audio, and viewer preserves document names and opus audio',async t=>{
+ const {store,root,ts,run}=await fixture(t);
+ const {encode}=require('../vendor/silk-wasm');
+ const {decodeVoiceInWorker}=require('../src/wechat/wechat-voice');
+ const {assetPattern}=require('../src/backup/store');
+ const {describeMediaReason}=require('../src/archive/conversation-archive');
+ const {entry}=require('../src/backup/viewer'), vm=require('node:vm');
+ const pcm=Buffer.alloc(24000*2/5);
+ for(let i=0;i<pcm.length/2;i++)pcm.writeInt16LE(Math.round(3000*Math.sin(2*Math.PI*i*440/24000)),i*2);
+ const {data:silkBytes}=await encode(pcm,24000);
+ const mp4=Buffer.from('00000018667479706d70343200000000','hex');
+ const pdf=Buffer.from('%PDF-1.4\narchive-doc');
+
+ const rows=[
+  {id:'img1',timestamp:ts,senderName:'测试',type:'image',hasMedia:true,exportAsset:{id:'i1'},body:''},
+  {id:'vid1',timestamp:ts,senderName:'测试',type:'video',hasMedia:true,exportAsset:{id:'v1'},body:''},
+  {id:'aud1',timestamp:ts,senderName:'测试',type:'audio',hasMedia:true,exportAsset:{chatId:'test',timestamp:ts,server:'1001',local:1},body:''},
+  {id:'aud2',timestamp:ts,senderName:'测试',type:'audio',hasMedia:true,exportAsset:{chatId:'test',timestamp:ts,server:'1002',local:2},body:''},
+  {id:'doc1',timestamp:ts,senderName:'测试',type:'document',hasMedia:true,attachment:{name:'方案报价.pdf'},exportAsset:{title:'方案报价.pdf',size:pdf.length},body:'方案报价.pdf'},
+ ];
+
+ let busy=false;
+ const initial=await run(source(()=>rows,async row=>{
+  if(row.category==='image')return {bytes:png,ext:'png',mime:'image/png'};
+  if(row.category==='video')return {bytes:mp4,ext:'mp4',mime:'video/mp4'};
+  if(row.category==='document')return {bytes:pdf,ext:'pdf',mime:'application/pdf',downloadOnly:true};
+  if(row.category==='audio'){
+   if(busy)throw new Error('source_busy');
+   busy=true;
+   try{const decoded=await decodeVoiceInWorker(Buffer.from(silkBytes));return {bytes:decoded.wav,ext:'wav',mime:'audio/wav'};}
+   finally{busy=false;}
+  }
+  throw new Error('media_unsupported');
+ }));
+ assert.equal(initial.children[0].attachmentFailed,1);
+ await store.write(`DELETE FROM meta WHERE key='original-downloads-v5'; UPDATE messages SET retry=2147483600 WHERE id='aud2' AND reason=${JSON.stringify(describeMediaReason('source_busy')).replace(/'/g,"''")};`);
+
+ let workerBusy=false;
+ const retryRun=await run(source(()=>rows,async row=>{
+  if(row.category==='audio'){
+   if(workerBusy)throw new Error('source_busy');
+   workerBusy=true;
+   try{await new Promise(r=>setTimeout(r,15));const decoded=await decodeVoiceInWorker(Buffer.from(silkBytes));return {bytes:decoded.wav,ext:'wav',mime:'audio/wav'};}
+   finally{workerBusy=false;}
+  }
+  throw new Error('unexpected_retry');
+ }));
+ assert.equal(retryRun.children[0].attachmentFailed,0);
+ const saved=await store.q('SELECT id,asset,reason FROM messages ORDER BY id;');
+ assert.equal(saved.length,5);
+ for(const row of saved){assert.equal(row.reason,null);assert.match(row.asset,assetPattern);}
+ assert.match(saved.find(r=>r.id==='img1').asset,/^media\/[a-f0-9]{64}\.png$/);
+ assert.match(saved.find(r=>r.id==='vid1').asset,/^media\/[a-f0-9]{64}\.mp4$/);
+ assert.match(saved.find(r=>r.id==='doc1').asset,/^files\/[a-f0-9]{64}\.pdf$/);
+ assert.match(saved.find(r=>r.id==='aud1').asset,/^voices\/[a-f0-9]{64}\.wav$/);
+ assert.match(saved.find(r=>r.id==='aud2').asset,/^voices\/[a-f0-9]{64}\.wav$/);
+
+ const html=entry({title:'多类型校验',chats:[{name:'示例',days:[['2026-12-16',[`${'b'.repeat(64)}.js`]]]}]});
+ const [catalog,script]=[...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].map(m=>m[1]);
+ const nodes=new Map();
+ function element(tag,text=''){
+  const el={tag,tagName:tag.toUpperCase(),textContent:text,value:'',children:[],dataset:{},setAttribute(){},removeAttribute(){},addEventListener(){},remove(){},append(...items){this.children.push(...items);},prepend(...items){this.children.unshift(...items);},replaceChildren(...items){this.children=items;},add(item){this.append(item);},querySelector(){return null;},scrollIntoView(){},clientHeight:100,scrollHeight:500,scrollTop:0};
+  Object.defineProperties(el,{lastElementChild:{get:()=>el.children.at(-1)},firstElementChild:{get:()=>el.children[0]}});
+  return el;
+ }
+ const $=id=>{if(!nodes.has(id))nodes.set(id,element(id));return nodes.get(id);};
+ $('catalog').textContent=catalog;
+ const window={};
+ const document={getElementById:$,createElement:element,head:{append(el){
+  const key=el.src.slice(7);
+  setImmediate(()=>{window.chatshubArchiveChunk(key,[
+   {sender:'联系人',category:'document',text:'方案报价.pdf',attachment:{name:'方案报价.pdf'},asset:`files/${'c'.repeat(64)}.pdf`},
+   {sender:'联系人',category:'audio',text:'',asset:`voices/${'d'.repeat(64)}.opus`},
+   {sender:'联系人',category:'document',text:'旧格式文档.pdf',attachment:{name:'旧格式文档.pdf'},asset:`${'e'.repeat(64)}.pdf`},
+  ]);el.onload();});
+ }}};
+ vm.runInNewContext(script,{document,window,AbortController,URLSearchParams,location:{hash:''},Option:function(text,value){return {text,value};},setTimeout,clearTimeout});
+ async function waitFor(check){for(let i=0;i<200;i++){if(check())return;await new Promise(r=>setTimeout(r,5));}throw Error('viewer timeout');}
+ const findAll=(node,pred)=>[...(pred(node)?[node]:[]),...node.children.flatMap(c=>findAll(c,pred))];
+ await waitFor(()=>$('status').textContent.includes('按日期定位'));
+ const docLinks=findAll($('messages'),n=>n.tag==='a');
+ assert.equal(docLinks[0].download,'方案报价.pdf');
+ assert.equal(docLinks[0].href,`files/${'c'.repeat(64)}.pdf`);
+ assert.equal(docLinks[1].download,'旧格式文档.pdf');
+ assert.equal(docLinks[1].href,`media/${'e'.repeat(64)}.pdf`);
+ const audioEl=findAll($('messages'),n=>n.tag==='audio')[0];
+ assert.equal(audioEl.src,`voices/${'d'.repeat(64)}.opus`);
+});
+
+test('legacy flat media archives verify before migration, migrate documents/audio to files/voices, and keep incremental sync intact',async t=>{
+ const {store,plan,root,ts,run}=await fixture(t);
+ const {createHash}=require('node:crypto');
+ const {registerBackup}=require('../src/backup/service');
+ const {assetRelativePath}=require('../src/backup/store');
+ const sha=buf=>createHash('sha256').update(buf).digest('hex');
+ const docBytes=Buffer.from('%PDF-1.4\nlegacy-doc');
+ const wavHeader=Buffer.alloc(44);wavHeader.write('RIFF',0);wavHeader.writeUInt32LE(36,4);wavHeader.write('WAVEfmt ',8);wavHeader.writeUInt32LE(16,16);wavHeader.writeUInt16LE(1,20);wavHeader.writeUInt16LE(1,22);wavHeader.writeUInt32LE(24000,24);wavHeader.writeUInt32LE(48000,28);wavHeader.writeUInt16LE(2,32);wavHeader.writeUInt16LE(16,34);wavHeader.write('data',36);
+ const imgHash=sha(png), docHash=sha(docBytes), wavHash=sha(wavHeader);
+ const imgAsset=`${imgHash}.png`, docAsset=`${docHash}.pdf`, wavAsset=`${wavHash}.wav`;
+ await Promise.all([
+  fs.writeFile(path.join(root,'media',imgAsset),png),
+  fs.writeFile(path.join(root,'media',docAsset),docBytes),
+  fs.writeFile(path.join(root,'media',wavAsset),wavHeader),
+ ]);
+ const rows=[
+  {id:'legacy-img',ts:ts-30,day:'2026-12-01',category:'image',type:'image',asset:imgAsset,text:''},
+  {id:'legacy-doc',ts:ts-20,day:'2026-12-01',category:'document',type:'document',asset:docAsset,text:'旧文档.pdf',attachment:{name:'旧文档.pdf'}},
+  {id:'legacy-aud',ts:ts-10,day:'2026-12-01',category:'audio',type:'audio',asset:wavAsset,text:''},
+ ];
+ const sqlInsert=rows.map(r=>{
+  const payload=JSON.stringify({sourceMessageId:r.id,timestamp:r.ts,time:new Date(r.ts*1000).toISOString(),sender:'测试',fromMe:false,type:r.type,category:r.category,text:r.text,...(r.attachment?{attachment:r.attachment}:{})});
+  const q=v=>`'${String(v).replace(/'/g,"''")}'`;
+  return `INSERT INTO messages VALUES('test',${q(r.id)},${r.ts},${q(r.day)},${q(sha(payload))},${q(payload)},${q(r.asset)},NULL,NULL,0); INSERT OR IGNORE INTO dirty VALUES('test',${q(r.day)});`;
+ }).join('\n');
+ await store.write(`INSERT INTO chats(id,name,covered,first,last,note) VALUES('test','示例会话',${ts-5},${ts-30},${ts-10},'');\n${sqlInsert}\nINSERT OR REPLACE INTO meta VALUES('pending','1');`);
+ await publish(store,plan.name,{timezone:plan.zone});
+
+ const handlers=new Map(), sender={mainFrame:{}}, event={sender,senderFrame:sender.mainFrame};
+ const home=path.join(root,'settings');await fs.mkdir(home);
+ await fs.writeFile(path.join(home,'automatic-archives.json'),JSON.stringify({version:1,tasks:[],plans:[{...plan,provider:'wechat',account:'fixture',publishedAt:Date.now(),enabled:false}]}));
+ const svc=registerBackup({ipcMain:{handle:(n,fn)=>handlers.set(n,fn)},window:()=>({webContents:sender}),home,sourceFor:()=>null,foregroundBusy:()=>false});
+ t.after(()=>svc.stop());
+ const verifyRes=await handlers.get('bridge:backup-verify')(event,plan.id);
+ assert.equal(verifyRes.ok,true);assert.equal(verifyRes.assets,3);assert.equal(verifyRes.missing,0);assert.equal(verifyRes.invalid,0);
+
+ const newDoc=Buffer.from('%PDF-1.4\nnew-doc'), newDocHash=sha(newDoc);
+ const upstream=[
+  {id:'legacy-img',timestamp:ts-30,senderName:'测试',type:'image',hasMedia:true,body:''},
+  {id:'legacy-doc',timestamp:ts-20,senderName:'测试',type:'document',hasMedia:true,attachment:{name:'旧文档.pdf'},body:'旧文档.pdf'},
+  {id:'legacy-aud',timestamp:ts-10,senderName:'测试',type:'audio',hasMedia:true,body:''},
+  {id:'new-doc',timestamp:ts,senderName:'测试',type:'document',hasMedia:true,attachment:{name:'新文档.pdf'},body:'新文档.pdf'},
+ ];
+ let mediaReads=0;
+ const syncRes=await run(source(()=>upstream,async row=>{
+  mediaReads++;
+  assert.equal(row.id,'new-doc');
+  return {bytes:newDoc,ext:'pdf',mime:'application/pdf',downloadOnly:true};
+ }));
+ assert.equal(syncRes.status,'done');assert.equal(mediaReads,1);
+ const migrated=await store.q('SELECT id,asset FROM messages ORDER BY ts;');
+ assert.deepEqual(migrated.map(r=>[r.id,r.asset]),[
+  ['legacy-img',imgAsset],
+  ['legacy-doc',`files/${docAsset}`],
+  ['legacy-aud',`voices/${wavAsset}`],
+  ['new-doc',`files/${newDocHash}.pdf`],
+ ]);
+ assert.equal(assetRelativePath(imgAsset),`media/${imgAsset}`);
+ assert.deepEqual(await fs.readdir(path.join(root,'media')),[imgAsset]);
+ assert.deepEqual((await fs.readdir(path.join(root,'files'))).sort(),[docAsset,`${newDocHash}.pdf`].sort());
+ assert.deepEqual(await fs.readdir(path.join(root,'voices')),[wavAsset]);
+ const verifyAfter=await handlers.get('bridge:backup-verify')(event,plan.id);
+ assert.equal(verifyAfter.ok,true);assert.equal(verifyAfter.assets,4);assert.equal(verifyAfter.missing,0);assert.equal(verifyAfter.invalid,0);
 });

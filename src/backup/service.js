@@ -3,7 +3,7 @@ const fs=require('node:fs/promises');
 const path=require('node:path');
 const {pathToFileURL}=require('node:url');
 const {randomUUID}=require('node:crypto');
-const {atomic,marker,openStore,openReadOnlyArchive,fileHash,assetPattern,regular,restore,safeDirectory,sql}=require('./store');
+const {atomic,assetFolders,assetPattern,assetRelativePath,assetSha256,marker,openStore,openReadOnlyArchive,fileHash,regular,restore,safeDirectory,sql}=require('./store');
 const {allTypes,errorText,runArchive}=require('./engine');
 const frequencies=[10,30,60,180,480,720,1440];
 const now=()=>Date.now();
@@ -163,14 +163,16 @@ function registerBackup({ipcMain,window,dialog,shell,home,sourceFor,foregroundBu
       if(dbCheck.length!==1||dbCheck[0].quick_check!=='ok')throw new Error('主库完整性检查失败，请检查快照。');
       const [totals]=await q(`SELECT COUNT(*) messages,MAX(ts) newest,SUM(CASE WHEN reason IS NOT NULL THEN 1 ELSE 0 END) unresolved FROM messages;`);
       const assets=await q("SELECT asset,COUNT(*) refs FROM messages WHERE asset IS NOT NULL GROUP BY asset;");
-      const issues=[];let missing=0,invalid=0;
-      if(assets.length)await safeDirectory(path.join(p.root,'media'));
+      const issues=[], verifiedDirs=new Set();let missing=0,invalid=0;
       for(const {asset,refs} of assets){
         let code;
-        if(!assetPattern.test(asset))code='invalid';
+        const rel=assetRelativePath(asset), expected=assetSha256(asset);
+        if(!rel||!expected)code='invalid';
         else{
-          const target=path.join(p.root,'media',asset);
-          try{const got=await fileHash(target);if(got.sha256!==asset.slice(0,64))code='invalid';}
+          const folder=rel.split('/')[0];
+          if(assetFolders.includes(folder)&&!verifiedDirs.has(folder)){await safeDirectory(path.join(p.root,folder));verifiedDirs.add(folder);}
+          const target=path.join(p.root,...rel.split('/'));
+          try{const got=await fileHash(target);if(got.sha256!==expected)code='invalid';}
           catch(e){code=e.code==='ENOENT'?'missing':'invalid';}
         }
         if(code){if(code==='missing')missing++;else invalid++;if(issues.length<20)issues.push({code,refs});}

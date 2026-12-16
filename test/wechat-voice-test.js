@@ -10,6 +10,7 @@ test('WeChat duration metadata and full signed voice identifiers',()=>{
   assert.equal(voiceDuration('<msg><voicemsg voicelength="2000" /></msg>'),2000);
   assert.equal(voiceDuration('<voicemsg voicelength="999999"/>'),0);
   assert.deepEqual(voiceRecord({server_id:'9223372036854775807',local_id:5},'room',30),{chatId:'room',timestamp:30,server:'9223372036854775807',local:5});
+  assert.deepEqual(voiceRecord({server_id:9007199254740992,chatsHubExactServerId:'9007199254740993',local_id:5},'room',30),{chatId:'room',timestamp:30,server:'9007199254740993',local:5});
   assert.equal(voiceRecord({server_id:9007199254740992},'room',30).server,'0');
 });
 test('WeChat Silk decodes to Chromium-compatible mono PCM WAV in an isolated worker',async()=>{
