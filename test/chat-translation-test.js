@@ -136,6 +136,28 @@ test('createTranslationService streams batch updates, supports backup failover, 
   assert.equal(persisted[0].taskKind, 'chat_translation');
   assert.equal(persisted[0].items.length, 2);
 
+  const savedTranslations = service.listChatTranslations({ provider: 'wechat', chatId: 'chat-hkt' });
+  assert.equal(savedTranslations.length, 2);
+  assert.equal(savedTranslations[0].translatedText, 'Can we align tomorrow?');
+
+  // Context drawer saved-record translation works even when currentSource is offline/null.
+  const offlineContextService = createTranslationService({
+    store,
+    historyPath,
+    currentSource: () => null,
+    fetcher,
+  });
+  const ctxRes = await offlineContextService.translateRun({
+    provider: 'wechat',
+    chatId: 'chat-2@chatroom',
+    chatName: '已存档上下文',
+    fromContextDrawer: true,
+    scopeType: 'single',
+    messages: [{ id: 'ctx-1', senderName: 'Bob', fromMe: false, timestamp: 1700000300, type: 'chat', body: 'Can we align tomorrow?' }],
+  });
+  assert.equal(ctxRes.status, 'done');
+  assert.equal(offlineContextService.listChatTranslations({ provider: 'wechat', chatId: 'chat-2@chatroom' }).length, 1);
+
   // Verify bilingual clipboard export helper.
   const bilingualText = formatTranslationClipboard(persisted[0], true);
   assert.match(bilingualText, /# HKT 项目群 · 中英互译记录/);
@@ -332,6 +354,19 @@ test('thread-tools-ui renders shimmer skeleton loading and transitions into inli
     crypto: { randomUUID: () => 'op-translate-1' },
   });
 
+  const ctxBubble = makeNode('div', 'message-bubble');
+  const ctxArticle = makeNode('article', 'msg');
+  ctxArticle.dataset.messageId = 'wx-1';
+  ctxArticle.append(ctxBubble);
+  let drawerSyncCount = 0;
+  windowObj.ChatsHubThreadTools.registerTranslationView({
+    isActiveView: () => true,
+    syncTranslations: () => {
+      drawerSyncCount++;
+      windowObj.ChatsHubThreadTools.syncTranslationNode(ctxArticle, msgObj, { provider: 'wechat', chatId: 'chat-1' });
+    },
+  });
+
   const controller = windowObj.ChatsHubThreadTools.createSelectionController({
     getStream: () => stream,
     getRowMessage: (n) => (n.dataset.messageId === 'wx-1' ? msgObj : null),
@@ -353,4 +388,10 @@ test('thread-tools-ui renders shimmer skeleton loading and transitions into inli
   assert.ok(card && !card.classList.contains('is-loading'));
   assert.equal(card.querySelector('.msg-translation-dir').textContent, 'En → 中');
   assert.equal(card.querySelector('.msg-translation-body').textContent, '今天可以审阅一下备份方案吗？');
+
+  // Context drawer view automatically synced and displays identical bilingual bubble.
+  assert.ok(drawerSyncCount >= 1);
+  const drawerCard = ctxBubble.querySelector('.msg-translation-card');
+  assert.ok(drawerCard && !drawerCard.classList.contains('is-loading'));
+  assert.equal(drawerCard.querySelector('.msg-translation-body').textContent, '今天可以审阅一下备份方案吗？');
 });

@@ -144,6 +144,7 @@ contextBridge.exposeInMainWorld('bridge', {
   runSummary: (id) => invoke('bridge:summary-run', id),
   cancelSummary: (id) => invoke('bridge:summary-cancel', id),
   translateMessages: (input) => invoke('bridge:translate-run', input),
+  listTranslations: (input) => invoke('bridge:translate-list', input),
   cancelTranslation: (id) => invoke('bridge:translate-cancel', id),
   copyTranslationTask: (input) => invoke('bridge:translate-copy', input),
   onTranslateProgress: subscribe('bridge:translate-progress', (cb, event) => cb(event)),

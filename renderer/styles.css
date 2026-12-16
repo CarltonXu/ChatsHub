@@ -887,7 +887,7 @@ button.access-action[data-action='revoke']:hover:not(:disabled) { background: va
 .shadow-heartbeats { margin-top: 2px; font-size: 11.5px; color: var(--ink-soft); font-variant-numeric: tabular-nums; }
 .shadow-drawer-actions { display: flex; align-items: center; gap: 8px; flex: none; }
 .shadow-drawer-actions button { min-height: 28px; padding: 3px 11px; font-size: 12px; }
-.shadow-trace-list { display: grid; gap: 6px; }
+.shadow-trace-list { display: grid; gap: 6px; overflow-anchor: none; }
 .shadow-task-row { border-radius: 10px; border: 1px solid var(--line); background: var(--paper); overflow: hidden; }
 .shadow-task-row.is-running { border-color: color-mix(in srgb, var(--ui-accent) 42%, transparent); background: color-mix(in srgb, var(--ui-accent-wash) 25%, var(--paper)); }
 .shadow-task-row.is-pending { border-color: color-mix(in srgb, var(--amber) 36%, transparent); background: color-mix(in srgb, var(--amber-wash) 28%, var(--paper)); }
@@ -2724,7 +2724,9 @@ body.is-pane-resizing, body.is-pane-resizing * { cursor: col-resize !important; 
 .context-drawer-meta-row strong { font-size:14px; color:var(--ink); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .context-drawer-title-wrap p { margin:0; font-size:11.5px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .context-drawer-actions { display:flex; align-items:center; gap:6px; flex:none; }
-.context-drawer-actions #btnContextOpenChat { min-height:28px; padding:3px 10px; font-size:12px; border-radius:7px; }
+.context-drawer-actions #btnContextOpenChat,
+.context-drawer-actions #btnContextTranslateAll { min-height:28px; padding:3px 10px; font-size:12px; border-radius:7px; }
+.context-drawer-translate-bar { margin:0; border-radius:0; border-inline:0; border-top:0; border-bottom:1px solid var(--line); flex:none; }
 .context-drawer-close { width:28px; height:28px; min-height:28px; padding:0; font-size:18px; line-height:1; border-radius:7px; }
 .context-drawer-banner { margin:0; padding:8px 16px; font-size:11.5px; border-bottom:1px solid var(--line); background:color-mix(in srgb, var(--ui-accent-wash) 48%, var(--surface)); flex:none; }
 .context-drawer-banner[hidden] { display:none; }

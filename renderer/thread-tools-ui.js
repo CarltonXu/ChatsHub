@@ -125,6 +125,7 @@
     const pendingByKey = new Map();
     const resultsByKey = new Map();
     const registeredViews = new Set();
+    const hydratedChats = new Set();
     let activeTask = null;
     let progressBound = false;
     let barDismissed = false;
@@ -463,6 +464,7 @@
         chatName: chatContext.chatName,
         isGroup: !!chatContext.isGroup,
         readyAt: chatContext.readyAt,
+        ...(chatContext.fromContextDrawer ? { fromContextDrawer: true } : {}),
         scopeType,
         operationId,
         messages: compactMessages,
@@ -508,6 +510,35 @@
       syncAllViews();
     };
 
+    const hydrateChat = async (chatContext, { force = false } = {}) => {
+      ensureProgressBound();
+      if (!chatContext?.provider || !chatContext?.chatId) return;
+      const scope = `${chatContext.provider}:${chatContext.chatId}`;
+      if (!force && hydratedChats.has(scope)) return;
+      const bridge = getBridge();
+      if (typeof bridge?.listTranslations !== 'function') return;
+      hydratedChats.add(scope);
+      const res = await bridge.listTranslations({ provider: chatContext.provider, chatId: chatContext.chatId }).catch(() => null);
+      if (!res?.ok || !Array.isArray(res.items) || !res.items.length) return;
+      let changed = false;
+      for (const item of res.items) {
+        const key = `${item.provider || chatContext.provider}:${item.chatId || chatContext.chatId}:${item.id}`;
+        if (!key || pendingByKey.has(key) || resultsByKey.has(key)) continue;
+        resultsByKey.set(key, {
+          taskId: item.taskId || '',
+          id: item.id,
+          sender: item.sender || '',
+          sourceText: item.sourceText || '',
+          translatedText: item.translatedText,
+          direction: item.direction || 'zh-to-en',
+          modelName: item.modelName || '',
+          collapsed: false,
+        });
+        changed = true;
+      }
+      if (changed) syncAllViews();
+    };
+
     return {
       registerView(view) {
         ensureProgressBound();
@@ -516,6 +547,25 @@
       syncDomNode,
       syncTranslateBar,
       startTranslation,
+      hydrateChat,
+      getActiveTask: () => activeTask,
+      isBarDismissed: () => barDismissed,
+      dismissBar: () => { barDismissed = true; syncTranslateBar(); },
+      getChatResults: (chatContext) => {
+        if (!chatContext?.provider || !chatContext?.chatId) return [];
+        const prefix = `${chatContext.provider}:${chatContext.chatId}:`;
+        return [...resultsByKey.entries()].filter(([k]) => k.startsWith(prefix)).map(([, v]) => v);
+      },
+      toggleAllCollapsed: (chatContext, collapsed) => {
+        if (!chatContext?.provider || !chatContext?.chatId) return;
+        const prefix = `${chatContext.provider}:${chatContext.chatId}:`;
+        for (const [k, v] of resultsByKey.entries()) {
+          if (k.startsWith(prefix)) v.collapsed = !!collapsed;
+        }
+        syncAllViews();
+      },
+      copyPlainText,
+      syncAllViews,
     };
   }
 
@@ -673,6 +723,7 @@
       const stream = getStream();
       const chatContext = getChatContext?.();
       if (!stream) return;
+      if (chatContext?.provider && chatContext?.chatId) void translationHub.hydrateChat(chatContext);
       for (const node of [...(stream.children || [])]) {
         if (!node.dataset?.messageId || node.classList?.contains('wx-recall-notice') || node.classList?.contains('wx-system-notice')) continue;
         const msg = getRowMessage(node);
@@ -817,5 +868,10 @@
     exitAllSelections,
     highlightLocatedRow,
     syncTranslationBar: () => translationHub.syncTranslateBar(),
+    registerTranslationView: (view) => translationHub.registerView(view),
+    syncTranslationNode: (article, message, chatContext) => translationHub.syncDomNode(article, message, chatContext),
+    startTranslation: (options) => translationHub.startTranslation(options),
+    hydrateTranslations: (chatContext, opts) => translationHub.hydrateChat(chatContext, opts),
+    getTranslationHub: () => translationHub,
   };
 });

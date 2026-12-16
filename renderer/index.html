@@ -2039,11 +2039,24 @@
                 </div>
               </div>
               <div class="context-drawer-actions">
+                <button type="button" id="btnContextTranslateAll" class="quiet" hidden>中英互译</button>
                 <button type="button" id="btnContextOpenChat" class="quiet" hidden>在原会话打开</button>
                 <button type="button" id="btnContextClose" class="dialog-close context-drawer-close" aria-label="关闭上下文抽屉">×</button>
               </div>
             </header>
             <p id="assistantContextBanner" class="context-drawer-banner hint" role="status" hidden></p>
+            <div id="assistantContextTranslateBar" class="thread-translate-bar context-drawer-translate-bar" role="status" hidden>
+              <div class="translate-bar-status">
+                <span class="translate-bar-dot" aria-hidden="true"></span>
+                <span id="assistantContextTranslateText">正在中英互译…</span>
+              </div>
+              <div class="translate-bar-actions">
+                <button type="button" class="quiet" id="assistantContextTranslateStop" hidden>停止</button>
+                <button type="button" class="quiet" id="assistantContextTranslateCopyAll" hidden>复制译文</button>
+                <button type="button" class="quiet" id="assistantContextTranslateCollapseAll" hidden>收起译文</button>
+                <button type="button" class="quiet" id="assistantContextTranslateClose" aria-label="关闭互译提示" hidden>×</button>
+              </div>
+            </div>
             <div class="context-drawer-scroll">
               <div id="assistantContextBody" class="message-stack context-drawer-stream"></div>
             </div>

@@ -261,7 +261,104 @@
     return { sender, url, key };
   }
 
+  let drawerMessagesById = new Map();
+  let drawerMessageList = [];
+  let drawerTranslateViewRegistered = false;
+
+  function currentDrawerChatContext() {
+    const ev = contextDrawerState.ev || {};
+    const data = contextDrawerState.data;
+    const provider = ['wechat', 'whatsapp', 'mail'].includes(data?.provider) ? data.provider
+      : ['wechat', 'whatsapp', 'mail'].includes(ev.provider) ? ev.provider : '';
+    const chatId = data?.chatId || ev.chatId || '';
+    if (!provider || !chatId) return null;
+    return {
+      provider,
+      chatId,
+      chatName: data?.chatName || ev.chatName || chatId || '会话',
+      isGroup: !!(data?.isGroup ?? /@(?:chatroom|g\.us)$/.test(chatId)),
+      readyAt: data?.currentConnection || '',
+      fromContextDrawer: true,
+    };
+  }
+
+  function syncDrawerTranslateBar(chatContext) {
+    const bar = byId('assistantContextTranslateBar');
+    if (!bar) return;
+    const hub = window.ChatsHubThreadTools?.getTranslationHub?.();
+    const task = hub?.getActiveTask?.();
+    const dismissed = hub?.isBarDismissed?.();
+    const sameChat = !!(task && chatContext && task.provider === chatContext.provider && task.chatId === chatContext.chatId);
+    if (!contextDrawerState.open || !task || dismissed || !sameChat) {
+      bar.hidden = true;
+      bar.classList.remove('is-running');
+      return;
+    }
+    bar.hidden = false;
+    const isRunning = task.status === 'running';
+    bar.classList.toggle('is-running', isRunning);
+    const textEl = byId('assistantContextTranslateText');
+    const stopBtn = byId('assistantContextTranslateStop');
+    const copyAllBtn = byId('assistantContextTranslateCopyAll');
+    const collapseAllBtn = byId('assistantContextTranslateCollapseAll');
+    const closeBtn = byId('assistantContextTranslateClose');
+    const translatedCount = task.stats?.translated ?? task.results?.length ?? task.completed ?? 0;
+    if (textEl) {
+      if (isRunning) textEl.textContent = `正在中英互译（${task.completed || 0} / ${task.total || 0} 条 · ${task.modelName || 'AI 模型'}）…`;
+      else if (task.status === 'done') textEl.textContent = `互译完成：共 ${translatedCount} 条（中→英 ${task.stats?.zhToEn || 0} · En→中 ${task.stats?.enToZh || 0}）`;
+      else if (task.status === 'canceled') textEl.textContent = translatedCount > 0 ? `已停止互译（保留 ${translatedCount} 条已完成译文）` : '已取消中英互译';
+      else textEl.textContent = task.error || '中英互译未完成';
+    }
+    if (stopBtn) {
+      stopBtn.hidden = !isRunning;
+      stopBtn.onclick = () => void window.bridge?.cancelTranslation?.(task.taskId);
+    }
+    const hasResults = !isRunning && translatedCount > 0;
+    if (copyAllBtn) {
+      copyAllBtn.hidden = !hasResults;
+      copyAllBtn.onclick = () => {
+        const allText = (task.results || []).map((r) => (task.results.length > 1 ? `[${r.sender}] ${r.translatedText}` : r.translatedText)).join('\n\n');
+        void hub?.copyPlainText?.(allText, `已复制 ${task.results?.length || 0} 条译文到剪贴板。`);
+      };
+    }
+    const chatResults = hub?.getChatResults?.(chatContext) || [];
+    if (collapseAllBtn) {
+      collapseAllBtn.hidden = isRunning || !chatResults.length;
+      const anyExpanded = chatResults.some((item) => !item.collapsed);
+      collapseAllBtn.textContent = anyExpanded ? '收起译文' : '展开译文';
+      collapseAllBtn.onclick = () => hub?.toggleAllCollapsed?.(chatContext, anyExpanded);
+    }
+    if (closeBtn) {
+      closeBtn.hidden = isRunning;
+      closeBtn.onclick = () => hub?.dismissBar?.();
+    }
+  }
+
+  function syncDrawerTranslations() {
+    const bodyEl = byId('assistantContextBody');
+    const ctx = currentDrawerChatContext();
+    if (contextDrawerState.open && bodyEl && ctx && window.ChatsHubThreadTools?.syncTranslationNode) {
+      for (const node of [...(bodyEl.querySelectorAll?.('article.msg[data-message-id]') || [])]) {
+        const id = node.dataset?.messageId;
+        const msg = id ? drawerMessagesById.get(id) : null;
+        if (msg) window.ChatsHubThreadTools.syncTranslationNode(node, msg, ctx);
+      }
+    }
+    syncDrawerTranslateBar(ctx);
+  }
+
+  function ensureDrawerTranslationSync() {
+    if (drawerTranslateViewRegistered || !window.ChatsHubThreadTools?.registerTranslationView) return;
+    drawerTranslateViewRegistered = true;
+    window.ChatsHubThreadTools.registerTranslationView({
+      isActiveView: () => contextDrawerState.open,
+      syncTranslations: syncDrawerTranslations,
+      getChatContext: currentDrawerChatContext,
+    });
+  }
+
   function renderEvidenceContextDrawer() {
+    ensureDrawerTranslationSync();
     const drawer = byId('assistantContextDrawer');
     const backdrop = byId('assistantContextBackdrop');
     if (!drawer) return;
@@ -270,18 +367,23 @@
       backdrop.hidden = !contextDrawerState.open;
       backdrop.onclick = () => closeEvidenceContextDrawer();
     }
-    if (!contextDrawerState.open) return;
+    if (!contextDrawerState.open) {
+      syncDrawerTranslateBar(null);
+      return;
+    }
 
     const avatarHeaderEl = byId('assistantContextAvatar');
     const providerEl = byId('assistantContextProvider');
     const chatEl = byId('assistantContextChatName');
     const subEl = byId('assistantContextSubtitle');
+    const translateAllBtn = byId('btnContextTranslateAll');
     const openBtn = byId('btnContextOpenChat');
     const closeBtn = byId('btnContextClose');
     const bannerEl = byId('assistantContextBanner');
     const bodyEl = byId('assistantContextBody');
     const ev = contextDrawerState.ev || {};
     const data = contextDrawerState.data;
+    const drawerCtx = currentDrawerChatContext();
 
     if (closeBtn) closeBtn.onclick = () => closeEvidenceContextDrawer();
     const displayChatName = data?.chatName || ev.chatName || ev.chatId || '会话上下文';
@@ -305,9 +407,13 @@
     if (chatEl) chatEl.textContent = displayChatName;
 
     if (contextDrawerState.loading) {
+      drawerMessagesById = new Map();
+      drawerMessageList = [];
       if (subEl) subEl.textContent = `正在读取目标消息前后 ${contextDrawerState.before} 条上下文…`;
       if (bannerEl) bannerEl.hidden = true;
+      if (translateAllBtn) translateAllBtn.hidden = true;
       if (openBtn) openBtn.hidden = true;
+      syncDrawerTranslateBar(drawerCtx);
       if (bodyEl) {
         const loadingBox = document.createElement('div');
         loadingBox.className = 'context-drawer-loading';
@@ -325,6 +431,19 @@
     }
 
     const messages = Array.isArray(data?.messages) ? data.messages : [];
+    const translatableExists = !!(drawerCtx && messages.some((m) => m?.id && typeof m.body === 'string' && /[\u4e00-\u9fffA-Za-z]/.test(m.body)));
+    if (translateAllBtn) {
+      translateAllBtn.hidden = !translatableExists;
+      translateAllBtn.onclick = () => {
+        const ctx = currentDrawerChatContext();
+        if (!ctx || !drawerMessageList.length) return;
+        void window.ChatsHubThreadTools?.startTranslation?.({
+          chatContext: ctx,
+          messages: drawerMessageList,
+          scopeType: 'visible',
+        });
+      };
+    }
     if (subEl) {
       subEl.textContent = data?.live
         ? `共展示 ${messages.length} 条上下文消息（目标消息前后各 ${data.beforeCount || contextDrawerState.before} 条）`
@@ -345,12 +464,48 @@
     }
 
     if (!bodyEl) return;
+    drawerMessagesById = new Map();
+    drawerMessageList = [];
     if (!messages.length) {
       const empty = document.createElement('p');
       empty.className = 'hint';
       empty.textContent = data?.error || '暂未读取到前后聊天上下文。';
       bodyEl.replaceChildren(empty);
+      syncDrawerTranslateBar(drawerCtx);
       return;
+    }
+
+    if (!bodyEl.__drawerContextBound && typeof bodyEl.addEventListener === 'function') {
+      bodyEl.__drawerContextBound = true;
+      bodyEl.addEventListener('contextmenu', (e) => {
+        const article = e.target?.closest?.('article.msg[data-message-id]');
+        const msgId = article?.dataset?.messageId;
+        const targetMsg = msgId ? drawerMessagesById.get(msgId) : null;
+        if (!targetMsg) return;
+        const tools = window.ChatsHubThreadTools;
+        if (typeof tools?.openMessageContextMenu !== 'function') return;
+        const ctx = currentDrawerChatContext();
+        e.preventDefault();
+        e.stopPropagation();
+        tools.openMessageContextMenu(e, {
+          message: targetMsg,
+          onCopy: async (m) => {
+            const txt = m.body || m.attachmentName || m.quoteText || '';
+            if (!txt) return;
+            await tools.getTranslationHub?.()?.copyPlainText?.(txt, '已复制消息内容。');
+          },
+          onTranslate: ctx ? (m) => void tools.startTranslation?.({
+            chatContext: ctx,
+            messages: [m],
+            scopeType: 'single',
+          }) : undefined,
+          onTranslateVisible: ctx ? () => void tools.startTranslation?.({
+            chatContext: ctx,
+            messages: drawerMessageList,
+            scopeType: 'visible',
+          }) : undefined,
+        });
+      });
     }
 
     const frag = document.createDocumentFragment();
@@ -388,6 +543,21 @@
       avatar.setAttribute('aria-hidden', 'true');
       const { sender, url, key } = resolveDrawerSenderAvatar(msg, ev, data);
       renderTimelineAvatar(avatar, sender, url, key);
+      if (msg.id) {
+        const normalizedMsg = {
+          id: msg.id,
+          senderName: sender,
+          fromMe: !!msg.fromMe,
+          timestamp: msg.timestamp,
+          type: msg.type || 'chat',
+          body: msg.body || '',
+          attachment: msg.attachmentName ? { name: msg.attachmentName } : undefined,
+          attachmentName: msg.attachmentName || '',
+          quoteText: msg.quoteText || '',
+        };
+        drawerMessagesById.set(msg.id, normalizedMsg);
+        drawerMessageList.push(normalizedMsg);
+      }
 
       const content = document.createElement('div');
       content.className = 'message-content';
@@ -463,6 +633,8 @@
     }
 
     bodyEl.replaceChildren(frag);
+    syncDrawerTranslations();
+    if (drawerCtx) void window.ChatsHubThreadTools?.hydrateTranslations?.(drawerCtx);
     if (targetNode && !contextDrawerState.preserveScroll) {
       targetNode.scrollIntoView?.({ block: 'center' });
     }
@@ -1595,13 +1767,21 @@
     byId('assistantLiveBadge')?.setAttribute('aria-expanded', String(open));
   }
 
-  function renderShadowDrawer() {
+  function renderShadowDrawer({ anchorRunId = '' } = {}) {
     const traceState = latestTraceState;
     renderShadowStatusBadge(traceState);
     const drawer = byId('assistantShadowDrawer');
     const hbRow = byId('shadowHeartbeatRow');
     const listEl = byId('assistantTraceList');
     if (!drawer || drawer.hidden || !traceState) return;
+    const workspaceScroll = byId('assistantWorkspaceScroll');
+    const savedDrawerTop = drawer.scrollTop || 0;
+    const savedListTop = listEl?.scrollTop || 0;
+    const savedWorkspaceTop = workspaceScroll?.scrollTop || 0;
+    const safeEsc = (v) => (typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(v) : String(v).replace(/["\\]/g, '\\$&'));
+    const prevAnchorEl = anchorRunId && listEl?.querySelector ? listEl.querySelector(`[data-trace-run-id="${safeEsc(anchorRunId)}"]`) : null;
+    const prevAnchorRectTop = prevAnchorEl?.getBoundingClientRect ? prevAnchorEl.getBoundingClientRect().top : null;
+    const prevListHeight = listEl?.offsetHeight || 0;
 
     if (hbRow) {
       const wx = traceState.heartbeats?.wechat || {};
@@ -1658,6 +1838,7 @@
 
       const rowCard = document.createElement('div');
       rowCard.className = `shadow-task-row is-${run.status || 'ok'}${isExpanded ? ' is-open' : ''}`;
+      if (run.id) rowCard.dataset.traceRunId = run.id;
 
       const toggleBtn = document.createElement('button');
       toggleBtn.type = 'button';
@@ -1666,7 +1847,7 @@
       toggleBtn.onclick = () => {
         if (expandedTraceIds.has(run.id)) expandedTraceIds.delete(run.id);
         else expandedTraceIds.add(run.id);
-        renderShadowDrawer();
+        renderShadowDrawer({ anchorRunId: run.id });
       };
 
       const statusBadge = document.createElement('span');
@@ -1814,7 +1995,20 @@
       frag.append(rowCard);
     }
 
+    if (prevListHeight > 0 && listEl.style) listEl.style.minHeight = `${prevListHeight}px`;
     listEl.replaceChildren(frag);
+    if (listEl.style) listEl.style.minHeight = '';
+    const maxDrawerScroll = Math.max(0, (drawer.scrollHeight || 0) - (drawer.clientHeight || 0));
+    drawer.scrollTop = Math.min(savedDrawerTop, maxDrawerScroll);
+    if (listEl) listEl.scrollTop = Math.min(savedListTop, Math.max(0, (listEl.scrollHeight || 0) - (listEl.clientHeight || 0)));
+    if (workspaceScroll) workspaceScroll.scrollTop = savedWorkspaceTop;
+    if (anchorRunId && prevAnchorRectTop !== null && listEl?.querySelector) {
+      const nextAnchorEl = listEl.querySelector(`[data-trace-run-id="${safeEsc(anchorRunId)}"]`);
+      const nextTop = nextAnchorEl?.getBoundingClientRect ? nextAnchorEl.getBoundingClientRect().top : null;
+      if (nextTop !== null) {
+        drawer.scrollTop = Math.max(0, Math.min(maxDrawerScroll, drawer.scrollTop + (nextTop - prevAnchorRectTop)));
+      }
+    }
   }
 
   async function loadAssistantState({ open = false, offset = proposalOffset } = {}) {

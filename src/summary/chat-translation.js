@@ -422,8 +422,9 @@ function createTranslationService({
     if (!provider) throw new Error('不支持的数据来源。');
     if (!isId(input?.chatId)) throw new Error('请先打开具体会话后再执行互译。');
 
+    const allowSavedContext = input?.fromContextDrawer === true;
     const bound = currentSource?.(provider);
-    if (!bound?.service || (input?.readyAt && bound.readyAt !== input.readyAt)) {
+    if (!allowSavedContext && (!bound?.service || (input?.readyAt && bound.readyAt !== input.readyAt))) {
       throw new Error('当前会话来源尚未连接或已变更。');
     }
     if (activeJob) {
@@ -455,7 +456,7 @@ function createTranslationService({
       scopeLabel: scope.label,
       title: `${chatName} · 中英互译`,
       chat: { id: input.chatId, name: chatName, isGroup: input?.isGroup === true },
-      readyAt: bound.readyAt || input?.readyAt || createdAt,
+      readyAt: bound?.readyAt || input?.readyAt || createdAt,
       status: 'running',
       model: primary.name,
       progress: { stage: 'translate', count: 0, total: items.length },
@@ -621,9 +622,39 @@ function createTranslationService({
     return { canceled: true, taskId: activeJob.id };
   }
 
+  function listChatTranslations({ provider = '', chatId = '' } = {}) {
+    const cleanProvider = ['wechat', 'whatsapp', 'mail'].includes(provider) ? provider : '';
+    const cleanChatId = typeof chatId === 'string' ? chatId.trim() : '';
+    const list = taskStore.list();
+    const byKey = new Map();
+    for (let i = list.length - 1; i >= 0; i--) {
+      const rec = list[i];
+      if (!rec || (cleanProvider && rec.provider !== cleanProvider)) continue;
+      const recChatId = rec.chat?.id || '';
+      if (cleanChatId && recChatId !== cleanChatId) continue;
+      if (!Array.isArray(rec.items) || !rec.items.length) continue;
+      for (const item of rec.items) {
+        if (!item?.id || !item.translatedText) continue;
+        byKey.set(`${rec.provider}:${recChatId}:${item.id}`, {
+          taskId: rec.id,
+          provider: rec.provider,
+          chatId: recChatId,
+          id: item.id,
+          sender: item.sender || '',
+          sourceText: item.sourceText || '',
+          translatedText: item.translatedText,
+          direction: item.direction || 'zh-to-en',
+          modelName: item.modelName || rec.model || '',
+        });
+      }
+    }
+    return [...byKey.values()];
+  }
+
   function registerIpc() {
     if (!ipcMain) return;
     ipcMain.handle('bridge:translate-run', wrap((input) => translateRun(input)));
+    ipcMain.handle('bridge:translate-list', wrap((input) => ({ items: listChatTranslations(input || {}) })));
     ipcMain.handle('bridge:translate-cancel', wrap((id) => cancelActive(typeof id === 'string' ? id : '')));
     ipcMain.handle('bridge:translate-copy', wrap((input) => {
       const taskId = typeof input === 'string' ? input : input?.id;
@@ -643,6 +674,7 @@ function createTranslationService({
     translateRun,
     cancelActive,
     isRunning: () => !!activeJob,
+    listChatTranslations,
     listTaskRecords: () => taskStore.list(),
     getTaskRecord: (id) => taskStore.get(id),
     removeTaskRecord: (id) => taskStore.remove(id),
