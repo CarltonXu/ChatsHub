@@ -57,8 +57,123 @@
 
   let activeMenu = null;
   let menuCleanup = null;
+  let activeHover = null;
+  let hoverTimer = null;
+
+  function clearHoverTimer() {
+    if (hoverTimer) { clearTimeout(hoverTimer); hoverTimer = null; }
+  }
+
+  function closeQuoteHoverPreview() {
+    clearHoverTimer();
+    if (activeHover) {
+      activeHover.hidden = true;
+      activeHover.replaceChildren();
+    }
+  }
+
+  function formatHoverTime(ts) {
+    const n = Number(ts);
+    if (!Number.isFinite(n) || n <= 0) return '';
+    try {
+      const d = new Date(n * 1000);
+      return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    } catch { return ''; }
+  }
+
+  function openQuoteHoverPreview(block, quote, formatText) {
+    if (typeof document === 'undefined' || !document.body || !block?.isConnected) return;
+    if (activeMenu && !activeMenu.hidden) return;
+    let card = document.getElementById('quoteHoverPreview');
+    if (!card) {
+      card = document.createElement('div');
+      card.id = 'quoteHoverPreview';
+      card.className = 'quote-hover-preview';
+      card.setAttribute('role', 'tooltip');
+      card.hidden = true;
+      document.body.appendChild(card);
+    }
+    activeHover = card;
+    card.replaceChildren();
+
+    const head = document.createElement('div');
+    head.className = 'quote-hover-head';
+    const sender = document.createElement('strong');
+    sender.textContent = quote?.sender || '引用消息';
+    head.appendChild(sender);
+    const qType = quote?.type || 'text';
+    if (TYPE_LABELS[qType]) {
+      const tag = document.createElement('span');
+      tag.className = 'msg-quote-tag';
+      const dur = (qType === 'audio' || qType === 'video') && quote?.durationMs ? ` ${formatDuration(quote.durationMs)}` : '';
+      tag.textContent = `${TYPE_LABELS[qType]}${dur}`;
+      head.appendChild(tag);
+    }
+    const when = formatHoverTime(quote?.targetTimestamp);
+    if (when) {
+      const time = document.createElement('time');
+      time.textContent = when;
+      head.appendChild(time);
+    }
+    card.appendChild(head);
+
+    if (isSafeMediaUrl(quote?.mediaUrl)) {
+      const mediaWrap = document.createElement('div');
+      mediaWrap.className = 'quote-hover-media';
+      const img = document.createElement('img');
+      img.src = quote.mediaUrl;
+      img.alt = TYPE_LABELS[qType] || '引用预览';
+      img.onerror = () => mediaWrap.remove();
+      mediaWrap.appendChild(img);
+      if (qType === 'video') {
+        const play = document.createElement('span');
+        play.className = 'msg-quote-play';
+        play.textContent = '▶';
+        mediaWrap.appendChild(play);
+      }
+      card.appendChild(mediaWrap);
+    } else if (qType === 'document') {
+      const fileRow = document.createElement('div');
+      fileRow.className = 'quote-hover-file';
+      const badge = document.createElement('span');
+      badge.className = 'msg-quote-file-badge';
+      badge.textContent = fileExtensionLabel(quote?.filename || quote?.text);
+      const name = document.createElement('span');
+      name.textContent = formatText(quote?.filename || quote?.text || '文件附件');
+      fileRow.append(badge, name);
+      card.appendChild(fileRow);
+    }
+
+    const bodyText = quote?.text || (qType === 'document' ? quote?.filename : '') || '';
+    if (bodyText && !(qType === 'document' && bodyText === quote?.filename)) {
+      const body = document.createElement('div');
+      body.className = 'quote-hover-body';
+      body.textContent = formatText(bodyText);
+      card.appendChild(body);
+    }
+
+    const foot = document.createElement('div');
+    foot.className = 'quote-hover-foot';
+    foot.textContent = '左键点击或右键「Find in Chat」定位原消息';
+    card.appendChild(foot);
+
+    card.hidden = false;
+    const anchor = block.getBoundingClientRect?.();
+    if (!anchor) return;
+    const box = card.getBoundingClientRect?.() || { width: 280, height: 140 };
+    const vw = window.innerWidth || 1024;
+    const vh = window.innerHeight || 768;
+    const w = box.width || 280;
+    const h = box.height || 140;
+    const left = Math.max(10, Math.min(anchor.left, vw - w - 10));
+    const preferTop = anchor.top - h - 8 >= 10;
+    const top = preferTop ? anchor.top - h - 8 : Math.min(vh - h - 10, anchor.bottom + 8);
+    card.style.left = `${left}px`;
+    card.style.top = `${Math.max(10, top)}px`;
+  }
 
   function closeQuoteContextMenu() {
+    closeQuoteHoverPreview();
     if (menuCleanup) { menuCleanup(); menuCleanup = null; }
     if (activeMenu) {
       activeMenu.hidden = true;
@@ -111,7 +226,7 @@
       menu.appendChild(btn);
     };
 
-    addItem('定位到原始消息', 'locate', () => onJump?.(quote, block));
+    addItem('Find in Chat · 定位原消息', 'locate', () => onJump?.(quote, block));
 
     const qType = quote?.type || 'text';
     if (['image', 'video', 'sticker'].includes(qType) && typeof onPreview === 'function') {
@@ -132,12 +247,6 @@
     const maxY = Math.max(8, (window.innerHeight || 600) - (rect.height || 110) - 8);
     menu.style.left = `${Math.max(8, Math.min(x, maxX))}px`;
     menu.style.top = `${Math.max(8, Math.min(y, maxY))}px`;
-
-    // Use short-label glyphs cleanly
-    for (const icon of menu.querySelectorAll('.quote-context-icon')) {
-      const mode = icon.textContent;
-      icon.textContent = mode === 'Locate' ? '⌖' : mode === 'View' ? '⤢' : '⎘';
-    }
 
     const onPointerDown = (e) => { if (!menu.contains(e.target)) closeQuoteContextMenu(); };
     const onKeyDown = (e) => { if (e.key === 'Escape') { e.preventDefault(); closeQuoteContextMenu(); block?.focus?.(); } };
@@ -165,7 +274,7 @@
     block.className = `${baseClass} msg-quote is-${qType}`;
     block.tabIndex = 0;
     block.setAttribute('role', 'button');
-    block.title = '点击或右键：定位到原始消息';
+    block.setAttribute('aria-label', '引用消息，点击或右键 Find in Chat 定位原消息');
     if (quote?.targetId) block.dataset.quoteTargetId = quote.targetId;
     if (quote?.targetServerId) block.dataset.quoteServerId = quote.targetServerId;
     if (quote?.targetTimestamp) block.dataset.quoteTimestamp = String(quote.targetTimestamp);
@@ -266,20 +375,32 @@
       if (next.mediaUrl) paintThumb(next.mediaUrl);
     };
 
+    block.addEventListener('mouseenter', () => {
+      clearHoverTimer();
+      hoverTimer = setTimeout(() => {
+        hoverTimer = null;
+        openQuoteHoverPreview(block, quote, formatText);
+      }, 220);
+      if (hoverTimer && typeof hoverTimer.unref === 'function') hoverTimer.unref();
+    });
+    block.addEventListener('mouseleave', () => closeQuoteHoverPreview());
     block.addEventListener('click', (e) => {
       e.stopPropagation();
+      closeQuoteHoverPreview();
       options.onJump?.(quote, block);
     });
     block.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
         e.stopPropagation();
+        closeQuoteHoverPreview();
         options.onJump?.(quote, block);
       }
     });
     block.addEventListener('contextmenu', (e) => {
       e.preventDefault();
       e.stopPropagation();
+      closeQuoteHoverPreview();
       openQuoteContextMenu(e, {
         quote,
         block,

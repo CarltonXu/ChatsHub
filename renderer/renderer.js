@@ -1283,6 +1283,8 @@ function jumpToLoadedWaMessage(id, { smooth = false } = {}) {
   }
   if (!targetRow) return false;
   targetRow.classList?.add('message-search-hit');
+  (typeof window !== 'undefined' ? window : globalThis)?.ChatsHubThreadTools?.highlightLocatedRow?.(stack, targetRow);
+  focusedMessageId = null;
   waMessageEdge?.pause?.();
   targetRow.scrollIntoView?.({ block: 'center', behavior: smooth ? 'smooth' : 'instant' });
   targetRow.tabIndex = -1;
@@ -1413,16 +1415,17 @@ function renderMessages({ preserve = false, anchor = null } = {}) {
     const media = isPreviewImage(imageUrl) && m.type === 'image'
       ? `<button type="button" class="message-media-button" aria-label="放大图片"><img class="message-media-image" src="${escapeHtml(imageUrl)}" alt="图片消息" loading="lazy"></button>`
       : (m.hasMedia ? (m.type === 'image' && m.id && latestStatus?.source !== 'desktop' ? '<button type="button" class="load-thread-image quiet">读取图片</button>' : `<span class="msg-media">${mediaPlaceholder(m)}</span>`) : '');
-    div.innerHTML = `<div class="message-content"><div class="message-header"><span>${escapeHtml(sender)}</span>${number}${when ? `<time class="message-meta-time" datetime="${escapeHtml(date.toISOString())}">${escapeHtml(when)}</time>` : ''}</div><div class="message-bubble">${media}${m.body || !m.hasMedia ? `<div class="body">${formatMessageText(m.body || (m.hasMedia ? '' : '[无文本内容]'), displayMentions)}</div>` : ''}</div></div>`;
+    const bareMedia = isPreviewImage(imageUrl) && m.type === 'image' && !m.body;
+    div.innerHTML = `<div class="message-content"><div class="message-header"><span>${escapeHtml(sender)}</span>${number}${when ? `<time class="message-meta-time" datetime="${escapeHtml(date.toISOString())}">${escapeHtml(when)}</time>` : ''}</div><div class="message-bubble${bareMedia ? ' is-bare-media' : ''}">${media}${m.body || !m.hasMedia ? `<div class="body">${formatMessageText(m.body || (m.hasMedia ? '' : '[无文本内容]'), displayMentions)}</div>` : ''}</div></div>`;
     if (m.quote && window.ChatsHubQuote?.renderQuoteBlock) {
-      const bubbleEl = div.querySelector('.message-bubble');
+      const contentEl = div.querySelector('.message-content');
       const quoteEl = window.ChatsHubQuote.renderQuoteBlock(m.quote, {
         baseClass: 'wa-quote',
         onJump: (q) => jumpToWaQuotedMessage(q),
         onPreview: (q) => void previewWaQuotedMessage(q),
         onCopy: (txt) => void window.ChatsHubQuote?.copyQuoteText(txt, notifyApp),
       });
-      bubbleEl?.prepend?.(quoteEl);
+      contentEl?.append?.(quoteEl);
     }
     const fetchImage = div.querySelector('.load-thread-image');
     if (fetchImage) fetchImage.onclick = () => void loadThreadImage(m, fetchImage);
@@ -1480,11 +1483,12 @@ function renderMessages({ preserve = false, anchor = null } = {}) {
     waMessageEdge.pause();
     const isDateJump = typeof dateJumpPending !== 'undefined' && dateJumpPending;
     if (typeof dateJumpPending !== 'undefined') dateJumpPending = false;
-    window.ChatsHubThreadTools?.highlightLocatedRow?.(stack, hit, { dateJump: isDateJump });
+    (typeof window !== 'undefined' ? window : globalThis)?.ChatsHubThreadTools?.highlightLocatedRow?.(stack, hit, { dateJump: isDateJump });
     hit.scrollIntoView({ block: 'center' });
     hit.tabIndex = -1;
     hit.focus({ preventScroll: true });
     focusScrollPending = false;
+    focusedMessageId = null;
   }
   else if (restoredRow) { waMessageEdge.pause(); list.scrollTop = restoredRow.offsetTop - anchor.offset; }
   else if (preserve && !follow) { waMessageEdge.pause(); list.scrollTop = lastScroll; }

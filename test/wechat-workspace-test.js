@@ -275,6 +275,7 @@ async function main() {
   openOther();await tick();releaseImage();imageGate=null;await tick();
   openChat();
   assert.match(imageBody().children[0].className,/message-media-button wx-image-frame/,'the completed request supplies a preview even after leaving its conversation');
+  assert.ok(messageRows().find(row=>row.dataset.messageId==='image-9').children[1].children[1].classList.contains('is-bare-media'),'standalone image bubbles render framelessly without bubble background');
   await tick();assert.equal(imageReads,1,'switching back does not re-read a cached preview');
   videoMode=true;openOther();await tick();
   const notice=messageRows().find(row=>row.dataset.messageId==='notice');

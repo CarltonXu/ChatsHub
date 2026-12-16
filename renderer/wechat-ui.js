@@ -1571,6 +1571,7 @@ function bindWechat() {
       for (const node of stack.querySelectorAll('.wx-search-jump-target')) node.classList.remove('wx-search-jump-target');
       edge.pause();
       existing.classList.add('wx-search-jump-target');
+      window.ChatsHubThreadTools?.highlightLocatedRow?.(stack, existing);
       existing.tabIndex = -1;
       existing.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
       existing.focus?.({ preventScroll: true });
@@ -1625,7 +1626,7 @@ function bindWechat() {
       : null;
     showImage(item, { items: [item], provider: 'wechat', name: chat.name || chat.id, loadOriginal });
   }
-  function fillWechatBody(element, message, chat = selected) {
+  function fillWechatBody(element, message, chat = selected, { detachQuote = false } = {}) {
     let text = message.body || (message.type === 'chat' ? '文本暂不可读' : message.label || ({ audio: '语音 · 暂不支持播放', video: '视频 · 暂不支持播放', sticker: '表情 · 暂不支持预览' })[message.type] || '未支持的消息类型');
     if (['audio','video','sticker'].includes(message.type) && !message.body) text = `${message.label || text.split(' · ')[0]} · 暂不可${message.type === 'sticker' ? '预览' : '播放'}`;
     const map = new Map((message.mentions || []).map(({ id, name }) => [id, name]));
@@ -1677,14 +1678,18 @@ function bindWechat() {
             quoteObserver?.observe?.(quoteEl);
           },
         });
+        if (detachQuote) return block;
         element.append(block);
       } else {
         const block = document.createElement('blockquote'); block.className = 'wx-quote';
         const author = document.createElement('strong'); author.textContent = message.quote.sender || '引用';
         const content = document.createElement('span'); content.textContent = wechatEmojiText(message.quote.text || '引用原文不可用');
-        block.append(author, content); element.append(block);
+        block.append(author, content);
+        if (detachQuote) return block;
+        element.append(block);
       }
     }
+    return null;
   }
   function renderWechatRich(body,chat,message) {
     const rich=message.rich, connectionId=status?.connectionId;
@@ -1978,9 +1983,10 @@ function bindWechat() {
       return article;
     }
     sender.textContent = m.senderName || (m.fromMe ? '我' : c.isGroup ? '未知成员' : c.name);
+    let quoteBlock = null;
     if (m.type==='audio' && window.bridge.wxVoice) renderWechatVoice(body,c,m);
     else if (m.type==='document' && window.bridge.wxDocument) renderWechatDocument(body,c,m);
-    else if (!m.rich || !renderWechatRich(body,c,m)) fillWechatBody(body, m, c);
+    else if (!m.rich || !renderWechatRich(body,c,m)) quoteBlock = fillWechatBody(body, m, c, { detachQuote: true });
     header.append(sender);
     if (timeIso) {
       const time = document.createElement('time');
@@ -1988,13 +1994,17 @@ function bindWechat() {
       time.textContent = threadClockLabel(new Date(timeIso));
       header.append(time);
     }
-    if (m.type === 'image' || m.type === 'video' || m.type === 'sticker') setUpMedia(body,c,m,timeIso);
+    if (m.type === 'image' || m.type === 'video' || m.type === 'sticker') {
+      bubble.classList.add('is-bare-media');
+      setUpMedia(body,c,m,timeIso);
+    }
     bubble.append(body);
     const content = document.createElement('div'), avatar = document.createElement('span');
     content.className = 'message-content';
     avatar.className = 'message-avatar'; avatar.setAttribute('aria-hidden', 'true');
     setAvatar(avatar, sender.textContent, m.avatarUrl || (!m.fromMe && !c.isGroup ? c.avatarUrl : null));
     content.append(header, bubble);
+    if (quoteBlock) content.append(quoteBlock);
     article.append(avatar, content);
     return article;
   }
@@ -2442,7 +2452,7 @@ function bindWechat() {
   function renderThumbnail(item,url,quality) {
     item.state = 'ready'; item.url = url; item.imageQuality = quality;
     const button = document.createElement('button'), image = document.createElement('img');
-    button.type = 'button'; button.className = 'message-media-button wx-image-frame'; button.setAttribute('aria-label','放大图片');
+    button.type = 'button'; button.className = item.message.type === 'sticker' ? 'message-media-button wx-image-frame is-sticker' : 'message-media-button wx-image-frame'; button.setAttribute('aria-label','放大图片');
     image.className = 'message-media-image'; image.alt = '图片消息';
     image.onerror = () => { if (validMedia(item)) { item.state = 'failed'; item.url = null; mediaCache.delete(item.cacheKey); showMediaFallback(item,'图片文件不完整或无法显示。'); } };
     image.src = url; button.append(image); item.body.replaceChildren(button);
@@ -2450,7 +2460,7 @@ function bindWechat() {
       const visible = [...media.values()].filter((m) => validMedia(m) && m.url).sort((a,b) => (a.message.timestamp || 0) - (b.message.timestamp || 0));
       const items = visible.map((m) => ({ ...m.message, time:m.time, mediaDataUrl:m.url, imageQuality:m.imageQuality }));
       const loadOriginal = (message) => validMedia(item) && !wx.hidden && currentPage === 'chats'
-        ? window.bridge.wxImage({ id:message.id, chatId:item.chat.id, connectionId:item.connectionId, quality:'original' })
+        ? window.bridge.wxImage({ id:message.id, chatId:item.chat.id, connectionId:item.connectionId, ...(message.timestamp ? { timestamp: message.timestamp } : {}), quality:'original' })
         : null;
       showImage(items[visible.indexOf(item)], { items, provider:'wechat', name:item.chat.name, loadOriginal });
     };

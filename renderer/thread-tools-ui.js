@@ -839,20 +839,41 @@
     };
   }
 
-  function highlightLocatedRow(container, targetRow, { dateJump = false } = {}) {
+  const locateFlashTimers = new WeakMap();
+
+  function highlightLocatedRow(container, targetRow, { dateJump = false, flash = true } = {}) {
     if (!container || !targetRow) return;
-    for (const el of container.querySelectorAll?.('.is-date-jump-target, .is-date-jump-day') || []) {
-      el.classList.remove('is-date-jump-target', 'is-date-jump-day');
+    const prevTimer = locateFlashTimers.get(container);
+    if (prevTimer) { clearTimeout(prevTimer); locateFlashTimers.delete(container); }
+    for (const el of container.querySelectorAll?.('.is-locate-flash, .is-date-jump-target, .is-date-jump-day') || []) {
+      el.classList.remove('is-locate-flash', 'is-date-jump-target', 'is-date-jump-day');
     }
-    if (!dateJump) return;
-    targetRow.classList?.add('is-date-jump-target');
-    let prev = targetRow.previousElementSibling;
-    while (prev) {
-      if (prev.classList?.contains('message-day')) {
-        prev.classList.add('is-date-jump-day');
-        break;
+    if (flash) {
+      targetRow.classList?.remove('is-locate-flash');
+      void targetRow.offsetWidth;
+      targetRow.classList?.add('is-locate-flash');
+    }
+    let dayHeader = null;
+    if (dateJump) {
+      targetRow.classList?.add('is-date-jump-target');
+      let prev = targetRow.previousElementSibling;
+      while (prev) {
+        if (prev.classList?.contains('message-day')) {
+          prev.classList.add('is-date-jump-day');
+          dayHeader = prev;
+          break;
+        }
+        prev = prev.previousElementSibling;
       }
-      prev = prev.previousElementSibling;
+    }
+    if (flash || dateJump) {
+      const timer = setTimeout(() => {
+        if (locateFlashTimers.get(container) === timer) locateFlashTimers.delete(container);
+        targetRow.classList?.remove('is-locate-flash', 'wx-search-jump-target', 'message-search-hit', 'is-date-jump-target');
+        dayHeader?.classList?.remove('is-date-jump-day');
+      }, 1750);
+      if (timer && typeof timer.unref === 'function') timer.unref();
+      locateFlashTimers.set(container, timer);
     }
   }
 

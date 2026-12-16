@@ -97,29 +97,35 @@ test('appearance panel restores selection, handles keyboard-paced changes, and r
   assert.match(note.textContent, /未能保存/);
 });
 
-test('dark mode separates menu rail, conversation list and reading pane with neutral surfaces', () => {
+test('dark mode separates menu rail, conversation list and reading pane with WeChat-inspired dark surfaces and green accents', () => {
   const css=read('renderer/styles.css');
   const tokens=block=>Object.fromEntries([...block.matchAll(/--([\w-]+):\s*(#[\da-f]{6});/gi)].map(([,k,v])=>[k,v]));
   const darkBlock=css.match(/@media \(prefers-color-scheme: dark\) \{\s*:root \{([^}]+)\}/)[1];
   const dark=tokens(darkBlock);
-  for(const name of ['surface','dark-inbox','dark-inbox-head','raised','selected-surface','sent-surface','primary-fill','ui-accent-wash']) {
-    assert.match(dark[name],/^#([\da-f]{2})\1[\da-f]{2}$/i,name);
+  for(const name of ['dark-rail','dark-inbox','dark-inbox-head','chat-canvas','paper','surface','raised','selected-surface','wx-green','sent-surface','sent-ink','primary-fill','ui-accent-wash']) {
+    assert.match(dark[name],/^#[\da-f]{6}$/i,name);
   }
-  assert.equal(dark['dark-rail'],'#171718');
-  assert.equal(dark['dark-inbox'],'#2f2f30');
-  assert.equal(dark.surface,'#1e1e1f');
+  assert.equal(dark['dark-rail'],'#1c1c1e');
+  assert.equal(dark['dark-inbox'],'#252527');
+  assert.equal(dark['chat-canvas'],'#19191b');
+  assert.equal(dark.surface,'#202022');
+  assert.equal(dark['wx-green'],'#28c468');
+  assert.equal(dark['sent-surface'],dark['wx-green']);
+  assert.equal(dark['sent-ink'],'#0a170f');
   assert.notEqual(dark['selected-surface'],dark['dark-inbox']);
-  assert.notEqual(dark.success,dark['ui-accent']);
+  assert.notEqual(dark['chat-canvas'],dark['dark-inbox']);
   const luminance=hex=>[0.2126,0.7152,0.0722].reduce((sum,weight,i)=>{
     const c=parseInt(hex.slice(1+2*i,3+2*i),16)/255;
     return sum+weight*(c<=0.04045?c/12.92:((c+0.055)/1.055)**2.4);
   },0);
-  for(const [fg,bg] of [[dark.ink,dark.surface],[dark['ink-faint'],dark['dark-inbox']],[dark['ink-faint'],dark['selected-surface']],['#ffffff',dark['primary-fill']],['#ffffff',dark['primary-hover']]]) {
+  for(const [fg,bg] of [[dark.ink,dark.surface],[dark.ink,dark['chat-canvas']],[dark['ink-faint'],dark['dark-inbox']],[dark['ink-faint'],dark['selected-surface']],[dark['sent-ink'],dark['sent-surface']],['#ffffff',dark['primary-fill']],['#ffffff',dark['primary-hover']]]) {
     const [lo,hi]=[luminance(fg),luminance(bg)].sort((a,b)=>a-b);
     assert.ok((hi+0.05)/(lo+0.05)>=4.5,`${fg} on ${bg}`);
   }
   assert.match(css,/#sidebar \{ background: var\(--dark-rail\)/);
+  assert.match(css,/#sidebar \.nav-item\.active \{ color: var\(--wx-green\); \}/);
   assert.match(css,/\.inbox-pane, \.inbox-foot \{ background: var\(--dark-inbox\)/);
+  assert.match(css,/\.thread-pane, \.thread-header, \.message-list, \.thread-foot \{ background: var\(--chat-canvas\); \}/);
   assert.match(css,/--ui-accent: #167b5d;/,'light theme keeps its green accent');
   const storageCss=read('renderer/storage-prototype.css');
   assert.match(storageCss,/--sp-select: var\(--ui-accent\);/);

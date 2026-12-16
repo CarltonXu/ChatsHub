@@ -27,6 +27,7 @@ function makeDomEnv() {
       hidden: false,
       disabled: false,
       tabIndex: 0,
+      isConnected: true,
       _text: '',
       classList: {
         add: (...names) => names.forEach((n) => n && cls.add(n)),
@@ -255,7 +256,7 @@ test('Web cache preserves quotes and resolves stanza context lookups', async () 
   }
 });
 
-test('Shared quote UI renders image/video/document/text previews, context menu, and triggers jump', () => {
+test('Shared quote UI renders image/video/document/text previews, context menu, and triggers jump', async () => {
   const env = makeDomEnv();
   try {
     const jumps = [], previews = [], copies = [];
@@ -281,19 +282,32 @@ test('Shared quote UI renders image/video/document/text previews, context menu, 
     );
     assert.equal(docBlock.querySelector('.msg-quote-file-badge').textContent, 'PDF');
 
-    // Right-click opens context menu for ANY quote type and Locate action invokes onJump
+    // Right-click opens context menu for ANY quote type and Find in Chat action invokes onJump while keeping SVG icon intact
     docBlock.dispatchEvent({ type: 'contextmenu', clientX: 50, clientY: 60, preventDefault: () => {}, stopPropagation: () => {} });
     const menu = globalThis.document.getElementById('quoteContextMenu');
     assert.equal(menu.hidden, false);
     const items = menu.querySelectorAll('.quote-context-item');
-    assert.deepEqual(items.map((i) => i.children[1].textContent), ['定位到原始消息', '复制引用内容']);
+    assert.deepEqual(items.map((i) => i.children[1].textContent), ['Find in Chat · 定位原消息', '复制引用内容']);
+    assert.equal(items[0].children[0].children[0].tagName, 'SVG');
     items[0].click();
     assert.deepEqual(jumps, ['msg-doc-1']);
 
-    // Right-click on video quote includes preview & locate
+    // Hovering a quote opens the preview popover after delay and mouseleave hides it
+    docBlock.dispatchEvent({ type: 'mouseenter' });
+    await new Promise((r) => setTimeout(r, 260));
+    const hoverCard = globalThis.document.getElementById('quoteHoverPreview');
+    assert.ok(hoverCard);
+    assert.equal(hoverCard.hidden, false);
+    assert.match(hoverCard.textContent, /Carol/);
+    assert.match(hoverCard.textContent, /季度汇报\.pdf/);
+    docBlock.dispatchEvent({ type: 'mouseleave' });
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(hoverCard.hidden, true);
+
+    // Right-click on video quote includes preview & Find in Chat
     videoBlock.dispatchEvent({ type: 'contextmenu', clientX: 120, clientY: 80, preventDefault: () => {}, stopPropagation: () => {} });
     const vItems = menu.querySelectorAll('.quote-context-item');
-    assert.deepEqual(vItems.map((i) => i.children[1].textContent), ['定位到原始消息', '预览引用视频']);
+    assert.deepEqual(vItems.map((i) => i.children[1].textContent), ['Find in Chat · 定位原消息', '预览引用视频']);
     vItems[1].click();
     assert.deepEqual(previews, ['msg-vid-1']);
 
@@ -303,4 +317,65 @@ test('Shared quote UI renders image/video/document/text previews, context menu, 
   } finally {
     env.cleanup();
   }
+});
+
+test('highlightLocatedRow flashes whole located row and auto-clears classes; detached quote and bare-media styles are wired', (t) => {
+  const timers = [];
+  const origSetTimeout = globalThis.setTimeout;
+  const origClearTimeout = globalThis.clearTimeout;
+  globalThis.setTimeout = (fn, ms) => {
+    const entry = { fn, ms, cleared: false, unref() {} };
+    timers.push(entry);
+    return entry;
+  };
+  globalThis.clearTimeout = (entry) => {
+    if (entry && typeof entry === 'object') entry.cleared = true;
+  };
+  t.after(() => {
+    globalThis.setTimeout = origSetTimeout;
+    globalThis.clearTimeout = origClearTimeout;
+  });
+
+  const { highlightLocatedRow } = require('../renderer/thread-tools-ui');
+  const makeClassList = (initial = []) => {
+    const set = new Set(initial);
+    return {
+      add: (...names) => names.forEach((n) => set.add(n)),
+      remove: (...names) => names.forEach((n) => set.delete(n)),
+      contains: (n) => set.has(n),
+    };
+  };
+  const dayEl = { classList: makeClassList(['message-day']) };
+  const rowEl = {
+    classList: makeClassList(['msg', 'me', 'wx-search-jump-target']),
+    previousElementSibling: dayEl,
+    offsetWidth: 400,
+  };
+  const container = { querySelectorAll: () => [dayEl, rowEl] };
+
+  highlightLocatedRow(container, rowEl, { dateJump: true, flash: true });
+  assert.equal(rowEl.classList.contains('is-locate-flash'), true);
+  assert.equal(rowEl.classList.contains('is-date-jump-target'), true);
+  assert.equal(dayEl.classList.contains('is-date-jump-day'), true);
+  assert.equal(timers.length, 1);
+  assert.equal(timers[0].ms, 1750);
+
+  timers[0].fn();
+  assert.equal(rowEl.classList.contains('is-locate-flash'), false);
+  assert.equal(rowEl.classList.contains('wx-search-jump-target'), false);
+  assert.equal(rowEl.classList.contains('is-date-jump-target'), false);
+  assert.equal(dayEl.classList.contains('is-date-jump-day'), false);
+
+  const rootDir = path.resolve(__dirname, '..');
+  const styles = fs.readFileSync(path.join(rootDir, 'renderer/styles.css'), 'utf8');
+  const wechatUi = fs.readFileSync(path.join(rootDir, 'renderer/wechat-ui.js'), 'utf8');
+  const waUi = fs.readFileSync(path.join(rootDir, 'renderer/renderer.js'), 'utf8');
+
+  assert.match(styles, /@keyframes row-locate-pulse/);
+  assert.match(styles, /\.message-bubble\.is-bare-media\s*\{/);
+  assert.match(styles, /\.msg\.me\s+\.message-content\s*\{\s*align-items:\s*flex-end;/);
+  assert.match(styles, /\.msg-quote\s*\{/);
+  assert.match(wechatUi, /quoteBlock = fillWechatBody\(body,\s*m,\s*c,\s*\{\s*detachQuote:\s*true\s*\}\)/);
+  assert.match(wechatUi, /content\.append\(header,\s*bubble\);\s*if\s*\(quoteBlock\)\s*content\.append\(quoteBlock\);/);
+  assert.match(waUi, /const contentEl = div\.querySelector\('\.message-content'\);[\s\S]*?contentEl\?\.append\?\.\(quoteEl\);/);
 });
