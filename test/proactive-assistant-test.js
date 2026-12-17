@@ -30,6 +30,58 @@ function waitForSignal(signal) {
   return Promise.race([signal, timeout]).finally(() => clearTimeout(timer));
 }
 
+test('semantic closure is not downgraded by question or deferral keywords in quoted context', () => {
+  for (const text of ['之前还没确认，现在双方已经定案，不用明天再发了', '不是已经电话对齐了吗？']) {
+    const decoded = decodeGatekeeperResponse(JSON.stringify({ events: [{
+      kind: 'reminder_todo', title: '确认交付方案', refs: [1], status: 'resolved',
+      closureReason: '双方已定案，无需继续跟进', awaitingParty: 'none',
+    }] }), [{ id: 'closure', provider: 'wechat', chatId: 'project', timestamp: 1000, text }]);
+    const event = decoded.events[0];
+    assert.equal(event.status, 'auto_resolved');
+    assert.equal(event.payload.tracking.awaitingParty, 'none');
+    assert.equal(event.payload.tracking.closureEvidenceId, 'closure');
+    assert.equal(event.payload.resolutionNote, '双方已定案，无需继续跟进');
+  }
+});
+
+test('semantic decoding keeps unique ownership and rejects forged targets and invalid refs', () => {
+  const evidence = ['方案已交付', '另外，邀请也发过去啦', '纯闲聊'].map((text, index) => ({
+    id: `proof-${index}`, provider: 'wechat', chatId: 'project', timestamp: 1000 + index, text,
+  }));
+  const event = (refs, mergeIntoId = null) => ({ kind: 'reminder_todo', title: '交付方案', refs, mergeIntoId });
+  const decoded = decodeGatekeeperResponse(JSON.stringify({
+    events: [event([1, 2], 'active'), event([1]), event([3], 'forged'), event([0]), event([4])],
+    droppedRefs: [3],
+  }), evidence, new Set(['active']));
+  assert.equal(decoded.events.length, 1);
+  assert.equal(decoded.events[0].mergeIntoId, 'active');
+  assert.deepEqual(decoded.events[0].evidence.map((entry) => entry.id), ['proof-0', 'proof-1']);
+  assert.deepEqual(decoded.dropped.map((entry) => entry.ref), [3]);
+});
+
+test('verified delayed evidence appends once without changing original timeline positions', () => {
+  const proof = (id, timestamp) => ({ id, timestamp, provider: 'wechat', chatId: 'project', text: id });
+  const existing = [proof('start', 1000), proof('latest', 2000)];
+  const incoming = [proof('latest', 2000), proof('delayed', 1500), proof('new', 2500), proof('delayed', 1500)];
+  const merged = appendEvidenceChronologically(existing, incoming, 60, { allowDelayed: true });
+  assert.deepEqual(merged.map((entry) => entry.id), ['start', 'latest', 'delayed', 'new']);
+  assert.deepEqual(merged.map((entry) => entry.ref), [1, 2, 3, 4]);
+  assert.deepEqual(appendEvidenceChronologically(merged, incoming, 60, { allowDelayed: true }), merged);
+  assert.deepEqual(appendEvidenceChronologically(existing, incoming).map((entry) => entry.id), ['start', 'latest', 'new']);
+});
+
+test('consolidation keeps progressing status and tracking consistent without replacing original text', () => {
+  const [merged] = consolidateSimilarMatters([
+    { dedupKey: 'same', title: '原始标题', summary: '原始摘要', status: 'pending', evidence: [] },
+    { dedupKey: 'same', title: '新标题', summary: '新摘要', status: 'progressing', evidence: [],
+      payload: { tracking: { awaitingParty: 'other' } } },
+  ]);
+  assert.equal(merged.status, 'progressing');
+  assert.equal(merged.payload.tracking.awaitingParty, 'other');
+  assert.equal(merged.title, '原始标题');
+  assert.equal(merged.summary, '原始摘要');
+});
+
 test('Summary workflow supports selected message transcripts', () => {
   assert.deepEqual(
     validatedRange({ selected: true, messages: [{ id: '1', body: 'hi' }, { id: '2', body: 'ok' }] }),
@@ -737,7 +789,7 @@ test('Gatekeeper supports compact droppedRefs, overlap chunking, and per-chat wa
   }
 });
 
-test('workbench independently reviews evidence, routes paraphrased duplicates, and freezes closed cards even during a scan', async () => {
+test('workbench uses one semantic decision, routes paraphrases, and freezes closed cards even during a scan', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chatshub-review-'));
   const originalFetch = global.fetch;
   const store = await openAssistantStore(path.join(dir, 'assistant.db'));
@@ -778,26 +830,15 @@ test('workbench independently reviews evidence, routes paraphrased duplicates, a
     global.fetch = async (_url, options) => {
       const data = JSON.parse(JSON.parse(options.body).input[1].content);
       if (!data.reviewCandidates) {
+        reviewCalls++;
         assert.ok(data.existingChatEvents.some((entry) => entry.id === contract.id && entry.summary === contract.summary && entry.evidence[0].id === 'anchor-a'));
         assert.ok(data.contextMessages.some((entry) => entry.id === 'anchor-a' && entry.ref === undefined));
+        await engine.resolveProposal(release.id, '扫描途中手动完结');
         return reply({ events: [event('移动端可上线', [3], { mergeIntoId: release.id }),
-          event('跟进 B 表', [1, 2, 5]), event('递交差旅报销单', [4]), event('伪造目标不能变新卡', [2], { mergeIntoId: 'missing' }),
-          event('据说已经发送', [6], { mergeIntoId: contract.id }), event('用同项目词强行归并', [7], { mergeIntoId: contract.id }),
-          event('引用后换了主题', [8], { mergeIntoId: contract.id })] });
+          event('跟进 B 表', [1, 5], { mergeIntoId: contract.id, status: 'progressing', outcomeNote: '附件 B 已交法务复核' }),
+          event('递交差旅报销单', [4]), event('伪造目标不能变新卡', [2], { mergeIntoId: 'missing' })], droppedRefs: [2, 6, 7, 8] });
       }
-      reviewCalls++;
-      await engine.resolveProposal(release.id, '扫描途中手动完结');
-      const candidate = (title) => data.reviewCandidates.find((entry) => entry.title === title).candidate;
-      return reply({ decisions: [
-        { candidate: candidate('跟进 B 表'), mergeIntoId: contract.id, refs: [1, 5], status: 'progressing', outcomeNote: '附件 B 已交法务复核', links: [
-          { ref: 1, excerpt: 'B 表已审核' }, { ref: 5, excerpt: '采购合同附件已交法务复核', subject: '采购合同附件' },
-        ] },
-        { candidate: candidate('移动端可上线'), mergeIntoId: release.id, refs: [3], status: 'progressing', links: [{ ref: 3, excerpt: '移动端审核通过', subject: '移动端' }] },
-        { candidate: candidate('递交差旅报销单'), mergeIntoId: null, refs: [4], status: 'pending' },
-        { candidate: candidate('据说已经发送'), mergeIntoId: contract.id, refs: [6], status: 'resolved', outcomeNote: '已完成', links: [{ ref: 6, excerpt: '采购合同附件已发', subject: '采购合同附件' }] },
-        { candidate: candidate('用同项目词强行归并'), mergeIntoId: contract.id, refs: [7], status: 'progressing', links: [{ ref: 7, excerpt: '采购合同今天有进展', subject: '采购合同' }] },
-        { candidate: candidate('引用后换了主题'), mergeIntoId: contract.id, refs: [8], status: 'progressing', links: [{ ref: 8, excerpt: '工牌已发' }] },
-      ] });
+      assert.fail('同会话不应额外请求关联复核');
     };
     const result = await engine.runCycle({ force: true });
     assert.equal(reviewCalls, 1);
@@ -875,16 +916,10 @@ test('workbench follows delayed troubleshooting and screenshots without acceptin
       assert.equal(byId.get('screenshot-a').type, 'image');
       assert.equal(byId.get('screenshot-a').text, '[图片]');
       const refs = updates.map((entry) => entry.ref);
-      if (!data.reviewCandidates) return reply({ droppedRefs: [byId.get('wait').ref], events: [
-        { kind: 'reminder_todo', title: '继续排查', mergeIntoId: proposal.id, refs },
-        { kind: 'reminder_todo', title: '不相关的图片', mergeIntoId: proposal.id, refs: [others.ref] },
-        { kind: 'reminder_todo', title: '超出截图窗口的图片', mergeIntoId: proposal.id, refs: [late.ref] },
+      if (!data.reviewCandidates) return reply({ droppedRefs: [byId.get('wait').ref, others.ref, late.ref], events: [
+        { kind: 'reminder_todo', title: '继续排查', mergeIntoId: proposal.id, refs, status: 'progressing', outcomeNote: '重试仍失败，已收到待检查截图' },
       ] });
-      return reply({ decisions: [
-        { candidate: 1, mergeIntoId: proposal.id, refs, links: updates, status: 'progressing', outcomeNote: '重试仍失败，已收到待检查截图' },
-        { candidate: 2, mergeIntoId: proposal.id, refs: [others.ref], links: [others], status: 'progressing' },
-        { candidate: 3, mergeIntoId: proposal.id, refs: [late.ref], links: [late], status: 'progressing' },
-      ] });
+      assert.fail('同会话不应额外请求关联复核');
     };
     const result = await engine.runCycle({ force: true });
     assert.equal(result.trace.status, 'ok');
@@ -933,17 +968,18 @@ test('unquoted dialogue links clarification and answers to the original card wit
       const proof = (message, anchor, relation) => ({ ref: byId.get(message.id).ref, excerpt: message.body, contextId: anchor.id, contextExcerpt: anchor.body, relation });
       const links = byId.has(clarification.id) ? [proof(clarification, question, 'clarification')]
         : [{ ...proof(answer, bridgeQuestion, 'answer'), subject: 'AnyBackup' }, proof(continuation, answer, 'continuation'), proof(unrelated, answer, 'next_step')];
-      const refs = links.map((link) => link.ref);
-      const droppedRefs = [bridgeQuestion.id, shift.id].filter((id) => byId.has(id)).map((id) => byId.get(id).ref);
+      const refs = links.filter((link) => link.ref !== byId.get(unrelated.id)?.ref).map((link) => link.ref);
+      const droppedRefs = [bridgeQuestion.id, shift.id, unrelated.id].filter((id) => byId.has(id)).map((id) => byId.get(id).ref);
       const body = data.reviewCandidates ? { decisions: [{ candidate: 1, mergeIntoId: proposal.id, refs, links, status: 'resolved', outcomeNote: '假设模型误判已经结束' }] }
-        : { events: [{ kind: 'reminder_todo', mergeIntoId: proposal.id, title: '交付跟进', refs }], droppedRefs };
+        : { events: [{ kind: 'reminder_todo', mergeIntoId: proposal.id, title: '交付跟进', refs,
+          status: byId.has(answer.id) ? 'progressing' : 'pending' }], droppedRefs };
       return new Response(JSON.stringify({ output_text: JSON.stringify(body) }));
     };
     assert.equal((await engine.runCycle({ force: true })).evolvedCount, 1);
     const withQuestion = await store.getProposal(proposal.id);
     assert.equal(withQuestion.status, 'pending');
-    assert.equal(withQuestion.payload.resolutionNote, undefined);
-    assert.deepEqual(withQuestion.evidence.map((entry) => [entry.id, !!entry.localOnly]), [['question', false], ['clarification', true]]);
+    assert.doesNotMatch(withQuestion.payload.resolutionNote, /已经结束/);
+    assert.deepEqual(withQuestion.evidence.map((entry) => [entry.id, !!entry.localOnly]), [['question', false], ['clarification', false]]);
 
     messages.push(answer, continuation, shift, unrelated);
     const followup = await engine.runCycle({ force: true });
@@ -1022,7 +1058,8 @@ test('a verified local action keeps its earlier context even when cross-chat rev
         const ref = data.newMessages.find((entry) => entry.id === 'action').ref;
         body = data.reviewCandidates ? { decisions: [{ candidate: 1, mergeIntoId: null, refs: [ref], status: 'pending',
           links: [{ ref, excerpt: action, contextId: 'issue', contextExcerpt: issue, relation: 'next_step' }] }] }
-          : { events: [{ kind: 'reminder_todo', title: '跟客户一起排查高峰期报错', refs: [ref], dialogueContext: true }], droppedRefs: [data.newMessages.find((entry) => entry.id === 'ack').ref] };
+          : { events: [{ kind: 'reminder_todo', title: '跟客户一起排查高峰期报错', refs: [ref],
+            contextEvidence: [{ id: 'issue', excerpt: issue }] }], droppedRefs: [data.newMessages.find((entry) => entry.id === 'ack').ref] };
       }
       return new Response(JSON.stringify({ output_text: JSON.stringify(body) }));
     };
@@ -1295,12 +1332,12 @@ test('a concurrent edit leaves the message eligible and a trigger during the run
     global.fetch = async (_url, options) => {
       const data = JSON.parse(JSON.parse(options.body).input[1].content);
       assert.ok(!data.crossChatReview, 'no cloud cross-chat request without opt-in');
-      if (!data.reviewCandidates) return reply({ events: [{ kind: 'reminder_todo', title: '核对报价清单', mergeIntoId: proposalId, refs: [1] }] });
       if (++reviews === 1) { signalReview(); await held; }
-      return reply({ decisions: [{ candidate: 1, mergeIntoId: proposalId, refs: [1], status: 'progressing', links: [{ ref: 1, subject: '报价清单', excerpt: message }] }] });
+      assert.equal(data.reviewCandidates, undefined);
+      return reply({ events: [{ kind: 'reminder_todo', title: '核对报价清单', mergeIntoId: proposalId, refs: [1], status: 'progressing' }] });
     };
     const first = engine.runCycle({ force: true });
-    await reached;
+    await waitForSignal(reached);
     await store.updateProposal(proposalId, { title: '手动修改：核对报价清单' });
     const joined = engine.runCycle({ force: true });
     releaseReview();
@@ -1308,7 +1345,7 @@ test('a concurrent edit leaves the message eligible and a trigger during the run
     assert.equal(initial.evolvedCount, 0);
     assert.equal(initial.trace.status, 'degraded');
     assert.ok(initial.trace.stages[4].messages.some((entry) => entry.outcome === 'deferred'));
-    assert.equal((await finished).evolvedCount, 1);
+    assert.equal((await waitForSignal(finished)).evolvedCount, 1);
     assert.deepEqual((await store.getProposal(proposalId)).evidence.map((entry) => entry.id), ['anchor', 'update']);
     assert.equal(reviews, 2);
   } finally {
@@ -1916,14 +1953,14 @@ test('multi-turn Q&A follow-ups (short replies, consecutive questions without qu
       }),
     });
 
-    // Mode 1: Reviewer returns full multi-turn links (including 3-char "可以的", consecutive question without '？', and HyperBDR answer)
     global.fetch = async (_url, options) => {
       const data = JSON.parse(JSON.parse(options.body).input[1].content);
       const byId = new Map(data.newMessages.map((entry) => [entry.id, entry]));
       if (!data.reviewCandidates) {
         const refs = [detail.id, shortOk.id, qProduct.id, qIntro.id, answerHyperBdr.id].filter((id) => byId.has(id)).map((id) => byId.get(id).ref);
         const droppedRefs = [ack.id, outsiderShift.id].filter((id) => byId.has(id)).map((id) => byId.get(id).ref);
-        return new Response(JSON.stringify({ output_text: JSON.stringify({ events: [{ kind: 'reminder_todo', mergeIntoId: card.id, title: '确认线下服务器备份到云上的产品或方案范围', refs }], droppedRefs }) }));
+        return new Response(JSON.stringify({ output_text: JSON.stringify({ events: [{ kind: 'reminder_todo', mergeIntoId: card.id, title: '确认线下服务器备份到云上的产品或方案范围', refs,
+          status: 'progressing', outcomeNote: '已答复可通过 HyperBDR 将源端机器备份到 OBS 对象存储' }], droppedRefs }) }));
       }
       const links = [
         { ref: byId.get(detail.id).ref, excerpt: '数据备份到OBS中', contextId: clarify1.id, contextExcerpt: clarify1.body, relation: 'answer' },
@@ -1942,7 +1979,6 @@ test('multi-turn Q&A follow-ups (short replies, consecutive questions without qu
     assert.equal(afterFullLinks.status, 'progressing');
     assert.match(afterFullLinks.payload.resolutionNote, /HyperBDR/);
 
-    // Mode 2: Reviewer drops short/un-subjected follow-up turns even though Gatekeeper grouped them into mergeIntoId -> contiguous dialogue rescue preserves them while excluding later outsider shift
     const chatId2 = 'huawei-onepro-rescue@chatroom';
     const { inserted: [card2] } = await store.upsertProposals([{
       dedupKey: 'offline-backup-obs-rescue',
@@ -1979,7 +2015,8 @@ test('multi-turn Q&A follow-ups (short replies, consecutive questions without qu
       if (!data.reviewCandidates) {
         const refs = [detail.id, shortOk.id, qProduct.id, qIntro.id, answerHyperBdr.id].filter((id) => byId.has(id)).map((id) => byId.get(id).ref);
         const droppedRefs = [ack.id, outsiderShift.id].filter((id) => byId.has(id)).map((id) => byId.get(id).ref);
-        return new Response(JSON.stringify({ output_text: JSON.stringify({ events: [{ kind: 'reminder_todo', mergeIntoId: card2.id, title: '确认线下服务器备份到云上的产品或方案范围', refs }], droppedRefs }) }));
+        return new Response(JSON.stringify({ output_text: JSON.stringify({ events: [{ kind: 'reminder_todo', mergeIntoId: card2.id, title: '确认线下服务器备份到云上的产品或方案范围', refs,
+          status: 'progressing', outcomeNote: '已答复可通过 HyperBDR 将源端机器备份到 OBS 对象存储' }], droppedRefs }) }));
       }
       const links = [{ ref: byId.get(detail.id).ref, excerpt: '数据备份到OBS中', contextId: clarify1.id, contextExcerpt: clarify1.body, relation: 'answer' }];
       return new Response(JSON.stringify({ output_text: JSON.stringify({ decisions: [{ candidate: 1, mergeIntoId: card2.id, refs: [links[0].ref], links, status: 'progressing', outcomeNote: '已答复可通过 HyperBDR 将源端机器备份到 OBS 对象存储' }] }) }));
@@ -2166,8 +2203,11 @@ test('Phase 1 & 3: tracks awaitingParty/dynamicSummary across days via short acr
       if (!data.reviewCandidates) {
         return new Response(JSON.stringify({
           output_text: JSON.stringify({
-            events: [{ kind: 'reminder_todo', mergeIntoId: card.id, title: card.title, refs: [byId.get(day2Reply.id).ref, byId.get(chatter.id).ref, byId.get(day2Ack.id).ref] }],
-            droppedRefs: [],
+            events: [{ kind: 'reminder_todo', mergeIntoId: card.id, title: card.title,
+              refs: [byId.get(day2Reply.id).ref, byId.get(day2Ack.id).ref], status: 'resolved', awaitingParty: 'none',
+              rollingSummary: '已答复 HKT 项目支持 EIP 复用，对方确认已知悉。',
+              closureReason: '我方给出 EIP 方案后对方回复收到致谢', outcomeNote: '已答复 EIP 复用方案并获确认收悉' }],
+            droppedRefs: [byId.get(chatter.id).ref],
           }),
         }));
       }
