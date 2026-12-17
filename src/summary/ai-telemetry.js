@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
+const requestTelemetry = require('./ai-request-telemetry');
 
 const SCENE_LABELS = {
   assistant: '智能工作台',
@@ -60,6 +61,8 @@ function emptyState() {
     latencySamples: [],
     recentEvents: [],
     updatedAt: 0,
+    requestLog: [],
+    trackedCalls: 0,
   };
 }
 
@@ -99,6 +102,7 @@ function createAiTelemetry(filePath) {
   let state = emptyState();
   let saveTimer = null;
   let flushPromise = Promise.resolve();
+  const clearedRequests = new Set();
 
   if (filePath && fs.existsSync(filePath)) {
     try {
@@ -113,6 +117,7 @@ function createAiTelemetry(filePath) {
           hourlyBuckets: parsed.hourlyBuckets && typeof parsed.hourlyBuckets === 'object' ? parsed.hourlyBuckets : {},
           latencySamples: Array.isArray(parsed.latencySamples) ? parsed.latencySamples.slice(-200) : [],
           recentEvents: Array.isArray(parsed.recentEvents) ? parsed.recentEvents.slice(0, 80) : [],
+          requestLog: Array.isArray(parsed.requestLog) ? parsed.requestLog.slice(0, requestTelemetry.LIMIT).map(requestTelemetry.cleanRequest) : [],
         };
       }
     } catch {
@@ -138,7 +143,21 @@ function createAiTelemetry(filePath) {
     saveTimer.unref?.();
   }
 
-  function recordCall({
+  function recordCall(event = {}) {
+    if (event.requestId && clearedRequests.has(event.requestId)) {
+      if (event.type === 'request_end') clearedRequests.delete(event.requestId);
+      return;
+    }
+    if (event.requestId) {
+      requestTelemetry.recordRequest(state, event);
+      if (event.type === 'request_end' || event.type === 'request_start') {
+        state.updatedAt = Date.now();
+        scheduleSave();
+        return;
+      }
+      state.trackedCalls = (state.trackedCalls || 0) + 1;
+    }
+    const {
     scene = 'general',
     modelId = '',
     modelName = '',
@@ -151,7 +170,7 @@ function createAiTelemetry(filePath) {
     fromModelName = '',
     error = '',
     at = Date.now(),
-  } = {}) {
+    } = event;
     const cleanScene = SCENE_LABELS[scene] ? scene : 'general';
     const dur = Math.max(0, Math.round(Number(durationMs) || 0));
     const inTok = Math.max(0, Math.round(Number(inputTokens) || 0));
@@ -254,9 +273,12 @@ function createAiTelemetry(filePath) {
 
   function buildHourlySeries(hours, nowMs) {
     const series = [];
-    for (let i = hours - 1; i >= 0; i--) {
-      const ms = nowMs - i * 3600_000;
-      const key = localHourKey(ms);
+    const dayStart = new Date(nowMs);
+    dayStart.setHours(0, 0, 0, 0);
+    for (let index = 0; index < hours; index++) {
+      const point = new Date(dayStart);
+      point.setHours(index);
+      const key = localHourKey(point.getTime());
       const b = state.hourlyBuckets[key];
       const calls = b?.calls || 0;
       series.push({
@@ -313,6 +335,11 @@ function createAiTelemetry(filePath) {
   }
 
   function summary(range = 'all', nowMs = Date.now()) {
+    if (range && typeof range === 'object') {
+      const result = requestTelemetry.dashboard(state, range, nowMs, SCENE_LABELS);
+      if (result.legacyCalls) result.historical = summary(result.range, nowMs);
+      return result;
+    }
     const safeRange = ['today', '7d', '30d', 'all'].includes(range) ? range : 'all';
     const sortedLat = [...state.latencySamples].sort((a, b) => a - b);
     let totalCalls = state.totalCalls;
@@ -400,9 +427,12 @@ function createAiTelemetry(filePath) {
   }
 
   async function reset() {
+    clearTimeout(saveTimer);
+    saveTimer = null;
+    for (const request of state.requestLog || []) if (request.status === 'pending') clearedRequests.add(request.id);
     state = emptyState();
     await flushPromise;
-    await writeNow().catch(() => {});
+    await writeNow();
     return summary('all');
   }
 

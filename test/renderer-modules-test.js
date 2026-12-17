@@ -44,6 +44,7 @@ function createFakeDom(extraIds = []) {
       setAttribute() {},
       getAttribute() { return null; },
       focus() {},
+      scrollIntoView() {},
       select() {},
       closest() { return null; },
       showModal() { el.open = true; },
@@ -70,6 +71,7 @@ function createFakeDom(extraIds = []) {
       append(...nodes) {
         for (const n of nodes) if (n && typeof n === 'object') { n.parentElement = el; el.children.push(n); }
       },
+      appendChild(child) { el.append(child); return child; },
       replaceChildren(...nodes) {
         el.children = [];
         el.append(...nodes);
@@ -1010,6 +1012,95 @@ test('api-audit-ui renders summary strip, platform-aware source copy, and copies
   assert.match(copied[0], /读取消息/);
   const collectText = (n) => [n.textContent, ...(n.children || []).map(collectText)].join(' ');
   assert.match(collectText($('apiAuditDetailBody')), /这台 Windows 电脑/);
+});
+
+test('AI request dashboard renders linked charts, safe details and scoped filters without reading message bodies', async () => {
+  const { $, document, make } = createFakeDom();
+  const { createAiTelemetry } = require('../src/summary/ai-telemetry');
+  const telemetry = createAiTelemetry();
+  const at = Date.now() - 20000;
+  const common = { requestId: 'request-safe', requestStartedAt: at, scene: 'assistant' };
+  telemetry.recordCall({ ...common, at, attemptIndex: 1, role: 'primary', modelId: 'primary', modelName: '<img src=x onerror=alert(1)>',
+    durationMs: 12000, inputTokens: 100, outputTokens: 0, ok: false, errorCode: 'TIMEOUT' });
+  telemetry.recordCall({ ...common, at: at + 12100, attemptIndex: 2, role: 'backup', modelId: 'backup', modelName: 'Backup',
+    durationMs: 2000, inputTokens: 100, outputTokens: 20, ok: true });
+  telemetry.recordCall({ ...common, at: at + 14200, type: 'request_end', status: 'success', durationMs: 14200 });
+  $('tmRange').value = '7d';
+  $('modelsTelemetryPane').hidden = true;
+  for (const id of ['tmScene', 'tmModel']) Object.defineProperty($(id), 'options', { get: () => $(id).children });
+  for (const [id, attribute, values] of [['tmTrendControls', 'metric', ['requests', 'tokens', 'latency']],
+    ['tmPieControls', 'dimension', ['scene', 'model', 'outcome']], ['tmWeightControls', 'weight', ['calls', 'tokens']]]) {
+    $(id).append(...values.map((value) => { const control = make('button'); control.dataset[attribute] = value; return control; }));
+  }
+  const Option = function (text, value) { const option = make('option'); option.textContent = text; option.value = value; return option; };
+  let resetCount = 0, confirm = false;
+  const windowObj = { bridge: {
+    summaryTelemetry: async (query) => telemetry.summary(query),
+    summaryTelemetryReset: async () => { resetCount++; return telemetry.reset(); },
+  } };
+  const context = vm.createContext({ document, window: windowObj, Option, clearTimeout() {}, confirmAction: async () => confirm });
+  vm.runInContext(read('ai-telemetry-ui.js'), context);
+  await windowObj.aiTelemetryDashboard.refresh();
+  assert.equal($('tmKpis').children.length, 6);
+  assert.match($('tmNotice').textContent, /1 个请求 \/ 2 次模型调用/);
+  assert.ok($('tmTrend').children.some((element) => element.tagName === 'PATH'));
+  assert.ok($('tmPie').children.some((element) => element.tagName === 'CIRCLE'));
+  assert.equal($('tmModelBars').children.length, 2);
+  $('tmTrendControls').children[2].onclick();
+  assert.match($('tmTrendNote').textContent, /P50\/P95/);
+  $('tmPieControls').children[1].onclick();
+  assert.match($('tmPieNote').textContent, /模型尝试/);
+  $('tmPieLegend').children[0].onclick();
+  assert.match($('tmDetailScope').textContent, /图表联动/);
+  $('tmRequestRows').children[0].children[0].children[0].onclick();
+  assert.equal($('tmRequestDialog').open, true);
+  assert.match($('tmRequestDialogTitle').textContent, /request-safe/);
+  assert.equal($('tmRequestDialogBody').children.filter((element) => element.className === 'telemetry-attempt').length, 2);
+  const text = (element) => element.textContent + element.children.map(text).join('');
+  assert.match(text($('tmRequestDialogBody')), /TIMEOUT/);
+  assert.match(text($('tmRequestDialogBody')), /<img src=x onerror=alert\(1\)>/);
+  $('tmSearch').value = 'missing-request';
+  $('tmSearch').oninput();
+  assert.match($('tmPageInfo').textContent, /匹配 0/);
+  $('tmClearDetail').onclick();
+  assert.match($('tmPageInfo').textContent, /匹配 1/);
+  await $('tmReset').onclick();
+  assert.equal(resetCount, 0);
+  confirm = true;
+  await $('tmReset').onclick();
+  assert.equal(resetCount, 1);
+  assert.match($('tmNotice').textContent, /0 个请求/);
+  telemetry.recordCall({ scene: 'summary', modelName: 'Legacy', inputTokens: 500, outputTokens: 100, ok: true });
+  await windowObj.aiTelemetryDashboard.refresh();
+  assert.equal($('tmHistorical').hidden, false);
+  assert.equal($('tmHistorical').open, true);
+  assert.equal($('tmHistoricalKpis').children.length, 4);
+  assert.match($('tmNotice').textContent, /旧版调用汇总/);
+  assert.equal($('tmKpis').children[0].children[1].textContent, '0');
+});
+
+test('AI request dashboard ignores stale replies and labels read failures instead of reporting zero usage', async () => {
+  const { $, document, make } = createFakeDom();
+  const { createAiTelemetry } = require('../src/summary/ai-telemetry');
+  $('modelsTelemetryPane').hidden = true;
+  for (const id of ['tmScene', 'tmModel']) Object.defineProperty($(id), 'options', { get: () => $(id).children });
+  const Option = function (text, value) { const option = make('option'); option.value = value; option.textContent = text; return option; };
+  const pending = [];
+  const windowObj = { bridge: { summaryTelemetry: () => new Promise((resolve) => pending.push(resolve)) } };
+  const context = vm.createContext({ document, window: windowObj, Option, clearTimeout() {} });
+  vm.runInContext(read('ai-telemetry-ui.js'), context);
+  const first = windowObj.aiTelemetryDashboard.refresh();
+  const second = windowObj.aiTelemetryDashboard.refresh();
+  pending[1](createAiTelemetry().summary({ range: '7d' }));
+  await second;
+  const message = $('tmNotice').textContent;
+  pending[0]({ ok: false });
+  await first;
+  assert.equal($('tmNotice').textContent, message);
+  const failed = windowObj.aiTelemetryDashboard.refresh();
+  pending[2]({ ok: false });
+  await failed;
+  assert.match($('tmNotice').textContent, /无法读取 AI 统计/);
 });
 
 test('summary-settings infers OpenAI compatible protocol from URL, renders failover topology, and preserves tested models', async () => {

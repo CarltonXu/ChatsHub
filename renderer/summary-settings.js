@@ -593,6 +593,7 @@ function renderTelemetryEvents(data) {
 }
 
 async function refreshAiTelemetry() {
+  if (window.aiTelemetryDashboard) return window.aiTelemetryDashboard.refresh();
   if (!window.bridge?.summaryTelemetry || !$('aiTelemetryCard')) return;
   const data = await window.bridge.summaryTelemetry(telemetryRange).catch(() => null);
   if (!data?.ok) return;
@@ -914,6 +915,7 @@ function bindModelSettings() {
       }
     };
   }
+  window.aiTelemetryDashboard?.bind();
   form.onsubmit = (e) => { e.preventDefault(); const input = values(); void doModelSetting(() => window.bridge.saveSummaryModel(input), '连接已保存。修改连接后需重新测试。'); };
   $('btnModelCatalog').onclick = () => { if (modelSettingsBusy) return; const input = values(); note.textContent = '正在读取模型列表…'; void doModelSetting(() => window.bridge.catalogSummaryModels(input), '模型列表已更新。'); };
   $('btnTestSummaryModel').onclick = () => {

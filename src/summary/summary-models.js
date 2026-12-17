@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const { randomUUID } = require('node:crypto');
 const { decodeSummary } = require('./conversation-summary');
 const { estimateTokens } = require('./ai-telemetry');
+const { errorCode } = require('./ai-request-telemetry');
 const { AGENT_KINDS, AGENT_PRESETS, parseCliArgs, discoverAgents, askAgentCli } = require('./agent-cli');
 let telemetryRecorder = null;
 function setTelemetryRecorder(fn) {
@@ -592,7 +593,32 @@ function shouldFailoverError(err) {
   return /超时|无法连接|限流|额度|认证失败|未登录|执行失败|未在本机找到|未找到指定模型|模型没有返回可用文本|没有返回有效 JSON|未找到该模型|不可用/.test(msg);
 }
 
-async function askModelWithFallback({
+async function askModelWithFallback(input = {}) {
+  if (!input.primary) throw new Error('请先配置并测试默认模型。');
+  const telemetry = { id: randomUUID(), startedAt: Date.now(), start: performance.now(), attemptIndex: 0, circuitSkippedPrimary: false };
+  try {
+    telemetryRecorder?.({ type: 'request_start', requestId: telemetry.id, requestStartedAt: telemetry.startedAt,
+      scene: String(input.options?.scene || 'general'), at: telemetry.startedAt });
+  } catch {}
+  let status = 'failed';
+  try {
+    const result = await runModelWithFallback({ ...input, telemetry });
+    status = 'success';
+    return result;
+  } catch (error) {
+    if (input.options?.signal?.aborted) status = 'cancelled';
+    throw error;
+  } finally {
+    try {
+      telemetryRecorder?.({ type: 'request_end', requestId: telemetry.id, requestStartedAt: telemetry.startedAt,
+        scene: String(input.options?.scene || 'general'), at: Date.now(),
+        durationMs: Math.round(performance.now() - telemetry.start), status,
+        circuitSkippedPrimary: telemetry.circuitSkippedPrimary });
+    } catch {}
+  }
+}
+
+async function runModelWithFallback({
   primary,
   backup = null,
   getKey = () => '',
@@ -602,6 +628,7 @@ async function askModelWithFallback({
   allowRemoteFailover = true,
   onFailover = null,
   onModelAttempt = null,
+  telemetry,
 } = {}) {
   if (!primary) throw new Error('请先配置并测试默认模型。');
   const signal = options?.signal;
@@ -614,10 +641,15 @@ async function askModelWithFallback({
   const notify = (event) => { try { onModelAttempt?.(event); } catch { /* Diagnostics must not affect model calls. */ } };
   const inputTokens = estimateTokens(instruction) + estimateTokens(data);
   const scene = String(options?.scene || 'general');
-  const emitTelemetry = (record, { ok, durationMs, outputText = '', failedOver = false, fromModelName = '', error = null }) => {
+  const emitTelemetry = (record, { ok, durationMs, outputText = '', failedOver = false, fromModelName = '', error = null, role, at, attemptIndex }) => {
     try {
       telemetryRecorder?.({
         scene,
+        requestId: telemetry.id,
+        requestStartedAt: telemetry.startedAt,
+        attemptIndex,
+        role,
+        at,
         modelId: record?.id || '',
         modelName: record?.name || record?.model || '',
         modelType: record?.type || '',
@@ -627,12 +659,15 @@ async function askModelWithFallback({
         outputTokens: ok ? estimateTokens(outputText) : 0,
         failedOver,
         fromModelName,
-        error: error?.message || '',
+        error: error ? errorCode(error) : '',
+        errorCode: error ? errorCode(error) : '',
       });
     } catch { /* Telemetry must never affect inference. */ }
   };
   const attempt = async (record, role, failoverMeta = null) => {
     const started = performance.now();
+    const at = Date.now();
+    const attemptIndex = ++telemetry.attemptIndex;
     const meta = { role, name: record.name, model: record.model, type: record.type, protocol: record.protocol, timeoutMs: options.timeoutMs };
     notify({ ...meta, status: 'running' });
     try {
@@ -641,6 +676,7 @@ async function askModelWithFallback({
       notify({ ...meta, status: 'ok', duration: dur });
       emitTelemetry(record, {
         ok: true,
+        role, at, attemptIndex,
         durationMs: dur,
         outputText: result,
         failedOver: !!failoverMeta,
@@ -650,20 +686,20 @@ async function askModelWithFallback({
     } catch (error) {
       const dur = Math.round(performance.now() - started);
       notify({ ...meta, status: signal?.aborted ? 'blocked' : 'error', duration: dur, error });
-      if (!signal?.aborted) {
         emitTelemetry(record, {
           ok: false,
+          role, at, attemptIndex,
           durationMs: dur,
           failedOver: !!failoverMeta,
           fromModelName: failoverMeta?.fromName || '',
           error,
         });
-      }
       throw error;
     }
   };
 
   if (canBackup && isCircuitOpen(primary.id) && !signal?.aborted) {
+    telemetry.circuitSkippedPrimary = true;
     notify({ role: 'primary', status: 'blocked', reason: '熔断已开启，先尝试备用模型。' });
     try {
       const backupText = await attempt(backup, 'backup', { fromName: primary.name || primary.model });

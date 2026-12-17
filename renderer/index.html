@@ -1458,87 +1458,46 @@
             </div>
 
             <div id="modelsTelemetryPane" data-models-panel="telemetry" hidden>
-            <section id="aiTelemetryCard" class="telemetry-dashboard" aria-labelledby="aiTelemetryTitle">
+            <section id="aiRequestTelemetryCard" class="telemetry-dashboard" aria-labelledby="aiRequestTelemetryTitle">
               <header class="telemetry-toolbar">
-                <div>
-                  <h3 id="aiTelemetryTitle">AI 用量与容灾监控</h3>
-                  <p class="hint">统计分时段调用趋势、估算 Token 消耗、延迟分位（P50/P95）、场景占比与自动切备表现（仅存本机）。</p>
-                </div>
-                <div class="telemetry-toolbar-actions">
-                  <div class="telemetry-pill-tabs" id="telemetryRangeTabs" role="group" aria-label="统计时间范围">
-                    <button type="button" class="quiet" data-telemetry-range="today" aria-pressed="false">今日</button>
-                    <button type="button" class="quiet is-active" data-telemetry-range="7d" aria-pressed="true">近 7 天</button>
-                    <button type="button" class="quiet" data-telemetry-range="30d" aria-pressed="false">近 30 天</button>
-                    <button type="button" class="quiet" data-telemetry-range="all" aria-pressed="false">全部</button>
-                  </div>
-                  <button type="button" id="btnRefreshAiTelemetry" class="quiet">刷新</button>
-                  <button type="button" id="btnResetAiTelemetry" class="quiet">清空</button>
-                </div>
+                <div><h3 id="aiRequestTelemetryTitle">AI 用量与容灾监控</h3><p class="hint">从用量趋势到单次请求，定位消耗、延迟与故障来源。统计仅存本机。</p></div>
+                <div class="telemetry-toolbar-actions"><button type="button" id="tmRefresh">刷新</button><button type="button" id="tmReset" class="quiet">清空统计</button></div>
               </header>
-
-              <div class="telemetry-kpi-grid" id="aiTelemetryKpis">
-                <article class="telemetry-kpi"><span>调用总览</span><strong id="telemetryTotalCalls">0</strong><small id="telemetryTotalSub" class="hint">成功率 100%</small></article>
-                <article class="telemetry-kpi"><span>Token 估算</span><strong id="telemetryTokens">0</strong><small id="telemetryTokensSub" class="hint">输入 0 · 输出 0</small></article>
-                <article class="telemetry-kpi"><span>响应耗时</span><strong id="telemetryAvgMs">0 ms</strong><small id="telemetryLatSub" class="hint">P50 0 · P95 0 ms</small></article>
-                <article class="telemetry-kpi"><span>容灾切备</span><strong id="telemetryFailovers">0</strong><small id="telemetryFailoverSub" class="hint">切备率 0%</small></article>
-                <article class="telemetry-kpi"><span>主力调用</span><strong id="telemetryTopModel">—</strong><small id="telemetryTopModelSub" class="hint">暂无调用分布</small></article>
+              <div class="telemetry-filters">
+                <label>周期<select id="tmRange"><option value="today">今日</option><option value="7d" selected>近 7 天</option><option value="30d">近 30 天</option><option value="all">全部保留明细</option></select></label>
+                <label>场景<select id="tmScene"><option value="">全部业务场景</option></select></label>
+                <label>模型<select id="tmModel"><option value="">全部参与模型</option></select></label>
+                <button type="button" id="tmClear" class="quiet">重置筛选</button>
               </div>
-
+              <p id="tmNotice" class="hint telemetry-data-note" role="status"></p>
+              <details id="tmHistorical" class="settings-card telemetry-methodology" hidden><summary>兼容历史调用汇总（包括升级前数据）</summary><p class="hint">旧口径按模型调用计，包含新调用，只按上方周期筛选，不受场景/模型筛选影响。不可与业务请求数相加。</p><div id="tmHistoricalKpis" class="telemetry-kpi-grid"></div><h4>历史 Token 估算趋势</h4><div id="tmHistoricalLegend" class="telemetry-inline-legend"></div><svg id="tmHistoricalTrend" class="telemetry-svg" viewBox="0 0 680 214" role="img" aria-label="兼容历史 Token 趋势"></svg><p id="tmHistoricalNote" class="hint"></p></details>
+              <div id="tmKpis" class="telemetry-kpi-grid telemetry-request-kpis"></div>
               <div class="telemetry-charts-grid">
                 <section class="settings-card telemetry-chart-card">
-                  <div class="telemetry-card-head">
-                    <div><h4>趋势曲线与时序分析</h4><p class="hint" id="telemetryTrendCaption">按日查看调用量、Token 消耗与平均响应耗时走势</p></div>
-                    <div class="telemetry-pill-tabs" id="telemetryMetricTabs" role="group" aria-label="趋势指标">
-                      <button type="button" class="quiet is-active" data-telemetry-metric="calls" aria-pressed="true">调用 / 异常</button>
-                      <button type="button" class="quiet" data-telemetry-metric="tokens" aria-pressed="false">Token 消耗</button>
-                      <button type="button" class="quiet" data-telemetry-metric="latency" aria-pressed="false">平均耗时</button>
-                    </div>
-                  </div>
-                  <div class="telemetry-chart-stage">
-                    <svg id="telemetryTrendSvg" class="telemetry-svg" viewBox="0 0 560 196" role="img" aria-label="AI 调用趋势折线图"></svg>
-                    <div id="telemetryTrendTooltip" class="telemetry-tooltip" hidden></div>
-                  </div>
+                  <div class="telemetry-card-head"><div><h4>请求与消耗趋势</h4><p class="hint">业务请求不等于实际模型调用；主备尝试分别计数。</p></div><div id="tmTrendControls" class="telemetry-pill-tabs" role="group" aria-label="趋势指标"><button type="button" data-metric="requests" aria-pressed="true" class="is-active">请求量</button><button type="button" data-metric="tokens" aria-pressed="false">Token</button><button type="button" data-metric="latency" aria-pressed="false">延迟</button></div></div>
+                  <div id="tmTrendLegend" class="telemetry-inline-legend"></div><svg id="tmTrend" class="telemetry-svg telemetry-request-trend" viewBox="0 0 680 214" role="img" aria-label="请求、Token 与延迟趋势"></svg><p id="tmTrendNote" class="hint telemetry-chart-note"></p>
                 </section>
-
                 <section class="settings-card telemetry-chart-card">
-                  <div class="telemetry-card-head">
-                    <div><h4>维度占比分析</h4><p class="hint">识别核心算力去向与调用健康度</p></div>
-                    <div class="telemetry-pill-tabs" id="telemetryPieTabs" role="group" aria-label="饼图维度">
-                      <button type="button" class="quiet is-active" data-telemetry-pie="scene" aria-pressed="true">按场景</button>
-                      <button type="button" class="quiet" data-telemetry-pie="model" aria-pressed="false">按模型</button>
-                      <button type="button" class="quiet" data-telemetry-pie="status" aria-pressed="false">健康状态</button>
-                    </div>
-                  </div>
-                  <div class="telemetry-pie-layout">
-                    <div class="telemetry-pie-box">
-                      <svg id="telemetryPieSvg" class="telemetry-pie-svg" viewBox="0 0 180 180" role="img" aria-label="AI 用量维度占比饼图"></svg>
-                      <div class="telemetry-pie-center"><strong id="telemetryPieTotal">0</strong><span id="telemetryPieLabel">总调用</span></div>
-                    </div>
-                    <ul id="telemetryPieLegend" class="telemetry-pie-legend"></ul>
-                  </div>
+                  <div class="telemetry-card-head"><div><h4>用量分布</h4><p class="hint">识别消耗来源，点击图例联动请求明细。</p></div><div id="tmPieControls" class="telemetry-pill-tabs" role="group" aria-label="分布维度"><button type="button" data-dimension="scene" aria-pressed="true" class="is-active">场景</button><button type="button" data-dimension="model" aria-pressed="false">模型</button><button type="button" data-dimension="outcome" aria-pressed="false">结果</button></div></div>
+                  <div id="tmWeightControls" class="telemetry-pill-tabs" role="group" aria-label="分布计量"><button type="button" data-weight="calls" aria-pressed="false">次数</button><button type="button" data-weight="tokens" aria-pressed="true" class="is-active">估算 Token</button></div>
+                  <div class="telemetry-pie-layout"><svg id="tmPie" class="telemetry-pie-svg" viewBox="0 0 180 180" role="img" aria-label="场景、模型或结果环形饼图"></svg><div id="tmPieLegend" class="telemetry-pie-legend"></div></div><p id="tmPieNote" class="hint telemetry-chart-note"></p>
                 </section>
               </div>
-
-              <div class="telemetry-bottom-grid">
-                <section class="settings-card telemetry-chart-card">
-                  <div class="telemetry-card-head">
-                    <div><h4>分模型效能与容灾对比</h4><p class="hint">各模型调用占比、平均延迟、Token 与切备统计</p></div>
-                  </div>
-                  <div id="telemetryModelBars" class="telemetry-model-bars"></div>
-                </section>
-
-                <section class="settings-card telemetry-chart-card">
-                  <div class="telemetry-card-head">
-                    <div><h4>近期调用与容灾异常流水</h4><p class="hint">追踪最近 30 条模型调用与自动故障切备记录</p></div>
-                    <div class="telemetry-pill-tabs" id="telemetryEventFilterTabs" role="group" aria-label="流水筛选">
-                      <button type="button" class="quiet is-active" data-telemetry-ev-filter="all" aria-pressed="true">全部</button>
-                      <button type="button" class="quiet" data-telemetry-ev-filter="issues" aria-pressed="false">仅异常 / 切备</button>
-                    </div>
-                  </div>
-                  <div id="aiTelemetryEvents" class="telemetry-event-list"></div>
-                </section>
+              <div class="telemetry-analysis-grid">
+                <section class="settings-card telemetry-chart-card"><div class="telemetry-card-head"><div><h4>延迟分布</h4><p class="hint">端到端耗时含切换等待；只统计已结束、非取消的请求。</p></div></div><svg id="tmHistogram" class="telemetry-svg" viewBox="0 0 350 160" role="img" aria-label="请求延迟分布直方图"></svg><button type="button" id="tmSlowLink" class="quiet">定位 ≥10 秒的慢请求</button></section>
+                <section class="settings-card telemetry-chart-card"><div class="telemetry-card-head"><div><h4>模型消耗与效能</h4><p class="hint">输入 / 输出 Token，调用次数与 P95。</p></div></div><div class="telemetry-inline-legend"><span>深色：输入</span><span>浅色：输出</span></div><div id="tmModelBars" class="telemetry-model-bars"></div></section>
+                <section class="settings-card telemetry-chart-card"><div class="telemetry-card-head"><div><h4>异常与容灾恢复</h4><p class="hint">按失败尝试看原因，按业务请求看最终恢复。</p></div></div><div id="tmErrors" class="telemetry-model-bars"></div><p id="tmRecovery" class="hint telemetry-chart-note"></p></section>
               </div>
+              <section class="settings-card telemetry-chart-card" id="tmRequestsSection" aria-labelledby="tmRequestsTitle">
+                <div class="telemetry-card-head"><div><h4 id="tmRequestsTitle">请求明细</h4><p class="hint">每行一个业务请求；点击请求 ID 查看主备执行链路，不保存聊天正文或密钥。</p></div></div>
+                <div class="telemetry-filters"><input id="tmSearch" type="search" placeholder="搜索 ID、模型、场景、错误码" aria-label="搜索请求"><select id="tmResult" aria-label="请求结果"><option value="">全部结果</option><option value="direct">首轮成功</option><option value="rescued">切备后成功</option><option value="failed">最终失败</option><option value="cancelled">已取消</option><option value="pending">执行中</option><option value="interrupted">未完整结束</option></select><label><input type="checkbox" id="tmSlow">仅看 ≥10 秒</label><button type="button" id="tmClearDetail" class="quiet">清除明细筛选</button></div>
+                <p id="tmDetailScope" class="hint"></p>
+                <div class="telemetry-table-wrap"><table class="telemetry-table"><thead><tr><th>请求 / 时间</th><th>场景</th><th>模型链路</th><th>最终结果</th><th class="numeric">尝试</th><th class="numeric">总耗时</th><th class="numeric">输入 / 输出估算</th><th>错误码</th></tr></thead><tbody id="tmRequestRows"></tbody></table></div>
+                <div class="telemetry-pager"><span id="tmPageInfo" class="hint"></span><div><button type="button" id="tmPrevious" class="quiet">上一页</button><button type="button" id="tmNext" class="quiet">下一页</button></div></div>
+              </section>
+              <details class="hint telemetry-methodology"><summary>统计口径、保留范围与隐私</summary><p>请求明细仅对升级后经过主备调度器的调用生效，旧版汇总不反推为请求。最多保留最近 35 天的 3,000 条请求，当前图表与筛选统一基于这些明细；达到上限会淘汰较早记录。一次请求可能有多次模型尝试。按模型筛选保留包含该模型的完整请求链路。P50/P95 按当前筛选的完整、非取消请求重算；无数据不视为 100% 成功。内部协议兼容重试包含在单次尝试耗时中，不单列为网络请求。Token 按文本估算，包含备用尝试重复发送的输入，并非供应商账单；不推算费用。只保留时间、场景、模型、耗时、Token、结构化错误码等元数据，不保存完整提示词、聊天原文、响应正文或 API Key。</p></details>
             </section>
+            <dialog id="tmRequestDialog" class="workspace-dialog telemetry-request-dialog" aria-labelledby="tmRequestDialogTitle"><div class="telemetry-dialog-head"><div><h3 id="tmRequestDialogTitle">请求详情</h3><p id="tmRequestDialogSub" class="hint"></p></div><button type="button" id="tmCloseDialog" class="quiet">关闭</button></div><div id="tmRequestDialogBody" class="telemetry-dialog-body"></div></dialog>
             </div>
           </section>
           <section data-settings-panel="assistant-rules" hidden>
@@ -2718,6 +2677,7 @@
 <script src="shared-tools.js"></script>
 <script src="request-activity.js"></script>
 <script src="summary-settings.js"></script>
+<script src="ai-telemetry-ui.js"></script>
 <script src="workspace.js"></script>
 <script src="api-workbench.js"></script>
 <script src="api-audit-ui.js"></script>
