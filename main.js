@@ -73,6 +73,8 @@ const browserPreference = () => browserModes.has(config.waBrowser) ? config.waBr
 const APP_VERSION = require('./package.json').version;
 const appearanceModes = new Set(['system', 'light', 'dark']);
 const appearanceMode = () => appearanceModes.has(config.appearance) ? config.appearance : 'system';
+const themeStyles = new Set(['wechat', 'ocean', 'graphite', 'violet']);
+const themeStyle = () => themeStyles.has(config.themeStyle) ? config.themeStyle : 'wechat';
 const validApiPort = (port) => Number.isInteger(port) && port >= 1 && port <= 65535;
 const configuredApiPort = () => validApiPort(config.apiPort) ? config.apiPort : DEFAULT_API_PORT;
 const currentApiHost = () => liveInfo?.startedAt ? liveInfo.listenHost : config.apiHost || '127.0.0.1';
@@ -379,8 +381,12 @@ function createWindow() {
     ...(process.platform === 'darwin' ? {
       titleBarStyle: 'hidden',
       trafficLightPosition: { x: 9, y: 10 },
-    } : {}),
-    backgroundColor: nativeTheme.shouldUseDarkColors ? '#1e1e1f' : '#ffffff',
+      vibrancy: 'sidebar',
+      visualEffectState: 'followWindow',
+      backgroundColor: '#00000000',
+    } : {
+      backgroundColor: nativeTheme.shouldUseDarkColors ? '#1e1e1f' : '#ffffff',
+    }),
     alwaysOnTop: false,
     fullscreenable: true,
     simpleFullscreen: false,
@@ -2283,6 +2289,21 @@ function registerIpc() {
     return { ok: true, mode };
   });
 
+  ipcMain.handle('bridge:get-theme-style', () => ({ style: themeStyle() }));
+  ipcMain.handle('bridge:set-theme-style', (_event, style) => {
+    if (!themeStyles.has(style)) return { ok: false, style: themeStyle() };
+    const previous = config.themeStyle;
+    if (style !== themeStyle()) {
+      config.themeStyle = style;
+      try { saveConfig(true); }
+      catch {
+        config.themeStyle = previous;
+        return { ok: false, style: themeStyle() };
+      }
+    }
+    return { ok: true, style };
+  });
+
   ipcMain.handle('bridge:get-auto-launch', () => ({
     autoLaunch: loginItemEnabled(),
   }));
@@ -2304,8 +2325,8 @@ else app.whenReady().then(async () => {
   nativeTheme.themeSource = appearanceMode();
   syncDockIcon();
   nativeTheme.on('updated', () => {
-    // Windows uses the native title bar, so only update the content background.
-    if (mainWindow && !mainWindow.isDestroyed()) {
+    // macOS sidebar vibrancy uses a transparent window backdrop; Windows updates the opaque background.
+    if (mainWindow && !mainWindow.isDestroyed() && process.platform !== 'darwin') {
       mainWindow.setBackgroundColor(nativeTheme.shouldUseDarkColors ? '#181b1b' : '#ffffff');
     }
     syncDockIcon();

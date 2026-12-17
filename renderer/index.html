@@ -219,7 +219,7 @@
                 找相似
               </button>
               <div class="side-label">已盘点来源</div>
-              <div class="side-src"><span class="app-src-dot" style="background:#07c160"></span>微信本机库<span class="sz" id="storageSourceWx">—</span></div>
+              <div class="side-src"><span class="app-src-dot" style="background:var(--wx-green, #03c376)"></span>微信本机库<span class="sz" id="storageSourceWx">—</span></div>
               <div class="side-src"><span class="app-src-dot" style="background:#25d366"></span>WhatsApp 缓存<span class="sz" id="storageSourceWa">—</span></div>
               <div class="side-foot">照片、视频与图像特征均在本机处理，不主动上传；外部模型筛选仅在确认后发送元数据。</div>
             </nav>
@@ -982,6 +982,19 @@
                 </div>
               </fieldset>
               <p id="appearanceNote" class="hint appearance-note" role="status"></p>
+            </section>
+            <section class="settings-card settings-subsection theme-style-settings" aria-labelledby="themeStyleTitle">
+              <fieldset class="appearance-picker" id="themeStylePicker" aria-describedby="themeStyleHint" disabled>
+                <legend id="themeStyleTitle">配色风格</legend>
+                <p class="hint" id="themeStyleHint">切换界面主色调，同步应用于消息气泡、左侧点亮图标、选中状态与主操作按钮，并可与浅色/深色自由组合。</p>
+                <div class="appearance-options theme-style-options">
+                  <label class="appearance-option"><input type="radio" name="themeStyle" value="wechat" checked><span class="appearance-card"><span class="appearance-preview theme-preview-wechat" aria-hidden="true"><i></i><i></i></span><strong>经典微信绿</strong><small>默认翡翠绿，贴近微信桌面端</small></span></label>
+                  <label class="appearance-option"><input type="radio" name="themeStyle" value="ocean"><span class="appearance-card"><span class="appearance-preview theme-preview-ocean" aria-hidden="true"><i></i><i></i></span><strong>晴空商务蓝</strong><small>清爽明澈，聚焦高效办公</small></span></label>
+                  <label class="appearance-option"><input type="radio" name="themeStyle" value="graphite"><span class="appearance-card"><span class="appearance-preview theme-preview-graphite" aria-hidden="true"><i></i><i></i></span><strong>极简石墨灰</strong><small>低饱和克制灰调，久读不累</small></span></label>
+                  <label class="appearance-option"><input type="radio" name="themeStyle" value="violet"><span class="appearance-card"><span class="appearance-preview theme-preview-violet" aria-hidden="true"><i></i><i></i></span><strong>暮云紫</strong><small>柔和薰衣草紫，优雅耐看</small></span></label>
+                </div>
+              </fieldset>
+              <p id="themeStyleNote" class="hint appearance-note" role="status"></p>
             </section>
             <section class="settings-card settings-subsection conversation-view-settings" aria-labelledby="conversationViewTitle">
               <fieldset class="appearance-picker" id="conversationViewPicker" aria-describedby="conversationViewHint">

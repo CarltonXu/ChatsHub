@@ -42,7 +42,7 @@
       }
       .side-item svg{ flex:none; width:16px; height:16px; stroke-width:1.5; }
       .side-item:hover:not(:disabled){ background:var(--raised); }
-      .side-item.active, .side-item.active:hover:not(:disabled){ background:var(--selected-surface); border-color:var(--selected-line); color:var(--ink); }
+      .side-item.active, .side-item.active:hover:not(:disabled){ background:var(--selected-surface); border-color:var(--selected-line); color:var(--selected-ink); }
       .side-item .badge{
         margin-left:auto; background:var(--red); color:var(--sp-white); font-size:11px; font-weight:700;
         border-radius:999px; padding:1px 7px; min-width:20px; text-align:center;
@@ -131,7 +131,7 @@
       .lens-row .rank{ font-size:12px; font-weight:800; color:var(--sp-faint); min-width:18px; }
       .lens-row .lr-name{ font-weight:700; font-size:14px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
       .src-badge{ font-size:10.5px; font-weight:700; padding:1px 7px; border-radius:999px; flex:none; }
-      .src-badge.wx{ background:#e2f4ea; color:#066e45; }
+      .src-badge.wx{ background:var(--ui-accent-wash); color:var(--ui-accent-ink); }
       .src-badge.wa{ background:#e6f7ec; color:#128c4a; }
       .src-badge.mix{ background:var(--sp-soft); color:var(--sp-muted); }
       .lens-row .lr-size{ margin-left:auto; font-weight:800; font-size:15px; flex:none; }
@@ -270,8 +270,8 @@
         font:inherit; font-size:13px; font-weight:600; color:var(--sp-secondary); padding:6px 14px; min-height:34px;
       }
       .cat-tab b{ color:var(--sp-subtle); font-weight:700; margin-left:4px; }
-      .cat-tab.on{ background:var(--selected-surface); border-color:var(--selected-line); color:var(--ink); font-weight:700; }
-      .cat-tab.on b{ color:var(--ui-accent-ink); }
+      .cat-tab.on{ background:var(--selected-surface); border-color:var(--selected-line); color:var(--selected-ink); font-weight:700; }
+      .cat-tab.on b{ color:var(--selected-ink); }
       .detail-summary{
         margin-top:14px; background:var(--sp-surface); border:1px solid var(--sp-line); border-radius:12px;
         padding:14px 16px; display:flex; align-items:center; gap:18px; flex-wrap:wrap;

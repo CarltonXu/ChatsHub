@@ -13,12 +13,16 @@ class BrowserWindow {
     assert.equal(options.alwaysOnTop, false);
     assert.equal(options.fullscreenable, true);
     assert.equal(options.simpleFullscreen, false);
-    assert.equal(options.backgroundColor, nativeTheme.shouldUseDarkColors ? '#1e1e1f' : '#ffffff');
     if (processStub.platform === 'darwin') {
+      assert.equal(options.backgroundColor, '#00000000');
+      assert.equal(options.vibrancy, 'sidebar');
+      assert.equal(options.visualEffectState, 'followWindow');
       assert.equal(options.titleBarStyle, 'hidden');
       assert.equal(options.trafficLightPosition.x, 9);
       assert.equal(options.trafficLightPosition.y, 10);
     } else {
+      assert.equal(options.backgroundColor, nativeTheme.shouldUseDarkColors ? '#1e1e1f' : '#ffffff');
+      assert.equal(options.vibrancy, undefined);
       assert.equal(options.titleBarStyle, undefined);
       assert.equal(options.trafficLightPosition, undefined);
     }

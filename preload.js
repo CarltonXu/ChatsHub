@@ -256,6 +256,8 @@ contextBridge.exposeInMainWorld('bridge', {
   clearLogs: () => invoke('bridge:clear-logs'),
   getAppearance: () => invoke('bridge:get-appearance'),
   setAppearance: (mode) => invoke('bridge:set-appearance', mode),
+  getThemeStyle: () => invoke('bridge:get-theme-style'),
+  setThemeStyle: (style) => invoke('bridge:set-theme-style', style),
   getAutoLaunch: () => invoke('bridge:get-auto-launch'),
   setAutoLaunch: (enabled) => invoke('bridge:set-auto-launch', enabled),
   quit: () => invoke('bridge:quit'),

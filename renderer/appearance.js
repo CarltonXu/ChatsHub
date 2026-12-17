@@ -55,4 +55,60 @@
       }
     });
   });
+  const THEME_STORAGE_KEY = 'chatshub.themeStyle';
+  const validThemeStyles = new Set(['wechat', 'ocean', 'graphite', 'violet']);
+  const applyThemeStyle = (style) => {
+    const resolved = validThemeStyles.has(style) ? style : 'wechat';
+    if (document?.documentElement?.dataset) document.documentElement.dataset.themeStyle = resolved;
+    try { localStorage?.setItem(THEME_STORAGE_KEY, resolved); } catch { /* Ignore storage restrictions. */ }
+    return resolved;
+  };
+  try {
+    const cachedStyle = localStorage?.getItem(THEME_STORAGE_KEY);
+    if (validThemeStyles.has(cachedStyle)) applyThemeStyle(cachedStyle);
+  } catch { /* Ignore storage restrictions. */ }
+
+  const stylePicker = document.getElementById('themeStylePicker');
+  const styleNote = document.getElementById('themeStyleNote');
+  const styleOptions = stylePicker && typeof stylePicker.querySelectorAll === 'function'
+    ? [...stylePicker.querySelectorAll('input[type="radio"]')]
+    : [];
+  if (stylePicker && styleOptions.length) {
+    let currentStyle = 'wechat';
+    const reflectStyle = () => {
+      for (const option of styleOptions) option.checked = option.value === currentStyle;
+      applyThemeStyle(currentStyle);
+    };
+    try {
+      if (typeof window.bridge?.getThemeStyle === 'function') {
+        const res = await window.bridge.getThemeStyle();
+        if (res?.style && styleOptions.some((option) => option.value === res.style)) currentStyle = res.style;
+      }
+    } catch {
+      if (styleNote) styleNote.textContent = '暂时无法读取配色风格。';
+    }
+    reflectStyle();
+    stylePicker.disabled = false;
+    let styleSaves = Promise.resolve();
+    let styleRevision = 0;
+    stylePicker.addEventListener('change', (event) => {
+      const choice = event.target;
+      if (!styleOptions.includes(choice) || !choice.checked) return;
+      const nextStyle = choice.value;
+      const request = ++styleRevision;
+      if (styleNote) styleNote.textContent = '';
+      applyThemeStyle(nextStyle);
+      styleSaves = styleSaves.then(async () => {
+        try {
+          const result = await window.bridge.setThemeStyle(nextStyle);
+          if (!result?.ok) throw new Error();
+          currentStyle = result.style;
+        } catch {
+          if (request === styleRevision && styleNote) styleNote.textContent = '未能保存配色风格，已保留原设置。';
+        } finally {
+          if (request === styleRevision) reflectStyle();
+        }
+      });
+    });
+  }
 })();

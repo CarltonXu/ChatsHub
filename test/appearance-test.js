@@ -128,12 +128,90 @@ test('dark mode separates menu rail, conversation list and reading pane with WeC
   assert.match(css,/#sidebar \.nav-item\.active \{ color: var\(--wx-green\); \}/);
   assert.match(css,/\.inbox-pane, \.inbox-foot \{ background: var\(--dark-inbox\)/);
   assert.match(css,/\.thread-pane, \.thread-header, \.message-list, \.thread-foot \{ background: var\(--chat-canvas\); \}/);
-  assert.match(css,/--ui-accent: #167b5d;/,'light theme keeps its green accent');
-  assert.match(css,/--light-rail: #ebebed;/,'light theme uses soft WeChat-style neutral rail');
-  assert.match(css,/--sent-surface: #28c468;/,'light theme shares unified WeChat green sent bubbles');
-  assert.match(css,/--selected-surface: #28c468;/,'light theme shares unified WeChat green menu selection');
+  assert.match(css,/--ui-accent: var\(--brand-green\);/,'light theme shares unified brand green accent');
+  assert.match(css,/--brand-green: #03c376;/,'light theme uses #03c376 brand green');
+  assert.match(css,/--light-rail: #e3e3e7;/,'light theme uses #e3e3e7 left rail');
+  assert.match(css,/--light-inbox: #eeeef0;/,'light theme uses #eeeef0 conversation pane');
+  assert.match(css,/--chat-canvas: #fafafa;/,'light theme uses #fafafa chat canvas');
+  assert.match(css,/\.nav-badge \{[^}]*background:#fa5252;/,'sidebar icon count badge uses #fa5252 red');
+  assert.match(css,/--selected-surface: var\(--brand-green\);/,'light theme uses unified brand green on selected green controls and rows');
+  assert.match(css,/--selected-ink: #ffffff;/,'light theme uses white text on green selected items');
+  assert.match(css,/--sent-ink: #ffffff;/,'light theme uses white text in green sent message bubbles');
+  assert.match(css,/html\.integrated-titlebar:not\(\.platform-win32\) #sidebar \{[\s\S]*?color-mix\(in srgb, var\(--light-rail\) 62%, transparent\)/,'macOS light sidebar uses translucent tinted vibrancy');
   assert.match(css,/\.conversation-list \.chat-row \{[^}]*transition:\s*none;/,'chat row switches cleanly without white text transition flash');
   const storageCss=read('renderer/storage-prototype.css');
   assert.match(storageCss,/--sp-select: var\(--ui-accent\);/);
   assert.match(storageCss,/@media \(prefers-color-scheme: dark\)[\s\S]*?--sp-select: var\(--primary-fill\)/);
+});
+
+test('themeStyle IPC and General settings panel support 4 switchable presets with safe persistence rollback', async () => {
+  const js = read('main.js');
+  const html = read('renderer/index.html');
+  const css = read('renderer/styles.css');
+  const handlers = new Map();
+  const config = { autoLaunch: false, themeStyle: 'unknown' };
+  const nativeTheme = { themeSource: 'system' };
+  let saved, fail = false;
+  const ipcMain = { handle: (name, handler) => handlers.set(name, handler) };
+  const saveConfig = (strict) => {
+    assert.equal(strict, true);
+    if (fail) throw new Error('disk full');
+    saved = { ...config };
+  };
+  vm.runInNewContext(js.slice(js.indexOf('const appearanceModes ='), js.indexOf('const validApiPort =')) +
+    js.slice(js.indexOf("  ipcMain.handle('bridge:get-appearance'"), js.indexOf("  ipcMain.handle('bridge:get-auto-launch'")),
+  { config, ipcMain, nativeTheme, saveConfig });
+
+  const getStyle = handlers.get('bridge:get-theme-style');
+  const setStyle = (style) => handlers.get('bridge:set-theme-style')(null, style);
+  assert.equal(getStyle().style, 'wechat');
+  assert.equal(setStyle('invalid').ok, false);
+  assert.equal(setStyle('ocean').ok, true);
+  assert.deepEqual(saved.themeStyle, 'ocean');
+  fail = true;
+  assert.equal(setStyle('violet').ok, false);
+  assert.equal(getStyle().style, 'ocean');
+
+  const styleValues = [...html.matchAll(/name="themeStyle" value="([^"]+)"/g)].map(([, v]) => v);
+  assert.deepEqual(styleValues, ['wechat', 'ocean', 'graphite', 'violet']);
+  for (const s of ['ocean', 'graphite', 'violet']) {
+    assert.match(css, new RegExp(`html\\[data-theme-style='${s}'\\]`));
+  }
+
+  const appOptions = [...html.matchAll(/name="appearance" value="([^"]+)"/g)].map(([, value]) => ({ value, checked: false }));
+  const themeOptions = styleValues.map((value) => ({ value, checked: false }));
+  const appPicker = { disabled: true, querySelectorAll: () => appOptions, addEventListener() {} };
+  const themePicker = { disabled: true, querySelectorAll: () => themeOptions, addEventListener: (_, fn) => { themePicker._onChange = fn; } };
+  const note = { textContent: '' };
+  const styleNote = { textContent: '' };
+  const docEl = { dataset: {} };
+  const storageMap = new Map();
+  let setCalls = [];
+  await vm.runInNewContext(read('renderer/appearance.js'), {
+    document: {
+      documentElement: docEl,
+      getElementById: (id) => ({ appearancePicker: appPicker, appearanceNote: note, themeStylePicker: themePicker, themeStyleNote: styleNote }[id]),
+    },
+    localStorage: {
+      getItem: (k) => storageMap.get(k) ?? null,
+      setItem: (k, v) => storageMap.set(k, String(v)),
+    },
+    window: {
+      bridge: {
+        getAppearance: async () => ({ mode: 'light' }),
+        setAppearance: async (mode) => ({ ok: true, mode }),
+        getThemeStyle: async () => ({ style: 'graphite' }),
+        setThemeStyle: async (style) => { setCalls.push(style); return { ok: true, style }; },
+      },
+    },
+  });
+  assert.equal(themePicker.disabled, false);
+  assert.equal(docEl.dataset.themeStyle, 'graphite');
+  assert.equal(themeOptions.find((o) => o.checked)?.value, 'graphite');
+  for (const opt of themeOptions) opt.checked = opt.value === 'violet';
+  themePicker._onChange({ target: themeOptions.find((o) => o.checked) });
+  await tick();
+  assert.deepEqual(setCalls, ['violet']);
+  assert.equal(docEl.dataset.themeStyle, 'violet');
+  assert.equal(storageMap.get('chatshub.themeStyle'), 'violet');
 });
