@@ -435,8 +435,8 @@ function normalizeTimeline(rows = [], maxItems = 24) {
     .map((item, idx) => ({ ...item, ref: idx + 1 }));
 }
 
-const SYSTEM_CHAT_ID_RE = /^(?:gh_|weixin$|filehelper$|fmessage$|medianote$|floatbottle$|qqmail$|newsapp$|mphelper$|qmessage$|tmessage$|brandsession|notif|official|service_?notif)/i;
-const SYSTEM_CHAT_NAME_RE = /^(?:微信团队|微信支付|微信运动|服务通知|订阅号消息|订阅号|公众号|腾讯新闻|微信游戏|京东购物|拼多多官方|QQ邮箱提醒|文件传输助手|Official Accounts|Service Notifications)$/i;
+const SYSTEM_CHAT_ID_RE = /^(?:gh_|weixin$|filehelper$|fmessage$|medianote$|floatbottle$|qqmail$|newsapp$|mphelper$|qmessage$|tmessage$|brand(?:service)?session|notif|official|service_?notif|conversation[_-]?box|chatroom_session_box|@placeholder_foldgroup)/i;
+const SYSTEM_CHAT_NAME_RE = /^(?:微信团队|微信支付|微信运动|服务通知|服务号|折叠的?群聊|订阅号消息|订阅号|公众号|腾讯新闻|微信游戏|京东购物|拼多多官方|QQ邮箱提醒|文件传输助手|Official Accounts|Services? Accounts|Service Notifications|Minimized Groups)$/i;
 const PROMO_BROADCAST_RE = /(?:限时优惠|双1[12]|秒杀|永久卡|扫码领取|立减\d+元|全场\d+折|退订|回复\s*(?:TD|td|T)|点击(?:领取|查看|详情|链接)|开户福利|优惠券|代金券|满减|免费领|体验课|公开课|训练营|训练班|贷款|放款|财税代账|代开发票|诚聘|猎头|诚邀您?|尊敬的(?:用户|客户|会员)|亲爱的(?:用户|客户|会员)|如有打扰|了解(?:一?下)?.*(?:方案|服务|产品|合作|优惠)|加(?:我)?微信|验证码|取件码|还款提醒|账单提醒|物流通知|快递已|已发货|实名认证|系统自动发送)/i;
 const MASS_MENTION_RE = /@(?:所有人|全体成员|all|everyone)(?:\b|\s|$)/i;
 const DM_ACTION_ASK_RE = /[?？]|(?:请问|麻烦|帮我|帮忙|能否|能不能|可否|可不可以|是否|方不方便|什么时候|几点|多久|怎么|哪里|为什么|核对|确认|查收|回复|回我|发我|发一下|给我|等你|推进|跟进|审批|盖章|报价|合同|方案|汇报|对齐|参会)/;

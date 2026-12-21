@@ -49,9 +49,10 @@ test('task rows keep status separate from useful metadata and distinguish dates 
   await window.refreshExportTasks();
   const read=id=>{
     const [top,meta]=$('taskList').children.find(row=>row.dataset.taskId===id).children;
-    return {status:top.children[1].textContent,source:meta.children[0].textContent,time:meta.children[1]};
+    return {status:top.children[1].textContent,kind:meta.children[0].textContent,source:meta.children[1].textContent,time:meta.children[2]};
   };
   assert.equal(read('item-1').source,'微信 · 处理附件 68%');
+  assert.equal(read('item-1').kind,'HTML');
   assert.equal(read('item-1').time.textContent,'10:42');
   assert.equal(read('item-1').time.dateTime,today.toISOString());
   assert.equal(read('item-2').source,'微信');
@@ -80,16 +81,21 @@ test('archive detail distinguishes known and unknown progress and keeps range an
   assert.deepEqual(bars(detail).map(n=>n.attrs['aria-valuenow']),['25','65']);
 });
 
-test('refresh keeps selected record and scrolled detail and exposes the full file path',async()=>{
+test('refresh keeps selected record and scrolled detail across pagination and exposes the full file path',async()=>{
   const rows=Array.from({length:35},(_,i)=>done(i+1));
   const {$,window}=harness({exportTasks:async()=>({ok:true,tasks:rows})});
-  await window.refreshExportTasks();$('taskList').children[25].onclick();
-  const record=$('taskList').children[25].dataset.taskId;
-  assert.equal($('taskList').children.length,35);
+  await window.refreshExportTasks();
+  assert.equal($('taskList').children.length,20);
   assert.equal($('taskPage').textContent,'共 35 条');
+  assert.equal($('taskPageRange').textContent,'第 1 / 2 页 · 1–20');
+  $('taskNext').onclick();
+  assert.equal($('taskList').children.length,15);
+  assert.equal($('taskPageRange').textContent,'第 2 / 2 页 · 21–35');
+  $('taskList').children[5].onclick();
+  const record=$('taskList').children[5].dataset.taskId;
   $('taskDetail').scrollTop=80;
   rows.push(done(36));await window.refreshExportTasks();
-  assert.equal($('taskList').children.length,36);
+  assert.equal($('taskList').children.length,16);
   assert.equal($('taskPage').textContent,'共 36 条');
   assert.equal($('taskList').children.find(b=>b.attrs['aria-pressed']==='true').dataset.taskId,record);
   assert.equal($('taskDetail').scrollTop,80);assert.match(texts($('taskDetail')),/\/downloads\/项目 10\.html/);
@@ -218,4 +224,50 @@ test('summary tab displays persistent chat translation records, bilingual previe
     ['copyTranslation', { id: 'tr-1', bilingual: false }],
     ['copyTranslation', { id: 'tr-1', bilingual: true }],
   ]);
+});
+
+test('task center supports multi-dimensional filters, dynamic subtype options, reset, and 20/50 page size switching', async () => {
+  const now = new Date(2026, 11, 21, 14, 0).getTime();
+  const Clock = class extends Date { constructor(...args) { super(...(args.length ? args : [now])); } };
+  const exportRows = [
+    ...Array.from({ length: 24 }, (_, i) => ({ ...done(i + 1), updatedAt: now - (i + 10) * 86400_000 })),
+    { id: 'zip-wa', title: 'WA 包', status: 'done', provider: 'whatsapp', format: 'html', zip: true, updatedAt: now - 3600_000 },
+    { id: 'wb-today', title: '今日台账', status: 'done', provider: 'workbench', taskKind: 'workbench_ledger', format: 'md', updatedAt: now - 1800_000 },
+  ];
+  const summaryRows = [
+    { id: 'sum-1', title: '群总结', status: 'done', provider: 'wechat', updatedAt: now - 2 * 86400_000 },
+    { id: 'tr-2', title: '群翻译', status: 'done', provider: 'wechat', taskKind: 'chat_translation', updatedAt: now - 600_000 },
+  ];
+  const { $, tabs, window } = harness({
+    exportTasks: async () => ({ ok: true, tasks: exportRows }),
+    summaryTasks: async () => ({ ok: true, tasks: summaryRows }),
+  }, Clock);
+
+  await window.refreshExportTasks();
+  assert.equal($('taskList').children.length, 20);
+  $('taskPageSize').onchange({ target: { value: '50' } });
+  assert.equal($('taskList').children.length, 26);
+
+  $('taskTimeFilter').onchange({ target: { value: 'today' } });
+  assert.equal($('taskList').children.length, 2);
+
+  $('taskProviderFilter').onchange({ target: { value: 'whatsapp' } });
+  assert.equal($('taskList').children.length, 1);
+  assert.equal($('taskList').children[0].dataset.taskId, 'zip-wa');
+
+  $('btnResetTaskFilters').onclick();
+  assert.equal($('taskTimeFilter').value, 'all');
+  assert.equal($('taskProviderFilter').value, 'all');
+  assert.equal($('taskSubtypeFilter').value, 'all');
+  assert.equal($('taskList').children.length, 26);
+
+  $('taskSubtypeFilter').onchange({ target: { value: 'zip' } });
+  assert.equal($('taskList').children.length, 1);
+
+  tabs[0].onclick();
+  await settle();
+  assert.ok($('taskSubtypeFilter').children.some((opt) => opt.value === 'chat_translation'));
+  $('taskSubtypeFilter').onchange({ target: { value: 'chat_translation' } });
+  assert.equal($('taskList').children.length, 1);
+  assert.equal($('taskList').children[0].dataset.taskId, 'tr-2');
 });

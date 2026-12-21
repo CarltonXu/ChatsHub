@@ -18,7 +18,8 @@ function bindWechat() {
       return;
     }
     const isGroup = !!chat?.isGroup;
-    const label = isGroup ? '微信 · 群聊' : '微信 · 本机记录';
+    const sessionLabels = { official_accounts: '微信 · 公众号', service_accounts: '微信 · 服务号', service_notifications: '微信 · 服务通知', minimized_groups: '微信 · 折叠会话' };
+    const label = isGroup ? '微信 · 群聊' : sessionLabels[chat?.sessionKind] || '微信 · 本机记录';
     if (window.chatshubShared?.renderThreadSubtitle) {
       window.chatshubShared.renderThreadSubtitle(el, { isGroup, count, label });
       return;
@@ -2018,7 +2019,7 @@ function bindWechat() {
     const box=document.createElement('div'), bar=document.createElement('div'), play=document.createElement('button');
     const glyph=document.createElement('span'), wave=document.createElement('span'), time=document.createElement('span');
     const convert=document.createElement('button'), detail=document.createElement('span'), playNote=document.createElement('span');
-    const connectionId=status?.connectionId, input={id:message.id,chatId:chat.id,connectionId,timestamp:message.timestamp};
+    const connectionId=status?.connectionId, input={id:message.id,chatId:chat.id,connectionId,timestamp:message.timestamp,...(message.voiceRef?{voiceRef:message.voiceRef}:{})};
     const current=()=>connectionId===status?.connectionId&&selected?.id===chat.id&&body.isConnected;
     let duration=message.durationMs, transcript=null, transcribing=false;
     box.className='wx-voice';bar.className='wx-voice-bar';play.className='wx-voice-play';

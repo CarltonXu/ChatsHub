@@ -1,9 +1,14 @@
 'use strict';
 
+const WECHAT_OTHER_SESSION_RE = /^(?:weixin|filehelper|fmessage|medianote|floatbottle|qqmail|newsapp|mphelper|qmessage|tmessage|notification_messages|notifymessage|conversation[_-]?box|chatroom_session_box|@placeholder_foldgroup|minimized_groups|folded)$/i;
+
 function conversationKind(row, provider) {
   const id = String(row.id || '');
   if (row.isGroup || id.endsWith('@chatroom') || id.endsWith('@g.us')) return 'group';
-  if (provider === 'wechat' && /^gh_/.test(id)) return 'channel';
+  if (provider === 'wechat') {
+    if (row.sessionKind === 'official_accounts' || row.sessionKind === 'service_accounts' || /^gh_/.test(id) || /^brand(?:service)?session/i.test(id)) return 'channel';
+    if (row.sessionKind === 'service_notifications' || row.sessionKind === 'minimized_groups' || WECHAT_OTHER_SESSION_RE.test(id)) return 'other';
+  }
   if (provider === 'whatsapp' && /@newsletter$/.test(id)) return 'channel';
   if (provider === 'whatsapp' && /@broadcast$/.test(id)) return 'other';
   return 'contact';

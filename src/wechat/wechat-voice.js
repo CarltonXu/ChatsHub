@@ -18,6 +18,15 @@ function voiceRecord(row,chatId,timestamp){
   const local=Number(pick(['local_id','localId','id','WCDB_CT_local_id']));
   return {chatId,timestamp,server,local:Number.isInteger(local)&&local>0&&local<=2147483647?local:0};
 }
+function isVoiceReference(value){
+  if(!value||typeof value!=='object'||Array.isArray(value))return false;
+  if(typeof value.chatId!=='string'||!value.chatId||value.chatId.length>512)return false;
+  if(!Number.isSafeInteger(value.timestamp)||value.timestamp<=0||value.timestamp>2147483647)return false;
+  if(typeof value.server!=='string'||!/^(?:0|-?[1-9]\d{0,18})$/.test(value.server))return false;
+  const n=BigInt(value.server);if(BigInt.asIntN(64,n)!==n)return false;
+  if(!Number.isInteger(value.local)||value.local<0||value.local>2147483647)return false;
+  return value.local>0||value.server!=='0';
+}
 async function readVoice(root, r, query){
   if(!r.timestamp||r.timestamp>2147483647||(!r.local&&r.server==='0'))throw new Error('voice_reference_missing');
   const parse=(rows)=>Array.isArray(rows)&&rows.length===1&&typeof rows[0]?.hex==='string'&&rows[0].hex.length<=MAX_BYTES*2&&/^(?:[a-f\d]{2})+$/i.test(rows[0].hex)?Buffer.from(rows[0].hex,'hex'):null;
@@ -60,4 +69,4 @@ function decodeVoiceInWorker(bytes){
     worker.once('exit',()=>{clearTimeout(timer);reject(new Error('voice_decode_failed'));});
   });
 }
-module.exports={voiceDuration,voiceRecord,readVoice,decodeVoice,decodeVoiceInWorker};
+module.exports={voiceDuration,voiceRecord,isVoiceReference,readVoice,decodeVoice,decodeVoiceInWorker};

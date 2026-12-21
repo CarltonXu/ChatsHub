@@ -60,3 +60,45 @@ test('WeChat viewer keeps its preview when the original is missing, invalid or f
   await flush();
   assert.equal(image.src,items[2].mediaDataUrl);
 });
+
+test('viewer resolves stale cloned message objects by id and sizes frame without scrollbars at 1:1 fit', () => {
+  const classes = new Set();
+  const dialog = { open: false, style: {}, showModal() { this.open = true; } };
+  const image = { style: {}, complete: true, naturalWidth: 2400, naturalHeight: 1600 };
+  const stage = { style: {}, scrollTo() {}, classList: { toggle: (c, f) => f ? classes.add(c) : classes.delete(c), contains: (c) => classes.has(c) } };
+  const info = {};
+  const nodes = { imageViewer: dialog, viewerImage: image, viewerStage: stage, viewerInfo: info,
+    btnZoomReset: {}, btnPreviousImage: {}, btnNextImage: {} };
+  const liveMsg = { id: 'wa-img-1', type: 'image', mediaDataUrl: 'data:image/png;base64,LIVE' };
+  const staleMsg = { id: 'wa-img-1', type: 'image', mediaDataUrl: 'data:image/png;base64,LIVE' };
+  const ctx = vm.createContext({
+    window: { innerWidth: 1280, innerHeight: 800 },
+    $: (id) => nodes[id],
+    fmtTime: () => '12:00',
+    currentMessages: [liveMsg],
+    currentChatName: '测试群',
+    currentChat: { isGroup: true },
+    senderLabel: () => '成员',
+  });
+  vm.runInContext(script, ctx);
+  ctx.showImage(staleMsg);
+  assert.equal(dialog.open, true);
+  assert.equal(image.src, liveMsg.mediaDataUrl);
+  assert.equal(classes.has('is-overflowing'), false);
+  const w = parseInt(image.style.width, 10);
+  const h = parseInt(image.style.height, 10);
+  assert.ok(w <= parseInt(dialog.style.width, 10) - 32);
+  assert.ok(h <= parseInt(stage.style.height, 10) - 32);
+
+  // Small image scales up the dialog only to standard minimum bounds without scrollbars.
+  image.naturalWidth = 220; image.naturalHeight = 160;
+  ctx.sizeImage();
+  assert.equal(image.style.width, '220px');
+  assert.equal(image.style.height, '160px');
+  assert.equal(dialog.style.width, '440px');
+  assert.equal(classes.has('is-overflowing'), false);
+
+  // Explicit zoom marks overflowing so stage can pan/scroll cleanly.
+  vm.runInContext('zoom = 3; sizeImage();', ctx);
+  assert.equal(classes.has('is-overflowing'), true);
+});

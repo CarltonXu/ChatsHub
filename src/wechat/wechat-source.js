@@ -18,7 +18,7 @@ const { countConversations } = require('../../renderer/conversation-list');
 const { createPlainReader, SESSION_UNREAD_COLUMNS } = require('./wechat-sqlite');
 const { nativeUnread } = require('../../renderer/conversation-unread');
 const { createHash } = require('node:crypto');
-const {voiceDuration,voiceRecord,readVoice,decodeVoiceInWorker}=require('./wechat-voice');
+const {voiceDuration,voiceRecord,isVoiceReference,readVoice,decodeVoiceInWorker}=require('./wechat-voice');
 const idOk = (x) => typeof x === 'string' && x.length > 0 && x.length <= 512 && !x.includes('\0');
 const pick = (row, fields) => fields.map((key) => row[key]).find((v) => typeof v === 'string' && v || typeof v === 'number' && Number.isFinite(v));
 const value = (row, fields) => String(pick(row, fields) ?? '');
@@ -43,11 +43,44 @@ const session = (row) => {
   const lastMessageKey=local||server, lastMessageServerIdentity=scopedMessageKey(id,'server',server);
   const lastMessageIdentity=scopedMessageKey(id,'local',local)||lastMessageServerIdentity;
   const remark=value(row,['remark']),nickname=value(row,['nickname','nickName','displayName','display_name','name']);
-  return { id, name:remark||nickname||id,...(remark?{remark}:{}),...(nickname?{nickname}:{}),
+  const sessionKind = specialSessionKind(id, remark || nickname);
+  const displayName = specialSessionName(sessionKind, id, remark || nickname) || remark || nickname || id;
+  return { id, name:displayName,...(remark?{remark}:{}),...(nickname?{nickname}:{}), ...(sessionKind?{sessionKind}:{}),
     ...(unreadCount != null && { unreadCount }), ...(lastMessageKey && { lastMessageKey }), ...(lastMessageIdentity && {lastMessageIdentity}),
     ...(lastMessageServerIdentity && lastMessageServerIdentity !== lastMessageIdentity ? { lastMessageServerIdentity } : {}),
     preview: value(row, ['summary','last_msg_summary','lastMsgSummary','last_message','lastMessage']).slice(0, 250), isGroup: id.endsWith('@chatroom'), lastMessageTime: epoch(pick(row, ['last_timestamp','lastTimestamp','sort_timestamp','sortTimestamp','last_time','lastTime','lastMsgTime','last_msg_time','nTime'])) };
 };
+
+function specialSessionKind(id, name = '') {
+  const rawId = String(id || '').trim();
+  const lowerId = rawId.toLowerCase();
+  const trimmedName = String(name || '').trim().toLowerCase();
+  if (!lowerId || lowerId.endsWith('@chatroom') || lowerId.startsWith('wxid_')) return '';
+  if (/^gh_|^(?:official[_-]?accounts?|mphelper|newsapp)$/.test(lowerId) || /^(?:公众号|订阅号(?:消息)?|official\s*accounts?|subscription\s*accounts?)$/.test(trimmedName)) return 'official_accounts';
+  if (/^brandservicesession|^brandsession|^service[_-]?accounts?$/.test(lowerId) || /^(?:服务号|services?\s*accounts?)$/.test(trimmedName)) return 'service_accounts';
+  if (/^notification_messages$|^service[_-]?notifications?$|^notifymessage$/.test(lowerId) || /^(?:服务通知|service\s*notifications?)$/.test(trimmedName)) return 'service_notifications';
+  if (/^(?:conversation[_-]?box|chatroom_session_box|@placeholder_foldgroup|folded|minimi[sz]ed[_-]?groups?)$/.test(lowerId) || /^(?:折叠的?群聊|minimi[sz]ed\s*groups?|collapsed\s*groups?)$/.test(trimmedName)) return 'minimized_groups';
+  return '';
+}
+
+function specialSessionName(kind, id, name = '') {
+  if (!kind) return '';
+  const trimmed = String(name || '').trim();
+  const isPlaceholderName = !trimmed || trimmed === id || /^(?:official|subscription|services?|notification|minimi[sz]ed|collapsed)/i.test(trimmed);
+  if (!isPlaceholderName) return '';
+  // Keep individual gh_<id> official accounts eligible for contact name hydration unless they carry a generic placeholder name.
+  if (kind === 'official_accounts' && /^gh_/i.test(id) && (!trimmed || trimmed === id)) return '';
+  return { official_accounts: '公众号', service_accounts: '服务号', service_notifications: '服务通知', minimized_groups: '折叠的群聊' }[kind] || '';
+}
+
+function specialSessionAliases(id, kind = '') {
+  const aliases = new Set([id]);
+  if (!kind) return [...aliases];
+  if (kind === 'service_accounts') for (const alias of ['brandsession', 'brandservicesession', 'brandsessionholder']) aliases.add(alias);
+  if (kind === 'service_notifications') for (const alias of ['notification_messages', 'notifymessage']) aliases.add(alias);
+  if (kind === 'minimized_groups') for (const alias of ['conversationbox', 'conversation_box', 'chatroom_session_box', '@placeholder_foldgroup', 'folded', 'minimized_groups']) aliases.add(alias);
+  return [...aliases];
+}
 
 const messageTime = (row) => epoch(pick(row, ['create_time','createTime','msg_create_time','time','WCDB_CT_create_time']));
 
@@ -79,12 +112,14 @@ function message(row, groupId, names, avatars, parsed, groupNames) {
   const identityBody=notice?(type===10000&&!parsed.content.startsWith('<')?parsed.content:''):parsed.legacyBody??body;
   const id = createHash('sha256').update(JSON.stringify([groupId, stable, timestamp, sender, identityBody, parsed.legacyType??type])).digest('hex').slice(0,32);
   const document = parsed.document;
+  const voiceRef = type === 34 ? voiceRecord(row, groupId, timestamp) : null;
   return { id, timestamp, senderId: recall||notice?'':sender, senderName: recall?(recall.actor||'微信系统'):notice?'微信系统':senderName, fromMe: recall||notice?false:fromMe, type: recall?'revoked':notice?'system':document ? 'document' : mediaTypes.get(type) || (quote ? 'quote' : label ? 'structured' : 'unsupported'),
     ...(notice?.parts&&{noticeParts:notice.parts}),
     ...(recall?{recallTarget:target,recallByServer:!!recall.server}:identity&&(identity.server||identity.local)?{recallIdentity:identity}:{}),
     ...(document && { attachment:{ name:document.title, size:document.size, openable:canOpenWechatDocument(document.title) } }),
     ...(parsed.rich&&{rich:parsed.rich}),
     ...(type===34 && {durationMs:voiceDuration(parsed.content)}),
+    ...(voiceRef && isVoiceReference(voiceRef) && { voiceRef }),
     ...(label ? { label } : {}), ...(quote ? { quote } : {}), ...(mentions.length ? { mentions } : {}), ...(avatars ? { avatarUrl: avatars.get(sender) || null } : {}), hasMedia: !!document || type === 3 || type === 34 || type === 43 || type === 47, body };
 }
 
@@ -362,11 +397,24 @@ async function createWechatSource({ directory, resources, staging, key, reader, 
     const readMessages = async (id, limit, offset = 0, { includeAvatars = false, retainMedia = false, interactive = false, anchor = null, range = null, ascending=false } = {}) => {
       if (!ids.has(id)) return { ok: false, error: 'chat_not_found' };
       return read(async () => {
+        const currentChat = chats.find((chat) => chat.id === id);
+        const queryIds = specialSessionAliases(id, currentChat?.sessionKind);
         const ranged = direct && !!(anchor || range?.from || range?.until);
         const until = range?.until ? Math.min(range.until - 1,2147483647) : 0;
         const end = anchor ? (until ? Math.min(until, anchor.before) : anchor.before) : until;
-        const rows = await query(resources, db, key, ranged ? (ascending?'messages-forward':'messages-range') : 'messages', id, limit + 1,
-          anchor ? anchor.skip : offset, account, ranged ? `${Math.min(range?.from||0,2147483647)}:${end}` : undefined);
+        let rows = [], readSucceeded = false, lastReadError = null;
+        for (const queryId of queryIds) {
+          try {
+            rows = await query(resources, db, key, ranged ? (ascending?'messages-forward':'messages-range') : 'messages', queryId, limit + 1,
+              anchor ? anchor.skip : offset, account, ranged ? `${Math.min(range?.from||0,2147483647)}:${end}` : undefined);
+            readSucceeded = true;
+            if (rows.length) break;
+          } catch (error) {
+            if (queryIds.length === 1 || error?.message !== 'db_read_failed') throw error;
+            lastReadError = error;
+          }
+        }
+        if (!readSucceeded && lastReadError) throw lastReadError;
         const page = rows.slice(0, limit);
         const parsed = page.map((row) => parseWechatMessage(row, id.endsWith('@chatroom'), account));
         const groupNames = await readGroupNames(id);
@@ -382,8 +430,11 @@ async function createWechatSource({ directory, resources, staging, key, reader, 
             if (!retainMedia) while (documents.size > 800) documents.delete(documents.keys().next().value);
           }
           if (direct && item.type === 'audio') {
-            voices.set(item.id,voiceRecord(row,id,item.timestamp));
-            while(voices.size>1000)voices.delete(voices.keys().next().value);
+            const ref = item.voiceRef || voiceRecord(row, id, item.timestamp);
+            if (ref) {
+              voices.set(item.id, ref);
+              while (voices.size > 1000) voices.delete(voices.keys().next().value);
+            }
           }
           if (direct && item.type === 'video') {
             videos.set(item.id, videoLocator(parsed[index].content, item.timestamp, id));
@@ -1065,12 +1116,19 @@ async function createWechatSource({ directory, resources, staging, key, reader, 
         if (!active || !record || record.chatId!==chatId) throw new Error('document_reference_missing');
         return locateWechatDocumentForView(root,record,{current:()=>active});
       },
-      async voice(id,chatId,timestamp){
-        if (!voices.has(id) && direct && ids.has(chatId) && Number.isInteger(timestamp) && timestamp>0 && timestamp<2147483647)
+      async voice(id,chatId,timestamp,voiceRef){
+        const validRef = isVoiceReference(voiceRef) && voiceRef.chatId === chatId ? voiceRef : null;
+        if (validRef) {
+          voices.set(id, validRef);
+          while (voices.size > 1000) voices.delete(voices.keys().next().value);
+        }
+        let record = validRef || voices.get(id);
+        if (!record && direct && ids.has(chatId) && Number.isInteger(timestamp) && timestamp>0 && timestamp<2147483647) {
           await readMessages(chatId,100,0,{range:{from:timestamp,until:timestamp+1}});
-        const record=voices.get(id);
+          record = voices.get(id);
+        }
         if(!active||!record||record.chatId!==chatId)throw new Error('voice_reference_missing');
-        return readVoice(root,record,(action,chat,time,local,extra)=>{
+        const runVoiceQuery = (candidate) => readVoice(root, candidate, (action,chat,time,local,extra)=>{
           if (action === 'voice-shard' && nativeRoot && nativeRoot !== root && typeof extra === 'string') {
             const sep = extra.indexOf(':');
             if (sep > 0) {
@@ -1081,6 +1139,17 @@ async function createWechatSource({ directory, resources, staging, key, reader, 
           }
           return read(()=>query(resources,db,key,action,chat,time,local,account,extra));
         });
+        try {
+          return await runVoiceQuery(record);
+        } catch (error) {
+          if (error.message !== 'voice_missing') throw error;
+          const aliases = specialSessionAliases(chatId, chats.find((chat) => chat.id === chatId)?.sessionKind).slice(1);
+          for (const alias of aliases) {
+            try { return await runVoiceQuery({ ...record, chatId: alias }); }
+            catch (aliasError) { if (aliasError.message !== 'voice_missing') throw aliasError; }
+          }
+          throw error;
+        }
       },
       async video(id, chatId, { refresh=false, timestamp }={}) {
         if(direct && !videos.has(id) && ids.has(chatId) && Number.isInteger(timestamp) && timestamp>0 && timestamp<2147483647)

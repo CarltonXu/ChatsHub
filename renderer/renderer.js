@@ -1173,9 +1173,11 @@ async function loadThreadImage(m, button) {
   if (currentChatId !== chatId || readyAt !== latestStatus?.readyAt) return;
   const message = currentMessages.find((item) => item.id === m.id && item.type === 'image');
   if (!message || !r?.ok || !isPreviewImage(r.url)) {
-    button.textContent = '重试读取图片';
-    button.title = r?.error || '图片暂时无法读取';
-    button.disabled = false;
+    if (button.isConnected) {
+      button.textContent = '重试读取图片';
+      button.title = r?.error || '图片暂时无法读取';
+      button.disabled = false;
+    }
     return;
   }
   const openPreview = button.isConnected;
@@ -1195,7 +1197,7 @@ async function loadThreadImage(m, button) {
   } else {
     renderMessages({ preserve: true });
   }
-  if (openPreview && $('page-chats').classList.contains('active') && !document.querySelector('dialog[open]')) showImage(message);
+  if ($('page-chats').classList.contains('active') && !$('waWorkspace').hidden && !document.querySelector('dialog[open]')) showImage(message);
 }
 
 function createThreadLoadImageButton(message) {
@@ -1592,7 +1594,7 @@ async function loadMessages(chat, live = false, refId = null) {
       $('messageSearch').disabled=!currentMessages.length;
       const changed=previous.length!==currentMessages.length||currentMessages.some((m,i)=>{
         const p=previous[i];
-        return m.id!==p.id||m.body!==p.body||m.type!==p.type||m.senderName!==p.senderName||m.senderNumber!==p.senderNumber;
+        return m.id!==p.id||m.body!==p.body||m.type!==p.type||m.senderName!==p.senderName||m.senderNumber!==p.senderNumber||m.mediaUrl!==p.mediaUrl||m.mediaDataUrl!==p.mediaDataUrl;
       });
       if(changed)renderMessages({preserve:true});else updateThreadCoverage();
       return;

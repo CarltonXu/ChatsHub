@@ -7,7 +7,7 @@ const { createHash, randomUUID } = require('node:crypto');
 const { parseImageKeys } = require('./wechat-image');
 const { canOpenWechatDocument } = require('./wechat-document');
 const { safeWebUrl } = require('./wechat-rich');
-const {decodeVoiceInWorker}=require('./wechat-voice');
+const {decodeVoiceInWorker,isVoiceReference}=require('./wechat-voice');
 const {transcribeWechatVoice}=require('./wechat-transcribe');
 const { inspectWechatHost, readSipStatus } = require('./wechat-preflight');
 const { getWindowsDrives, scanWindowsDbRoots, getWindowsRootCandidates, inspectWindowsKeyEnvironment, startWindowsAutoKey, startWindowsImageKeyScan } = require('./wechat-key');
@@ -58,7 +58,7 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
         if(voiceJobs.size>=2)throw new Error('source_busy');
         const jobs=voiceJobs;
         pending=(async()=>{
-          const bytes=await s.voice(input.id,input.chatId,input.timestamp);
+          const bytes=await s.voice(input.id,input.chatId,input.timestamp,input.voiceRef);
           if(!live())throw new Error('source_changed');
           const audio=await decodeVoiceInWorker(bytes);
           if(!live())throw new Error('source_changed');
@@ -92,7 +92,7 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
     const current=connectionId;
     return registry.register({provider:'wechat',mode:'local',account:s.mediaAccount?.()||activeDirectory,indexConnection:current,shared:true,adapter:{...s,
       readerImage:typeof s.image==='function'?(id,chat,timestamp)=>s.image(id,chat,true,timestamp):undefined,
-      readerVoice:typeof s.voice==='function'?(id,chatId,timestamp)=>readVoiceAsset(s,{id,chatId,timestamp,connectionId:current},true):undefined,
+      readerVoice:typeof s.voice==='function'?(id,chatId,timestamp,voiceRef)=>readVoiceAsset(s,{id,chatId,timestamp,voiceRef,connectionId:current},true):undefined,
     }});
   }
   const failure = {
@@ -676,7 +676,8 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
   ipcMain.handle('bridge:wx-voice', (event,input)=>{
     if(!event?.senderFrame||event.sender!==window()?.webContents||event.senderFrame!==event.sender.mainFrame)return {ok:false,error:'此操作不可用。'};
     if(!input?.connectionId||input.connectionId!==connectionId)return stale();
-    if(typeof input.chatId!=='string'||!input.chatId||input.chatId.length>512||typeof input.id!=='string'||!(/^[a-f0-9]{32}$/.test(input.id))||!['play','transcribe'].includes(input.action))return {ok:false,error:'语音引用无效。'};
+    if(typeof input.chatId!=='string'||!input.chatId||input.chatId.length>512||typeof input.id!=='string'||!(/^[a-f0-9]{32}$/.test(input.id))||!['play','transcribe'].includes(input.action)||
+      (input.voiceRef !== undefined && (!isVoiceReference(input.voiceRef) || input.voiceRef.chatId !== input.chatId)))return {ok:false,error:'语音引用无效。'};
     return read(async(s)=>{
       return readVoiceAsset(s,input,input.action==='transcribe');
     });

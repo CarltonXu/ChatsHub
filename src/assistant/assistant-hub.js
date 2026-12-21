@@ -140,7 +140,7 @@ function createAssistantHub({
         connection: source.connection,
         id: chat.id,
         name: chat.name || chat.id,
-        kind: chat.isGroup || /@(?:chatroom|g\.us)$/.test(chat.id) ? 'group' : /^gh_/.test(chat.id) || /@newsletter$/.test(chat.id) ? 'channel' : 'contact',
+        kind: chat.isGroup || /@(?:chatroom|g\.us)$/.test(chat.id) ? 'group' : ['official_accounts', 'service_accounts'].includes(chat.sessionKind) || /^gh_/.test(chat.id) || /^brand(?:service)?session/i.test(chat.id) || /@newsletter$/.test(chat.id) ? 'channel' : ['service_notifications', 'minimized_groups'].includes(chat.sessionKind) ? 'other' : 'contact',
         lastMessageTime: Number.isSafeInteger(chat.lastMessageTime) && chat.lastMessageTime > 0 ? chat.lastMessageTime : null,
         key: scopeKey(provider, source.account, chat.id),
       }));

@@ -53,7 +53,7 @@ function createEvidenceRoutes(app,{registry,publicMessage}){
     if(references.size>=4096)sweepExpired(now);
     while(references.size>=4096)remove(references.keys().next().value);
     const ref=randomUUID();
-    references.set(ref,{lease,key,method,sourceId,conversationId,id:row.id,timestamp:row.timestamp,expires:now+ttl});byMessage.set(key,ref);
+    references.set(ref,{lease,key,method,sourceId,conversationId,id:row.id,timestamp:row.timestamp,voiceRef:row.voiceRef,expires:now+ttl});byMessage.set(key,ref);
     return ref;
   }
   function resolve(ref,method){
@@ -125,7 +125,7 @@ function createEvidenceRoutes(app,{registry,publicMessage}){
         const job=(async()=>{
           let item;
           try{
-            const result=await row.lease.run(row.id,row.conversationId,row.timestamp);
+            const result=await row.lease.run(row.id,row.conversationId,row.timestamp,row.voiceRef);
             item={state:'transcribed',transcript:String(result.text).slice(0,16000),durationMs:result.durationMs};
           }catch(error){
             if(error.status)return {error};

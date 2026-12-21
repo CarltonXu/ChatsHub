@@ -380,6 +380,24 @@
               </div>
               <label class="task-search-box" id="taskSearchBox" title="搜索任务标题或会话"><svg class="wx-search-lens" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4 4"/></svg><input id="taskSearch" type="search" aria-label="搜索任务标题或会话" placeholder="搜索标题或会话…"></label>
             </div>
+            <div class="task-filter-selects">
+              <select id="taskTimeFilter" aria-label="按时间筛选">
+                <option value="all">全部时间</option>
+                <option value="today">今天</option>
+                <option value="7d">近 7 天</option>
+                <option value="30d">近 30 天</option>
+              </select>
+              <select id="taskProviderFilter" aria-label="按来源筛选">
+                <option value="all">全部来源</option>
+                <option value="wechat">微信</option>
+                <option value="whatsapp">WhatsApp</option>
+                <option value="workbench">智能工作台</option>
+              </select>
+              <select id="taskSubtypeFilter" aria-label="按类型筛选">
+                <option value="all">全部类型</option>
+              </select>
+              <button type="button" id="btnResetTaskFilters" class="quiet task-filter-reset" hidden>重置</button>
+            </div>
             <div class="task-filter-row">
               <div class="task-filters" role="group" aria-label="任务状态">
                 <button type="button" data-task-filter="all" aria-pressed="true">全部 <span>0</span></button>
@@ -392,6 +410,17 @@
           </div>
           <p id="taskListNotice" class="hint task-list-notice" role="status"></p>
           <div class="request-region request-region-fill task-list-region"><div id="taskList" class="task-list" data-workspace-scroll role="group" aria-label="任务记录"></div></div>
+          <div class="task-pager" id="taskPager" hidden>
+            <span id="taskPageRange" class="hint">第 1 / 1 页</span>
+            <div class="task-pager-controls">
+              <select id="taskPageSize" aria-label="每页显示条数">
+                <option value="20" selected>20 / 页</option>
+                <option value="50">50 / 页</option>
+              </select>
+              <button type="button" id="taskPrev" class="quiet" aria-label="上一页">‹</button>
+              <button type="button" id="taskNext" class="quiet" aria-label="下一页">›</button>
+            </div>
+          </div>
         </section>
         <section class="task-detail-pane" aria-label="任务详情">
           <button type="button" class="quiet task-detail-back" id="taskDetailBack">‹ 返回任务列表</button>
@@ -1470,23 +1499,24 @@
                 <button type="button" id="tmClear" class="quiet">重置筛选</button>
               </div>
               <p id="tmNotice" class="hint telemetry-data-note" role="status"></p>
-              <details id="tmHistorical" class="settings-card telemetry-methodology" hidden><summary>兼容历史调用汇总（包括升级前数据）</summary><p class="hint">旧口径按模型调用计，包含新调用，只按上方周期筛选，不受场景/模型筛选影响。不可与业务请求数相加。</p><div id="tmHistoricalKpis" class="telemetry-kpi-grid"></div><h4>历史 Token 估算趋势</h4><div id="tmHistoricalLegend" class="telemetry-inline-legend"></div><svg id="tmHistoricalTrend" class="telemetry-svg" viewBox="0 0 680 214" role="img" aria-label="兼容历史 Token 趋势"></svg><p id="tmHistoricalNote" class="hint"></p></details>
+              <details id="tmHistorical" class="settings-card telemetry-methodology" hidden><summary>兼容历史调用汇总（包括升级前数据）</summary><p class="hint">旧口径按模型调用计，包含新调用，只按上方周期筛选，不受场景/模型筛选影响。不可与业务请求数相加。</p><div id="tmHistoricalKpis" class="telemetry-kpi-grid"></div><h4>历史 Token 估算趋势</h4><div id="tmHistoricalLegend" class="telemetry-inline-legend"></div><div class="telemetry-chart-stage" id="tmHistoricalStage"><svg id="tmHistoricalTrend" class="telemetry-svg" viewBox="0 0 680 214" role="img" aria-label="兼容历史 Token 趋势"></svg><div id="tmHistoricalTip" class="telemetry-tooltip" hidden></div></div><p id="tmHistoricalNote" class="hint"></p></details>
               <div id="tmKpis" class="telemetry-kpi-grid telemetry-request-kpis"></div>
               <div class="telemetry-charts-grid">
                 <section class="settings-card telemetry-chart-card">
-                  <div class="telemetry-card-head"><div><h4>请求与消耗趋势</h4><p class="hint">业务请求不等于实际模型调用；主备尝试分别计数。</p></div><div id="tmTrendControls" class="telemetry-pill-tabs" role="group" aria-label="趋势指标"><button type="button" data-metric="requests" aria-pressed="true" class="is-active">请求量</button><button type="button" data-metric="tokens" aria-pressed="false">Token</button><button type="button" data-metric="latency" aria-pressed="false">延迟</button></div></div>
-                  <div id="tmTrendLegend" class="telemetry-inline-legend"></div><svg id="tmTrend" class="telemetry-svg telemetry-request-trend" viewBox="0 0 680 214" role="img" aria-label="请求、Token 与延迟趋势"></svg><p id="tmTrendNote" class="hint telemetry-chart-note"></p>
+                  <div class="telemetry-card-head"><div><h4>请求与消耗趋势</h4><p class="hint">鼠标移入图表查看参考线与明细；业务请求与模型尝试分别计数。</p></div><div id="tmTrendControls" class="telemetry-pill-tabs" role="group" aria-label="趋势指标"><button type="button" data-metric="requests" aria-pressed="true" class="is-active">请求量</button><button type="button" data-metric="tokens" aria-pressed="false">Token</button><button type="button" data-metric="latency" aria-pressed="false">延迟</button><button type="button" data-metric="failover" aria-pressed="false">切备/失败</button></div></div>
+                  <div id="tmTrendLegend" class="telemetry-inline-legend"></div><div class="telemetry-chart-stage" id="tmTrendStage"><svg id="tmTrend" class="telemetry-svg telemetry-request-trend" viewBox="0 0 680 214" role="img" aria-label="请求、Token 与延迟趋势"></svg><div id="tmTrendTip" class="telemetry-tooltip" hidden></div></div><p id="tmTrendNote" class="hint telemetry-chart-note"></p>
                 </section>
                 <section class="settings-card telemetry-chart-card">
-                  <div class="telemetry-card-head"><div><h4>用量分布</h4><p class="hint">识别消耗来源，点击图例联动请求明细。</p></div><div id="tmPieControls" class="telemetry-pill-tabs" role="group" aria-label="分布维度"><button type="button" data-dimension="scene" aria-pressed="true" class="is-active">场景</button><button type="button" data-dimension="model" aria-pressed="false">模型</button><button type="button" data-dimension="outcome" aria-pressed="false">结果</button></div></div>
+                  <div class="telemetry-card-head"><div><h4>多维用量分布</h4><p class="hint">悬停扇区或点击图例下钻联动请求明细。</p></div><div id="tmPieControls" class="telemetry-pill-tabs" role="group" aria-label="分布维度"><button type="button" data-dimension="scene" aria-pressed="true" class="is-active">场景</button><button type="button" data-dimension="model" aria-pressed="false">模型</button><button type="button" data-dimension="modelType" aria-pressed="false">本地/云端</button><button type="button" data-dimension="outcome" aria-pressed="false">结果</button></div></div>
                   <div id="tmWeightControls" class="telemetry-pill-tabs" role="group" aria-label="分布计量"><button type="button" data-weight="calls" aria-pressed="false">次数</button><button type="button" data-weight="tokens" aria-pressed="true" class="is-active">估算 Token</button></div>
-                  <div class="telemetry-pie-layout"><svg id="tmPie" class="telemetry-pie-svg" viewBox="0 0 180 180" role="img" aria-label="场景、模型或结果环形饼图"></svg><div id="tmPieLegend" class="telemetry-pie-legend"></div></div><p id="tmPieNote" class="hint telemetry-chart-note"></p>
+                  <div class="telemetry-pie-layout telemetry-chart-stage" id="tmPieStage"><svg id="tmPie" class="telemetry-pie-svg" viewBox="0 0 180 180" role="img" aria-label="场景、模型、本地云端或结果环形饼图"></svg><div id="tmPieLegend" class="telemetry-pie-legend"></div><div id="tmPieTip" class="telemetry-tooltip" hidden></div></div><p id="tmPieNote" class="hint telemetry-chart-note"></p>
                 </section>
               </div>
               <div class="telemetry-analysis-grid">
-                <section class="settings-card telemetry-chart-card"><div class="telemetry-card-head"><div><h4>延迟分布</h4><p class="hint">端到端耗时含切换等待；只统计已结束、非取消的请求。</p></div></div><svg id="tmHistogram" class="telemetry-svg" viewBox="0 0 350 160" role="img" aria-label="请求延迟分布直方图"></svg><button type="button" id="tmSlowLink" class="quiet">定位 ≥10 秒的慢请求</button></section>
+                <section class="settings-card telemetry-chart-card"><div class="telemetry-card-head"><div><h4>延迟分布</h4><p class="hint">端到端耗时含切换等待；悬停柱条查看占比。</p></div></div><div class="telemetry-chart-stage" id="tmHistStage"><svg id="tmHistogram" class="telemetry-svg" viewBox="0 0 350 160" role="img" aria-label="请求延迟分布直方图"></svg><div id="tmHistTip" class="telemetry-tooltip" hidden></div></div><button type="button" id="tmSlowLink" class="quiet">定位 ≥10 秒的慢请求</button></section>
+                <section class="settings-card telemetry-chart-card"><div class="telemetry-card-head"><div><h4>24h 时段负载与热点</h4><p class="hint">识别一天中调用高峰、切备与失败集中时段。</p></div></div><div class="telemetry-chart-stage" id="tmHourlyStage"><svg id="tmHourly" class="telemetry-svg" viewBox="0 0 350 160" role="img" aria-label="24 小时时段负载分布图"></svg><div id="tmHourlyTip" class="telemetry-tooltip" hidden></div></div><p id="tmHourlyNote" class="hint telemetry-chart-note"></p></section>
                 <section class="settings-card telemetry-chart-card"><div class="telemetry-card-head"><div><h4>模型消耗与效能</h4><p class="hint">输入 / 输出 Token，调用次数与 P95。</p></div></div><div class="telemetry-inline-legend"><span>深色：输入</span><span>浅色：输出</span></div><div id="tmModelBars" class="telemetry-model-bars"></div></section>
-                <section class="settings-card telemetry-chart-card"><div class="telemetry-card-head"><div><h4>异常与容灾恢复</h4><p class="hint">按失败尝试看原因，按业务请求看最终恢复。</p></div></div><div id="tmErrors" class="telemetry-model-bars"></div><p id="tmRecovery" class="hint telemetry-chart-note"></p></section>
+                <section class="settings-card telemetry-chart-card"><div class="telemetry-card-head"><div><h4>架构路由与容灾恢复</h4><p class="hint">主力/备用/熔断、本地与云端占比及失败原因。</p></div></div><div id="tmArchBars" class="telemetry-model-bars"></div><div id="tmErrors" class="telemetry-model-bars"></div><p id="tmRecovery" class="hint telemetry-chart-note"></p></section>
               </div>
               <section class="settings-card telemetry-chart-card" id="tmRequestsSection" aria-labelledby="tmRequestsTitle">
                 <div class="telemetry-card-head"><div><h4 id="tmRequestsTitle">请求明细</h4><p class="hint">每行一个业务请求；点击请求 ID 查看主备执行链路，不保存聊天正文或密钥。</p></div></div>

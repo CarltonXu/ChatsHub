@@ -631,9 +631,10 @@ test('workbench correlated timeline renders milestone markers, avatars, cross-ch
   assert.match($('inspectorResolutionNotice').textContent, /完结依据：已部署并获确认/);
   assert.equal($('btnToggleTimelineAll').hidden, false);
   const items = $('inspectorEvidenceList').children[0].children;
+  const readTexts = (el) => [el?.textContent || '', ...(el?.children || []).flatMap(readTexts)].join(' ');
   const foldRow = items.find((el) => el.className === 'timeline-fold-row');
   assert.ok(foldRow);
-  assert.match(foldRow.children[0].textContent, /展开中间 1 条跟进记录/);
+  assert.match(readTexts(foldRow), /展开中间 2 条/);
   const resolvedNode = items.find((el) => el.className.includes('is-resolved'));
   assert.ok(resolvedNode);
   assert.ok(resolvedNode.className.includes('is-me'));
@@ -643,13 +644,85 @@ test('workbench correlated timeline renders milestone markers, avatars, cross-ch
   assert.equal(expandedNodes.length, 5);
   const crossNodes = expandedNodes.filter((el) => el.className.includes('is-cross'));
   assert.equal(crossNodes.length, 1);
-  const readTexts = (el) => [el?.textContent || '', ...(el?.children || []).flatMap(readTexts)].join(' ');
   assert.equal(readTexts(crossNodes[0]).includes('跨消息参考'), true);
   assert.equal(expandedNodes[1].className.includes('is-progress'), true);
   const reopenBtn = $('inspectorFooterActions').children[0].children.find((el) => el.textContent === '↺ 重新打开');
   assert.ok(reopenBtn);
   await reopenBtn.onclick();
   assert.deepEqual(reopenCalls, ['p-timeline']);
+});
+
+test('multi-day timeline groups by date, auto-collapses early days with stacked preview, deduplicates chat labels, and clamps long messages', async () => {
+  const { $, document, make, byId } = createFakeDom(['page-assistant', 'assistantProposalsList',
+    'inspectorEvidenceList', 'inspectorTimelineCount', 'btnToggleTimelineAll',
+    'inspectorAwaitingTag', 'inspectorDynamicSummaryText', 'inspectorResolutionNotice', 'inspectorFooterActions']);
+  document.getElementById = (id) => byId.get(id) || null;
+  document.createDocumentFragment = () => make('fragment');
+  const d1 = Math.floor(new Date('2026-12-16T10:15:00').getTime() / 1000);
+  const d2 = Math.floor(new Date('2026-12-18T18:05:00').getTime() / 1000);
+  const d3 = Math.floor(new Date('2026-12-21T09:35:00').getTime() / 1000);
+  const longText = '这是一段超过一百二十个字的详细验证记录，'.repeat(8);
+  const window = {
+    setAvatar: (el, name) => { el.textContent = Array.from(name)[0]; },
+    bridge: {
+      assistantState: async () => ({
+        ok: true,
+        proposals: [{
+          id: 'p-multiday',
+          status: 'pending',
+          title: '跨天语音排查',
+          summary: '排查跨天语音问题',
+          payload: {},
+          evidence: [
+            { id: 'e1', provider: 'wechat', chatId: 'g1@chatroom', chatName: '交付联调群', sender: '刘训', timestamp: d1, text: '起点问题' },
+            { id: 'e2', provider: 'wechat', chatId: 'g1@chatroom', chatName: '交付联调群', sender: '我', fromMe: true, timestamp: d1 + 600, text: '收到排查' },
+            { id: 'e3', provider: 'whatsapp', chatId: 'c2@c.us', chatName: '研发对齐', sender: '王敏', timestamp: d2, text: '测试环境复现', localOnly: true },
+            { id: 'e4', provider: 'wechat', chatId: 'g1@chatroom', chatName: '交付联调群', sender: '刘训', timestamp: d3, text: longText },
+            { id: 'e5', provider: 'wechat', chatId: 'g1@chatroom', chatName: '交付联调群', sender: '我', fromMe: true, timestamp: d3 + 300, text: '回归完成' },
+          ],
+        }],
+      }),
+    },
+  };
+  vm.runInContext(read('ai-assistant-ui.js'), vm.createContext({ document, window }));
+  window.refreshAssistantPage();
+  await flush();
+
+  const readTexts = (el) => [el?.textContent || '', ...(el?.children || []).flatMap(readTexts)].join(' ');
+  const children = $('inspectorEvidenceList').children[0].children;
+  const toggles = children.filter((el) => el.className.includes('timeline-day-toggle'));
+  assert.equal(toggles.length, 3);
+  assert.equal(toggles[0].className.includes('is-collapsed'), true);
+  assert.equal(toggles[1].className.includes('is-collapsed'), true);
+  assert.equal(toggles[2].className.includes('is-open'), true);
+  assert.match(readTexts(toggles[0]), /12\/16.*2 条 ▾/);
+  assert.match(readTexts(toggles[1]), /12\/18.*1 条 ▾/);
+
+  // Latest day is expanded by default, with chat label shown once on first item and omitted on consecutive same-chat item.
+  const initialNodes = children.filter((el) => el.className.includes('timeline-node'));
+  assert.equal(initialNodes.length, 2);
+  assert.match(readTexts(initialNodes[0]), /交付联调群/);
+  assert.doesNotMatch(readTexts(initialNodes[1]), /交付联调群/);
+
+  // Long message starts clamped and expands when clicking expand button.
+  const expandBtn = initialNodes[0].children[1].children[1].children[1];
+  assert.equal(expandBtn.className.includes('timeline-expand-msg'), true);
+  assert.equal(initialNodes[0].children[1].children[1].children[0].className, 'is-clamped');
+  expandBtn.onclick({ stopPropagation() {} });
+  const afterMsgExpand = $('inspectorEvidenceList').children[0].children.filter((el) => el.className.includes('timeline-node'));
+  assert.equal(afterMsgExpand[0].children[1].children[1].children[0].className, '');
+
+  // Clicking an earlier collapsed day expands only that day.
+  toggles[0].onclick();
+  const afterDayExpand = $('inspectorEvidenceList').children[0].children.filter((el) => el.className.includes('timeline-node'));
+  assert.equal(afterDayExpand.length, 4);
+
+  // Clicking toggle-all expands remaining day, then collapses back.
+  assert.equal($('btnToggleTimelineAll').hidden, false);
+  $('btnToggleTimelineAll').onclick();
+  const allNodes = $('inspectorEvidenceList').children[0].children.filter((el) => el.className.includes('timeline-node'));
+  assert.equal(allNodes.length, 5);
+  assert.equal($('btnToggleTimelineAll').textContent, '收起早期记录');
 });
 
 test('confirmAction settles cleanly, cleans listeners, restores focus, and binds shortcuts', async () => {
@@ -1028,8 +1101,8 @@ test('AI request dashboard renders linked charts, safe details and scoped filter
   $('tmRange').value = '7d';
   $('modelsTelemetryPane').hidden = true;
   for (const id of ['tmScene', 'tmModel']) Object.defineProperty($(id), 'options', { get: () => $(id).children });
-  for (const [id, attribute, values] of [['tmTrendControls', 'metric', ['requests', 'tokens', 'latency']],
-    ['tmPieControls', 'dimension', ['scene', 'model', 'outcome']], ['tmWeightControls', 'weight', ['calls', 'tokens']]]) {
+  for (const [id, attribute, values] of [['tmTrendControls', 'metric', ['requests', 'tokens', 'latency', 'failover']],
+    ['tmPieControls', 'dimension', ['scene', 'model', 'modelType', 'outcome']], ['tmWeightControls', 'weight', ['calls', 'tokens']]]) {
     $(id).append(...values.map((value) => { const control = make('button'); control.dataset[attribute] = value; return control; }));
   }
   const Option = function (text, value) { const option = make('option'); option.textContent = text; option.value = value; return option; };
@@ -1046,8 +1119,28 @@ test('AI request dashboard renders linked charts, safe details and scoped filter
   assert.ok($('tmTrend').children.some((element) => element.tagName === 'PATH'));
   assert.ok($('tmPie').children.some((element) => element.tagName === 'CIRCLE'));
   assert.equal($('tmModelBars').children.length, 2);
+  assert.equal($('tmArchBars').children.length, 2);
+  assert.ok($('tmHourly').children.some((element) => element.tagName === 'RECT'));
+  assert.match($('tmHourlyNote').textContent, /调用高峰/);
+
+  $('tmTrend').clientWidth = 680;
+  $('tmTrend').getBoundingClientRect = () => ({ left: 0, width: 680 });
+  $('tmTrendStage').clientWidth = 680;
+  const hitRect = $('tmTrend').children.findLast((el) => el.tagName === 'RECT');
+  assert.ok(hitRect);
+  const text = (element) => element.textContent + element.children.map(text).join('');
+  hitRect.dispatch('mousemove', { clientX: 600 });
+  assert.equal($('tmTrendTip').hidden, false);
+  assert.match(text($('tmTrendTip')), /业务请求|实际模型调用/);
+  hitRect.dispatch('mouseleave');
+  assert.equal($('tmTrendTip').hidden, true);
+
   $('tmTrendControls').children[2].onclick();
   assert.match($('tmTrendNote').textContent, /P50\/P95/);
+  $('tmTrendControls').children[3].onclick();
+  assert.match($('tmTrendNote').textContent, /切备挽回/);
+  $('tmPieControls').children[2].onclick();
+  assert.match($('tmPieNote').textContent, /对比本地 Ollama 与云端 API/);
   $('tmPieControls').children[1].onclick();
   assert.match($('tmPieNote').textContent, /模型尝试/);
   $('tmPieLegend').children[0].onclick();
@@ -1056,7 +1149,6 @@ test('AI request dashboard renders linked charts, safe details and scoped filter
   assert.equal($('tmRequestDialog').open, true);
   assert.match($('tmRequestDialogTitle').textContent, /request-safe/);
   assert.equal($('tmRequestDialogBody').children.filter((element) => element.className === 'telemetry-attempt').length, 2);
-  const text = (element) => element.textContent + element.children.map(text).join('');
   assert.match(text($('tmRequestDialogBody')), /TIMEOUT/);
   assert.match(text($('tmRequestDialogBody')), /<img src=x onerror=alert\(1\)>/);
   $('tmSearch').value = 'missing-request';

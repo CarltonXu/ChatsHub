@@ -116,6 +116,21 @@ function dashboard(state, query, nowMs, sceneLabels) {
   }));
   const byScene = group((request) => request.scene, requests, (key, members) => ({ key, label: sceneLabels[key] || sceneLabels.general,
     calls: members.length, tokens: sum(members, (request) => request.inputTokens + request.outputTokens) }));
+  const byModelType = group((attempt) => attempt.modelType === 'ollama' || attempt.modelType === 'local' ? 'local' : 'cloud', attempts, (key, members) => ({
+    key,
+    label: key === 'local' ? '本地模型' : '云端 API',
+    calls: members.length,
+    tokens: sum(members, (attempt) => attempt.inputTokens + attempt.outputTokens),
+    errors: members.filter((attempt) => !attempt.ok && attempt.errorCode !== 'CANCELLED').length,
+    p95DurationMs: quantile(members, .95),
+  }));
+  const byRole = group((attempt) => attempt.role === 'backup' ? 'backup' : 'primary', attempts, (key, members) => ({
+    key,
+    label: key === 'backup' ? '备用模型' : '主力模型',
+    calls: members.length,
+    tokens: sum(members, (attempt) => attempt.inputTokens + attempt.outputTokens),
+    errors: members.filter((attempt) => !attempt.ok && attempt.errorCode !== 'CANCELLED').length,
+  }));
   const outcomes = group((request) => request.outcome, requests, (key, members) => ({ key, calls: members.length,
     tokens: sum(members, (request) => request.inputTokens + request.outputTokens) }));
   const series = [];
@@ -131,16 +146,38 @@ function dashboard(state, query, nowMs, sceneLabels) {
     const finished = members.filter((request) => ['direct', 'rescued', 'failed'].includes(request.outcome));
     series.push({ label: pointLabel, requests: members.length, calls: sum(members, (request) => request.attempts.length),
       inputTokens: sum(members, 'inputTokens'), outputTokens: sum(members, 'outputTokens'),
+      failovers: members.filter((request) => request.outcome === 'rescued').length,
+      failures: members.filter((request) => request.outcome === 'failed').length,
       p50DurationMs: quantile(finished, .5), p95DurationMs: quantile(finished, .95) });
+  }
+  const hourly = Array.from({ length: 24 }, (_, hour) => ({
+    hour,
+    label: `${String(hour).padStart(2, '0')}h`,
+    requests: 0,
+    calls: 0,
+    failovers: 0,
+    failures: 0,
+  }));
+  for (const request of requests) {
+    const h = new Date(request.startedAt).getHours();
+    if (!Number.isInteger(h) || h < 0 || h > 23) continue;
+    hourly[h].requests += 1;
+    hourly[h].calls += request.attempts.length;
+    if (request.outcome === 'rescued') hourly[h].failovers += 1;
+    if (request.outcome === 'failed') hourly[h].failures += 1;
   }
   const histogram = [0, 1000, 3000, 5000, 10000].map((minimumMs, index, boundaries) => ({
     label: ['<1s', '1–3s', '3–5s', '5–10s', '≥10s'][index],
     count: completed.filter((request) => request.durationMs >= minimumMs && request.durationMs < (boundaries[index + 1] || Infinity)).length,
   }));
+  const failedAttemptTokens = sum(attempts.filter((attempt) => !attempt.ok), (attempt) => attempt.inputTokens + attempt.outputTokens);
   return {
-    ok: true, range, requests, series, byScene, byModel: models, outcomes, histogram,
+    ok: true, range, requests, series, hourly, byScene, byModel: models, byModelType, byRole, outcomes, histogram,
     errors: group((attempt) => attempt.errorCode, attempts.filter((attempt) => !attempt.ok && attempt.errorCode !== 'CANCELLED'), (code, members) => ({ code, count: members.length })),
     totalRequests: requests.length, totalCalls: attempts.length, completedRequests: completed.length,
+    directRequests: completed.filter((request) => request.outcome === 'direct').length,
+    circuitSkippedRequests: requests.filter((request) => request.circuitSkippedPrimary).length,
+    failedAttemptTokens,
     failedRequests: failed, rescuedRequests: rescued, switchedRequests: switched.length,
     successRate: completed.length ? Math.round((completed.length - failed) / completed.length * 10000) / 100 : null,
     p50DurationMs: quantile(completed, .5), p95DurationMs: quantile(completed, .95),

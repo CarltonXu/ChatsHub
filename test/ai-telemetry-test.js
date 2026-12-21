@@ -179,3 +179,31 @@ test('clearing telemetry during an active request does not recreate a partial ch
   record(telemetry, 'fresh');
   assert.equal(telemetry.summary({ range: 'all' }).totalRequests, 1);
 });
+
+test('telemetry aggregates modelType (local vs cloud), attempt roles, 24h hourly slots, circuit skips and retry tokens', () => {
+  const telemetry = createAiTelemetry();
+  const base = new Date();
+  base.setHours(9, 15, 0, 0);
+  const t1 = base.getTime();
+  const t2 = base.getTime() + 3600_000;
+  telemetry.recordCall({ type: 'request_start', requestId: 'loc-1', requestStartedAt: t1, scene: 'summary', at: t1 });
+  telemetry.recordCall({ requestId: 'loc-1', requestStartedAt: t1, scene: 'summary', modelId: 'ollama-qwen', modelName: 'Qwen Local', modelType: 'ollama', role: 'primary', attemptIndex: 1, at: t1, durationMs: 800, inputTokens: 200, outputTokens: 50, ok: true });
+  telemetry.recordCall({ type: 'request_end', requestId: 'loc-1', requestStartedAt: t1, scene: 'summary', at: t1 + 800, durationMs: 800, status: 'success' });
+
+  telemetry.recordCall({ type: 'request_start', requestId: 'cld-1', requestStartedAt: t2, scene: 'assistant', at: t2 });
+  telemetry.recordCall({ requestId: 'cld-1', requestStartedAt: t2, scene: 'assistant', modelId: 'p-1', modelName: 'Primary', modelType: 'compatible', role: 'primary', attemptIndex: 1, at: t2, durationMs: 600, inputTokens: 300, outputTokens: 0, ok: false, errorCode: 'HTTP_503' });
+  telemetry.recordCall({ requestId: 'cld-1', requestStartedAt: t2, scene: 'assistant', modelId: 'b-1', modelName: 'Backup', modelType: 'openai', role: 'backup', attemptIndex: 2, at: t2 + 700, durationMs: 900, inputTokens: 300, outputTokens: 80, ok: true, failedOver: true, circuitSkippedPrimary: true });
+  telemetry.recordCall({ type: 'request_end', requestId: 'cld-1', requestStartedAt: t2, scene: 'assistant', at: t2 + 1600, durationMs: 1600, status: 'success', circuitSkippedPrimary: true });
+
+  const result = telemetry.summary({ range: 'today' }, t2 + 10_000);
+  assert.equal(result.directRequests, 1);
+  assert.equal(result.rescuedRequests, 1);
+  assert.equal(result.circuitSkippedRequests, 1);
+  assert.equal(result.failedAttemptTokens, 300);
+  assert.deepEqual(Object.fromEntries(result.byModelType.map((entry) => [entry.key, entry.calls])), { local: 1, cloud: 2 });
+  assert.deepEqual(Object.fromEntries(result.byRole.map((entry) => [entry.key, entry.calls])), { primary: 2, backup: 1 });
+  assert.equal(result.hourly.length, 24);
+  assert.equal(result.hourly[9].requests, 1);
+  assert.equal(result.hourly[10].failovers, 1);
+  assert.ok(result.series.some((point) => point.failovers === 1));
+});

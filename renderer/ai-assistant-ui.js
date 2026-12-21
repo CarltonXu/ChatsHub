@@ -29,6 +29,16 @@
   const expandedSegmentsByProp = new Map();
   let contextDrawerState = { open: false, proposalId: '', ev: null, before: 8, after: 8, reqSeq: 0, loading: false, data: null };
 
+  const wxTimelineGroupAvatars = new Map();
+  let wxTimelineConnectionCache = { id: '', checkedAt: 0 };
+
+  function timelineAvatarTone(name) {
+    const text = String(name || '成');
+    let hash = 2166136261;
+    for (const ch of text) hash = Math.imul(hash ^ ch.codePointAt(0), 16777619);
+    return String((hash >>> 0) % 6);
+  }
+
   function resolveTimelineAvatar(ev) {
     const sender = ev.fromMe ? '我' : (ev.sender || '成员');
     let url = null;
@@ -40,11 +50,14 @@
       const lookup = ev.provider === 'wechat' ? window.lookupWxChatAvatar : window.lookupWaChatAvatar;
       const found = typeof lookup === 'function' ? lookup(ev.chatId) : null;
       url = Array.isArray(found) ? null : found;
+    } else if (ev.provider === 'wechat' && ev.chatId && /@chatroom$/.test(ev.chatId)) {
+      url = wxTimelineGroupAvatars.get(ev.chatId)?.get(sender) || null;
     }
     return { sender, url };
   }
 
   function renderTimelineAvatar(el, sender, url, key) {
+    if (el.dataset) el.dataset.avatarTone = timelineAvatarTone(sender);
     if (typeof window.setAvatar === 'function' && el.classList) {
       window.setAvatar(el, sender, url || null, false, key || sender);
       return;
@@ -59,6 +72,61 @@
     el.textContent = Array.from(String(sender || '成').trim())[0] || '成';
   }
 
+  async function hydrateTimelineGroupAvatars(timeline, proposalId) {
+    if (!window.bridge?.wxStatus || !window.bridge?.wxGroupMembers || !window.bridge?.wxMessageAvatars) return;
+    const neededByChat = new Map();
+    for (const ev of timeline) {
+      if (ev.fromMe || ev.userSupplement || ev.provider !== 'wechat' || !ev.chatId || !/@chatroom$/.test(ev.chatId) || !ev.sender) continue;
+      if (wxTimelineGroupAvatars.get(ev.chatId)?.has(ev.sender)) continue;
+      if (!neededByChat.has(ev.chatId)) neededByChat.set(ev.chatId, new Set());
+      neededByChat.get(ev.chatId).add(ev.sender);
+    }
+    if (!neededByChat.size) return;
+    try {
+      let connectionId = wxTimelineConnectionCache.id;
+      if (!connectionId || Date.now() - wxTimelineConnectionCache.checkedAt > 20000) {
+        const st = await window.bridge.wxStatus().catch(() => null);
+        connectionId = st?.connected && st.connectionId ? st.connectionId : '';
+        wxTimelineConnectionCache = { id: connectionId, checkedAt: Date.now() };
+      }
+      if (!connectionId) return;
+      for (const [chatId, senderNames] of neededByChat) {
+        if (selectedProposalId !== proposalId) return;
+        const membersRes = await window.bridge.wxGroupMembers({ chatId, connectionId }).catch(() => null);
+        if (!membersRes?.ok || !Array.isArray(membersRes.members)) continue;
+        const nameToId = new Map();
+        for (const m of membersRes.members) {
+          if (m?.id && m?.name && senderNames.has(m.name) && !nameToId.has(m.name)) {
+            nameToId.set(m.name, m.id);
+          }
+        }
+        const ids = [...new Set(nameToId.values())].slice(0, 40);
+        if (!ids.length) continue;
+        const avRes = await window.bridge.wxMessageAvatars(chatId, ids, connectionId).catch(() => null);
+        if (!avRes?.ok || !avRes.avatars) continue;
+        let map = wxTimelineGroupAvatars.get(chatId);
+        if (!map) { map = new Map(); wxTimelineGroupAvatars.set(chatId, map); }
+        const updatedNames = new Map();
+        for (const [name, uid] of nameToId) {
+          const url = avRes.avatars[uid] || '';
+          map.set(name, url);
+          if (url) updatedNames.set(name, url);
+        }
+        if (updatedNames.size && selectedProposalId === proposalId) {
+          const listEl = byId('inspectorEvidenceList');
+          const nodes = listEl?.querySelectorAll ? listEl.querySelectorAll('[data-avatar-lookup]') : [];
+          for (const face of nodes) {
+            const targetKey = face.dataset?.avatarLookup || '';
+            if (!targetKey.startsWith(`${chatId}:`)) continue;
+            const sender = targetKey.slice(chatId.length + 1);
+            const url = updatedNames.get(sender);
+            if (url) renderTimelineAvatar(face, sender, url, `${chatId}:${sender}`);
+          }
+        }
+      }
+    } catch { /* Keep clean monogram avatars when offline. */ }
+  }
+
   function formatTimelineStamp(ts) {
     if (!ts) return '';
     const d = new Date(ts * 1000);
@@ -67,12 +135,26 @@
   }
 
   function formatTimelineDayLabel(dayKey) {
-    if (!dayKey) return '';
+    if (!dayKey || dayKey === 'undated') return '记录';
     const todayKey = toLocalDayKey(Date.now());
     const yesterdayKey = toLocalDayKey(Date.now() - 86400_000);
     if (dayKey === todayKey) return '今天';
     if (dayKey === yesterdayKey) return '昨天';
-    return dayKey.slice(5);
+    return dayKey.slice(5).replace('-', '/');
+  }
+
+  function formatTimelineDayParts(dayKey) {
+    if (!dayKey || dayKey === 'undated') return { primary: '记录', sub: '', label: '未标注日期' };
+    const todayKey = toLocalDayKey(Date.now());
+    const yesterdayKey = toLocalDayKey(Date.now() - 86400_000);
+    const shortDate = dayKey.slice(5).replace('-', '/');
+    const parsed = new Date(`${dayKey}T12:00:00`);
+    const weekday = Number.isFinite(parsed.valueOf())
+      ? ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][parsed.getDay()]
+      : '';
+    if (dayKey === todayKey) return { primary: '今天', sub: shortDate, label: `${shortDate} 今天` };
+    if (dayKey === yesterdayKey) return { primary: '昨天', sub: shortDate, label: `${shortDate} 昨天` };
+    return { primary: shortDate, sub: weekday, label: weekday || shortDate };
   }
 
   function toLocalDayKey(ms) {
@@ -1239,193 +1321,429 @@
         : `共 ${timeline.length} 条对话`;
     }
 
-    const collapsible = timeline.length > 4;
     if (!expandedSegmentsByProp.has(prop.id)) {
       expandedSegmentsByProp.set(prop.id, new Set());
     }
     const openSet = expandedSegmentsByProp.get(prop.id);
-    const expandedAll = !collapsible || openSet.has('all');
+    const expandedAll = openSet.has('all');
+
+    const primaryEv = timeline.find((entry) => !entry.localOnly && entry.chatId) || timeline[0];
+    const primaryChatKey = primaryEv?.chatId ? `${primaryEv.provider || ''}:${primaryEv.chatId}` : '';
+    const isSameChatAsOrigin = (entry) => !primaryChatKey || !entry?.chatId
+      || `${entry.provider || ''}:${entry.chatId}` === primaryChatKey;
+    const closureEvId = prop.payload?.tracking?.closureEvidenceId;
+
+    const entries = timeline.map((ev, index) => {
+      const isOrigin = index === 0;
+      const isUserSupplement = !!(ev.userSupplement || ev.provider === 'platform');
+      const isResolvedEnd = prop.status === 'auto_resolved'
+        && (closureEvId ? ev.id === closureEvId : (index === timeline.length - 1 && !ev.localOnly));
+      const isCross = !isUserSupplement && ev.localOnly === true && !isSameChatAsOrigin(ev);
+      const role = isUserSupplement ? 'user-supplement' : isOrigin ? 'origin' : isResolvedEnd ? 'resolved' : isCross ? 'cross' : 'progress';
+      const roleLabel = isUserSupplement ? (isResolvedEnd ? '用户补充 · 完结' : '人工补充') : isOrigin ? '起点' : isResolvedEnd ? '完结依据' : isCross ? '跨消息参考' : '';
+      const badgeChar = isResolvedEnd ? '✓' : isUserSupplement ? '注' : isCross ? '转' : isOrigin ? '起' : '';
+      const dayKey = ev.timestamp ? (toLocalDayKey(ev.timestamp * 1000) || 'undated') : 'undated';
+      return { ev, index, isOrigin, isUserSupplement, isResolvedEnd, isCross, role, roleLabel, badgeChar, dayKey };
+    });
+
+    const dayGroups = [];
+    for (const item of entries) {
+      const last = dayGroups.at(-1);
+      if (last && last.dayKey === item.dayKey) last.items.push(item);
+      else dayGroups.push({ dayKey: item.dayKey, items: [item] });
+    }
+
+    const multiDay = dayGroups.length > 1;
+    const isDayGroupOpen = (group, groupIndex) => {
+      if (expandedAll) return true;
+      if (openSet.has(`day:${group.dayKey}`)) return true;
+      if (openSet.has(`closed:${group.dayKey}`)) return false;
+      return groupIndex === dayGroups.length - 1;
+    };
+
+    const canFoldSingleDay = !multiDay && timeline.length > 4;
+    const singleDayOpen = !canFoldSingleDay || expandedAll;
+    const collapsible = multiDay || canFoldSingleDay;
 
     const toggleAllBtn = byId('btnToggleTimelineAll');
     if (toggleAllBtn) {
+      const anyClosed = multiDay
+        ? dayGroups.some((g, idx) => !isDayGroupOpen(g, idx))
+        : !singleDayOpen;
       toggleAllBtn.hidden = !collapsible;
-      toggleAllBtn.textContent = expandedAll ? '收起早期记录' : `展开全部 (${timeline.length})`;
+      toggleAllBtn.textContent = !anyClosed ? '收起早期记录' : `展开全部 (${timeline.length})`;
       toggleAllBtn.onclick = () => {
-        if (expandedAll) openSet.delete('all');
-        else openSet.add('all');
+        if (!anyClosed) {
+          openSet.clear();
+        } else {
+          openSet.add('all');
+        }
         renderInspector();
       };
     }
 
+    function createStackAvatars(items) {
+      const stackWrap = document.createElement('span');
+      stackWrap.className = 'timeline-stack-avatars';
+      const seenSenders = new Set();
+      let count = 0;
+      for (const item of items) {
+        const { sender, url } = resolveTimelineAvatar(item.ev);
+        const label = item.isUserSupplement ? '我' : sender;
+        if (seenSenders.has(label) && count > 0) continue;
+        seenSenders.add(label);
+        const mini = document.createElement('span');
+        mini.className = 'timeline-stack-mini';
+        if (!item.isUserSupplement && item.ev.provider === 'wechat' && item.ev.chatId && /@chatroom$/.test(item.ev.chatId)) {
+          mini.dataset.avatarLookup = `${item.ev.chatId}:${label}`;
+        }
+        renderTimelineAvatar(mini, label, url, `${item.ev.provider}:${item.ev.chatId}:${label}`);
+        stackWrap.append(mini);
+        if (++count >= 3) break;
+      }
+      return stackWrap;
+    }
+
+    function createStackedBundleButton({ primaryDate, subDate, items, previewItem, openTitle, pillText, onToggle, isOpen, isFoldRow }) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `timeline-day-toggle ${isOpen ? 'is-open' : 'is-collapsed'}${isFoldRow ? ' is-fold-bundle' : ''}`;
+
+      const dateCol = document.createElement('span');
+      dateCol.className = 'timeline-day-date';
+      const strongDate = document.createElement('strong');
+      strongDate.textContent = primaryDate;
+      dateCol.append(strongDate);
+      if (subDate) {
+        const subEl = document.createElement('span');
+        subEl.textContent = subDate;
+        dateCol.append(subEl);
+      }
+
+      const axisCol = document.createElement('span');
+      axisCol.className = 'timeline-day-axis';
+      axisCol.setAttribute('aria-hidden', 'true');
+      if (isOpen) {
+        const dot = document.createElement('span');
+        dot.className = 'timeline-day-dot';
+        axisCol.append(dot);
+      } else {
+        axisCol.append(createStackAvatars(items));
+      }
+
+      const mainCol = document.createElement('span');
+      mainCol.className = 'timeline-day-main';
+      if (isOpen) {
+        const openBar = document.createElement('span');
+        openBar.className = 'timeline-day-openbar';
+        const titleEl = document.createElement('span');
+        titleEl.className = 'timeline-day-open-title';
+        titleEl.textContent = openTitle;
+        const collapseEl = document.createElement('span');
+        collapseEl.className = 'timeline-day-collapse';
+        collapseEl.textContent = '收起 ▴';
+        openBar.append(titleEl, collapseEl);
+        mainCol.append(openBar);
+      } else {
+        const bundle = document.createElement('span');
+        bundle.className = 'timeline-day-bundle';
+        const preview = document.createElement('span');
+        preview.className = 'timeline-day-preview';
+        const speaker = previewItem.isUserSupplement ? '我' : (previewItem.ev.fromMe ? '我' : (previewItem.ev.sender || '成员'));
+        const speakerStrong = document.createElement('strong');
+        speakerStrong.textContent = `${speaker}：`;
+        preview.append(speakerStrong, previewItem.ev.text || '');
+        const pill = document.createElement('span');
+        pill.className = 'timeline-day-pill';
+        pill.textContent = pillText;
+        bundle.append(preview, pill);
+        mainCol.append(bundle);
+      }
+
+      btn.append(dateCol, axisCol, mainCol);
+      btn.onclick = onToggle;
+      return btn;
+    }
+
+    function createTimelineNode(item, { subDate = '', showSourceLabel = true } = {}) {
+      const { ev, isUserSupplement, isResolvedEnd, role, roleLabel, badgeChar } = item;
+      const nodeEl = document.createElement('article');
+      const activeEvidence = contextDrawerState.open && contextDrawerState.proposalId === prop.id && contextDrawerState.ev?.id === ev.id;
+      nodeEl.className = `timeline-node is-${role}${ev.fromMe ? ' is-me' : ''}${activeEvidence ? ' is-context-active' : ''}`;
+      if (ev.id) nodeEl.dataset.evidenceId = ev.id;
+
+      const gutter = document.createElement('div');
+      gutter.className = 'timeline-gutter';
+
+      const tsEl = document.createElement('time');
+      tsEl.className = 'timeline-time';
+      const hhmm = document.createElement('strong');
+      hhmm.textContent = formatTimelineStamp(ev.timestamp) || '--:--';
+      tsEl.append(hhmm);
+      if (subDate) {
+        const subTimeDate = document.createElement('span');
+        subTimeDate.textContent = subDate;
+        tsEl.append(subTimeDate);
+      }
+
+      const railSlot = document.createElement('span');
+      railSlot.className = 'timeline-rail-slot';
+      railSlot.setAttribute('aria-hidden', 'true');
+
+      const avatarNode = document.createElement('span');
+      avatarNode.className = 'timeline-avatar-node';
+      const { sender, url } = resolveTimelineAvatar(ev);
+      const avatarFace = document.createElement('span');
+      avatarFace.className = 'timeline-avatar-face';
+      const faceLabel = isUserSupplement ? '我' : sender;
+      if (!isUserSupplement && ev.provider === 'wechat' && ev.chatId && /@chatroom$/.test(ev.chatId)) {
+        avatarFace.dataset.avatarLookup = `${ev.chatId}:${faceLabel}`;
+      }
+      renderTimelineAvatar(avatarFace, faceLabel, url, `${ev.provider}:${ev.chatId}:${faceLabel}`);
+      avatarNode.append(avatarFace);
+
+      if (badgeChar) {
+        const badgeEl = document.createElement('span');
+        badgeEl.className = `timeline-avatar-badge is-${role}`;
+        badgeEl.textContent = badgeChar;
+        avatarNode.append(badgeEl);
+      }
+      railSlot.append(avatarNode);
+      gutter.append(tsEl, railSlot);
+
+      const mainEl = document.createElement('div');
+      mainEl.className = 'timeline-main';
+
+      const metaLine = document.createElement('div');
+      metaLine.className = 'timeline-node-meta';
+
+      const senderEl = document.createElement('strong');
+      senderEl.className = 'timeline-sender';
+      senderEl.textContent = isUserSupplement ? '我' : sender;
+      metaLine.append(senderEl);
+
+      if (isUserSupplement) {
+        const srcEl = document.createElement('span');
+        srcEl.className = 'timeline-source-label is-user';
+        srcEl.textContent = '· 用户补充';
+        metaLine.append(srcEl);
+      } else if (showSourceLabel) {
+        const srcEl = document.createElement('span');
+        srcEl.className = `timeline-source-label${item.isCross ? ' is-cross' : ''}`;
+        srcEl.textContent = `· ${ev.chatName || ev.chatId || '会话'}`;
+        metaLine.append(srcEl);
+      }
+
+      if (roleLabel && !isUserSupplement) {
+        const roleBadge = document.createElement('span');
+        roleBadge.className = `timeline-role-badge is-${role}`;
+        roleBadge.textContent = roleLabel;
+        metaLine.append(roleBadge);
+      } else if (isResolvedEnd && isUserSupplement) {
+        const roleBadge = document.createElement('span');
+        roleBadge.className = 'timeline-role-badge is-resolved';
+        roleBadge.textContent = '用户补充 · 完结';
+        metaLine.append(roleBadge);
+      }
+
+      if (timeline.length > 1) {
+        const actionsWrap = document.createElement('span');
+        actionsWrap.className = 'timeline-node-actions';
+
+        const splitBtn = document.createElement('button');
+        splitBtn.type = 'button';
+        splitBtn.className = 'quiet timeline-node-action';
+        splitBtn.textContent = '独立';
+        splitBtn.title = '将该条消息从本事件移出，并单独生成一条独立待办';
+        splitBtn.onclick = async (e) => {
+          e.stopPropagation();
+          const res = await window.bridge?.assistantDetachEvidence?.(prop.id, {
+            itemId: ev.id,
+            provider: ev.provider,
+            chatId: ev.chatId,
+            splitToNew: true,
+          });
+          if (!res?.ok) {
+            if (typeof notifyApp === 'function') notifyApp(res?.error || '拆分失败。', 'error');
+            return;
+          }
+          if (typeof notifyApp === 'function') notifyApp('已拆出为独立事件。');
+          await loadAssistantState();
+        };
+
+        const detachBtn = document.createElement('button');
+        detachBtn.type = 'button';
+        detachBtn.className = 'quiet timeline-node-action';
+        detachBtn.textContent = '移出';
+        detachBtn.title = '将不相关的消息从当前事件时间线移除';
+        detachBtn.onclick = async (e) => {
+          e.stopPropagation();
+          const res = await window.bridge?.assistantDetachEvidence?.(prop.id, {
+            itemId: ev.id,
+            provider: ev.provider,
+            chatId: ev.chatId,
+            splitToNew: false,
+          });
+          if (!res?.ok) {
+            if (typeof notifyApp === 'function') notifyApp(res?.error || '移出失败。', 'error');
+            return;
+          }
+          if (typeof notifyApp === 'function') notifyApp('已从该事件时间线移出。');
+          await loadAssistantState();
+        };
+
+        actionsWrap.append(splitBtn, detachBtn);
+        metaLine.append(actionsWrap);
+      }
+
+      const bodyWrap = document.createElement('div');
+      const bodyEl = document.createElement('p');
+      const rawText = ev.text || '';
+      const isLongText = rawText.length > 120 || rawText.split('\n').length > 3;
+      const msgKey = `msg:${ev.id || item.index}`;
+      bodyEl.textContent = rawText;
+      if (isLongText && !openSet.has(msgKey)) bodyEl.className = 'is-clamped';
+      bodyWrap.append(bodyEl);
+      if (isLongText) {
+        const expandMsgBtn = document.createElement('button');
+        expandMsgBtn.type = 'button';
+        expandMsgBtn.className = 'quiet timeline-expand-msg';
+        expandMsgBtn.textContent = openSet.has(msgKey) ? '收起' : '展开全文';
+        expandMsgBtn.onclick = (e) => {
+          e.stopPropagation();
+          if (openSet.has(msgKey)) openSet.delete(msgKey);
+          else openSet.add(msgKey);
+          renderInspector();
+        };
+        bodyWrap.append(expandMsgBtn);
+      }
+      if (isUserSupplement) {
+        bodyWrap.className = 'timeline-node-body is-static';
+        bodyWrap.title = '工作台用户补充记录';
+      } else {
+        bodyWrap.className = 'timeline-node-body';
+        bodyWrap.setAttribute('role', 'button');
+        bodyWrap.tabIndex = 0;
+        bodyWrap.title = '点击从右侧滑出查看上下聊天记录（支持跳转原会话）';
+        bodyWrap.onclick = () => openEvidenceContextDrawer(ev, prop.id);
+        bodyWrap.onkeydown = (e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            void openEvidenceContextDrawer(ev, prop.id);
+          }
+        };
+      }
+
+      mainEl.append(metaLine, bodyWrap);
+      nodeEl.append(gutter, mainEl);
+      return nodeEl;
+    }
+
     if (timelineEl) {
       const frag = document.createDocumentFragment();
-      const hiddenStart = 1;
-      const hiddenEnd = Math.max(hiddenStart, timeline.length - 3);
-      const hiddenCount = !expandedAll ? Math.max(0, hiddenEnd - hiddenStart) : 0;
-      const primaryEv = timeline.find((entry) => !entry.localOnly && entry.chatId) || timeline[0];
-      const primaryChatKey = primaryEv?.chatId ? `${primaryEv.provider || ''}:${primaryEv.chatId}` : '';
-      const isSameChatAsOrigin = (entry) => !primaryChatKey || !entry?.chatId
-        || `${entry.provider || ''}:${entry.chatId}` === primaryChatKey;
-      let prevDay = '';
-      let foldInserted = false;
+      if (multiDay) {
+        for (const [groupIndex, group] of dayGroups.entries()) {
+          const isOpen = isDayGroupOpen(group, groupIndex);
+          const { primary, sub, label } = formatTimelineDayParts(group.dayKey);
+          const previewItem = group.items.find((it) => it.isOrigin || it.isCross || it.isResolvedEnd) || group.items[0];
+          const hasCross = group.items.some((it) => it.isCross);
+          const openTitle = hasCross ? `${label} · 含跨会话 · 共 ${group.items.length} 条` : `${label} · 共 ${group.items.length} 条`;
 
-      for (const [index, ev] of timeline.entries()) {
-        if (!expandedAll && index >= hiddenStart && index < hiddenEnd) {
-          if (!foldInserted) {
-            foldInserted = true;
+          frag.append(createStackedBundleButton({
+            primaryDate: primary,
+            subDate: sub,
+            items: group.items,
+            previewItem,
+            openTitle,
+            pillText: `${group.items.length} 条 ▾`,
+            isOpen,
+            isFoldRow: false,
+            onToggle: () => {
+              if (expandedAll) {
+                openSet.delete('all');
+                dayGroups.forEach((other, idx) => {
+                  if (idx !== groupIndex && isDayGroupOpen(other, idx)) openSet.add(`day:${other.dayKey}`);
+                });
+                if (groupIndex === dayGroups.length - 1) openSet.add(`closed:${group.dayKey}`);
+              } else if (isOpen) {
+                openSet.delete(`day:${group.dayKey}`);
+                if (groupIndex === dayGroups.length - 1) openSet.add(`closed:${group.dayKey}`);
+              } else {
+                openSet.delete(`closed:${group.dayKey}`);
+                openSet.add(`day:${group.dayKey}`);
+              }
+              renderInspector();
+            },
+          }));
+
+          if (isOpen) {
+            let prevChatKey = '';
+            for (const item of group.items) {
+              const chatKey = `${item.ev.provider || 'wechat'}:${item.ev.chatId || ''}`;
+              const showSourceLabel = item.isCross || !prevChatKey || chatKey !== prevChatKey;
+              prevChatKey = chatKey;
+              frag.append(createTimelineNode(item, { showSourceLabel }));
+            }
+          }
+        }
+      } else {
+        const onlyGroup = dayGroups[0];
+        const items = onlyGroup ? onlyGroup.items : [];
+        const dayParts = onlyGroup ? formatTimelineDayParts(onlyGroup.dayKey) : { primary: '' };
+        const hiddenMask = new Set();
+        if (canFoldSingleDay && !singleDayOpen) {
+          for (const item of items) {
+            const keep = item.isOrigin || item.isCross || item.isUserSupplement || item.isResolvedEnd || item.index >= items.length - 2;
+            if (!keep) hiddenMask.add(item.index);
+          }
+          if (!hiddenMask.size) {
+            for (let i = 1; i < items.length - 3; i++) hiddenMask.add(i);
+          }
+        }
+        let prevChatKey = '';
+        let i = 0;
+        while (i < items.length) {
+          if (hiddenMask.has(items[i].index)) {
+            const batch = [];
+            while (i < items.length && hiddenMask.has(items[i].index)) {
+              batch.push(items[i]);
+              i++;
+            }
             const foldRow = document.createElement('div');
             foldRow.className = 'timeline-fold-row';
-            const foldBtn = document.createElement('button');
-            foldBtn.type = 'button';
-            foldBtn.className = 'quiet timeline-fold-btn';
-            foldBtn.textContent = `展开中间 ${hiddenCount} 条跟进记录 ▾`;
-            foldBtn.onclick = () => {
-              openSet.add('all');
-              renderInspector();
-            };
-            foldRow.append(foldBtn);
+            const firstTime = formatTimelineStamp(batch[0].ev.timestamp);
+            const lastTime = formatTimelineStamp(batch.at(-1).ev.timestamp);
+            foldRow.append(createStackedBundleButton({
+              primaryDate: batch.length > 1 && firstTime && lastTime ? `${firstTime}` : (firstTime || dayParts.primary),
+              subDate: batch.length > 1 && lastTime && lastTime !== firstTime ? `~${lastTime}` : '',
+              items: batch,
+              previewItem: batch[0],
+              openTitle: '',
+              pillText: `展开中间 ${batch.length} 条 ▾`,
+              isOpen: false,
+              isFoldRow: true,
+              onToggle: () => {
+                openSet.add('all');
+                renderInspector();
+              },
+            }));
             frag.append(foldRow);
+            prevChatKey = '';
+            continue;
           }
-          continue;
+          const item = items[i];
+          const chatKey = `${item.ev.provider || 'wechat'}:${item.ev.chatId || ''}`;
+          const showSourceLabel = item.isCross || !prevChatKey || chatKey !== prevChatKey;
+          prevChatKey = chatKey;
+          frag.append(createTimelineNode(item, {
+            subDate: item.index === 0 ? dayParts.primary : '',
+            showSourceLabel,
+          }));
+          i++;
         }
-
-        const dayKey = ev.timestamp ? toLocalDayKey(ev.timestamp * 1000) : '';
-        if (dayKey && dayKey !== prevDay) {
-          prevDay = dayKey;
-          const dayChip = document.createElement('div');
-          dayChip.className = 'timeline-day-chip';
-          dayChip.textContent = formatTimelineDayLabel(dayKey);
-          frag.append(dayChip);
-        }
-
-        const isOrigin = index === 0;
-        const isUserSupplement = !!(ev.userSupplement || ev.provider === 'platform');
-        const closureEvId = prop.payload?.tracking?.closureEvidenceId;
-        const isResolvedEnd = prop.status === 'auto_resolved'
-          && (closureEvId ? ev.id === closureEvId : (index === timeline.length - 1 && !ev.localOnly));
-        const isCross = !isUserSupplement && ev.localOnly === true && !isSameChatAsOrigin(ev);
-        const role = isUserSupplement ? 'user-supplement' : isOrigin ? 'origin' : isResolvedEnd ? 'resolved' : isCross ? 'cross' : 'progress';
-        const roleLabel = isUserSupplement ? (isResolvedEnd ? '用户补充 · 完结' : '用户补充') : isOrigin ? '起点' : isResolvedEnd ? '完结依据' : isCross ? '跨消息参考' : '';
-
-        const nodeEl = document.createElement('article');
-        const activeEvidence = contextDrawerState.open && contextDrawerState.proposalId === prop.id && contextDrawerState.ev?.id === ev.id;
-        nodeEl.className = `timeline-node is-${role}${ev.fromMe ? ' is-me' : ''}${activeEvidence ? ' is-context-active' : ''}`;
-        if (ev.id) nodeEl.dataset.evidenceId = ev.id;
-
-        const marker = document.createElement('span');
-        marker.className = `timeline-marker is-${role}`;
-        marker.setAttribute('aria-hidden', 'true');
-        if (isResolvedEnd) marker.textContent = '✓';
-
-        const card = document.createElement('div');
-        card.className = 'timeline-card';
-
-        const metaLine = document.createElement('div');
-        metaLine.className = 'timeline-node-meta';
-
-        const { sender, url } = resolveTimelineAvatar(ev);
-        const avatarEl = document.createElement('span');
-        avatarEl.className = 'timeline-avatar';
-        avatarEl.setAttribute('aria-hidden', 'true');
-        renderTimelineAvatar(avatarEl, isUserSupplement ? '我' : sender, url, `${ev.provider}:${ev.chatId}:${sender}`);
-
-        const senderEl = document.createElement('strong');
-        senderEl.className = 'timeline-sender';
-        senderEl.textContent = isUserSupplement ? '我（用户补充）' : sender;
-
-        const sourceEl = document.createElement('span');
-        sourceEl.className = `timeline-chat-pill ${isUserSupplement ? 'is-user' : `is-${ev.provider === 'wechat' ? 'wx' : 'wa'}`}`;
-        sourceEl.textContent = isUserSupplement ? '工作台 · 人工补充' : `${ev.provider === 'wechat' ? '微信' : 'WA'} · ${ev.chatName || ev.chatId || '会话'}`;
-
-        metaLine.append(avatarEl, senderEl, sourceEl);
-
-        if (roleLabel) {
-          const roleBadge = document.createElement('span');
-          roleBadge.className = `timeline-role-badge is-${role}`;
-          roleBadge.textContent = roleLabel;
-          metaLine.append(roleBadge);
-        }
-
-        const tsEl = document.createElement('time');
-        tsEl.textContent = formatTimelineStamp(ev.timestamp);
-        metaLine.append(tsEl);
-
-        if (timeline.length > 1) {
-          const actionsWrap = document.createElement('span');
-          actionsWrap.className = 'timeline-node-actions';
-
-          const splitBtn = document.createElement('button');
-          splitBtn.type = 'button';
-          splitBtn.className = 'quiet timeline-node-action';
-          splitBtn.textContent = '独立';
-          splitBtn.title = '将该条消息从本事件移出，并单独生成一条独立待办';
-          splitBtn.onclick = async (e) => {
-            e.stopPropagation();
-            const res = await window.bridge?.assistantDetachEvidence?.(prop.id, {
-              itemId: ev.id,
-              provider: ev.provider,
-              chatId: ev.chatId,
-              splitToNew: true,
-            });
-            if (!res?.ok) {
-              if (typeof notifyApp === 'function') notifyApp(res?.error || '拆分失败。', 'error');
-              return;
-            }
-            if (typeof notifyApp === 'function') notifyApp('已拆出为独立事件。');
-            await loadAssistantState();
-          };
-
-          const detachBtn = document.createElement('button');
-          detachBtn.type = 'button';
-          detachBtn.className = 'quiet timeline-node-action';
-          detachBtn.textContent = '移出';
-          detachBtn.title = '将不相关的消息从当前事件时间线移除';
-          detachBtn.onclick = async (e) => {
-            e.stopPropagation();
-            const res = await window.bridge?.assistantDetachEvidence?.(prop.id, {
-              itemId: ev.id,
-              provider: ev.provider,
-              chatId: ev.chatId,
-              splitToNew: false,
-            });
-            if (!res?.ok) {
-              if (typeof notifyApp === 'function') notifyApp(res?.error || '移出失败。', 'error');
-              return;
-            }
-            if (typeof notifyApp === 'function') notifyApp('已从该事件时间线移出。');
-            await loadAssistantState();
-          };
-
-          actionsWrap.append(splitBtn, detachBtn);
-          metaLine.append(actionsWrap);
-        }
-
-        const bodyWrap = document.createElement('div');
-        const bodyEl = document.createElement('p');
-        bodyEl.textContent = ev.text || '';
-        bodyWrap.append(bodyEl);
-        if (isUserSupplement) {
-          bodyWrap.className = 'timeline-node-body is-static';
-          bodyWrap.title = '工作台用户补充记录';
-        } else {
-          bodyWrap.className = 'timeline-node-body';
-          bodyWrap.setAttribute('role', 'button');
-          bodyWrap.tabIndex = 0;
-          bodyWrap.title = '点击从右侧滑出查看上下聊天记录（支持跳转原会话）';
-          bodyWrap.onclick = () => openEvidenceContextDrawer(ev, prop.id);
-          bodyWrap.onkeydown = (e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
-              e.preventDefault();
-              void openEvidenceContextDrawer(ev, prop.id);
-            }
-          };
-        }
-
-        card.append(metaLine, bodyWrap);
-        nodeEl.append(marker, card);
-        frag.append(nodeEl);
       }
       timelineEl.replaceChildren(frag);
+      void hydrateTimelineGroupAvatars(timeline, prop.id);
     }
 
     if (updateBtn) {

@@ -84,7 +84,7 @@ async function main() {
         {id:'card',timestamp:22,type:'structured',body:'联系人',rich:{kind:'contact',title:'李明',username:'wxid_fixture'}}]};
       if(imageMode&&id==='testchat')return {ok:true,nextOffset:null,messages:[{id:'image-9',timestamp:9,type:'image'}]};
       if (documentMode && id==='other') return {ok:true,nextOffset:null,messages:[{id:'h4',timestamp:4,body:'报表.pdf',type:'document',attachment:{name:'报表.pdf',openable:true,size:1024}}]};
-      if (voiceMode && id==='testchat') return {ok:true,nextOffset:null,messages:[{id:'voice1',timestamp:8,type:'audio',durationMs:2000}]};
+      if (voiceMode && id==='testchat') return {ok:true,nextOffset:null,messages:[{id:'voice1',timestamp:8,type:'audio',durationMs:2000,voiceRef:{chatId:'testchat',timestamp:8,server:'9223372036854775807',local:7}}]};
       if (historyMode && id === 'other' && interactive) {
         historyReads.push([offset,limit]);
         if (!offset) return {ok:true,nextOffset:20,messages:[{id:'h3',timestamp:3,body:'[破涕为笑] [未知标签]',type:'chat'}]};
@@ -259,7 +259,7 @@ async function main() {
   const voice=messageStack.children.find(row=>row.dataset.messageId==='voice1').children[1].children[1].children[0].children[0];
   const [bar,,transcript]=voice.children;const [play,convert]=bar.children;
   assert.equal(play.children[2].textContent,'0:02');
-  await play.onclick();assert.equal(voiceActions.at(-1).action,'play');assert.equal(bar.dataset.state,'playing');
+  await play.onclick();assert.equal(voiceActions.at(-1).action,'play');assert.deepEqual(voiceActions.at(-1).voiceRef,{chatId:'testchat',timestamp:8,server:'9223372036854775807',local:7});assert.equal(bar.dataset.state,'playing');
   await play.onclick();assert.equal(bar.dataset.state,'paused');
   await play.onclick();assert.equal(players.length,1);
   await convert.onclick();assert.equal(voiceActions.at(-1).action,'transcribe');assert.equal(transcript.textContent,'离线结果');
