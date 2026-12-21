@@ -136,6 +136,17 @@ CREATE TABLE IF NOT EXISTS subscriptions (
   updated_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_subscriptions_updated ON subscriptions(updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS bot_dialogue (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  channel TEXT NOT NULL DEFAULT 'wechat',
+  role TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'chat',
+  text TEXT NOT NULL,
+  meta_json TEXT NOT NULL DEFAULT 'null',
+  created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_bot_dialogue_channel ON bot_dialogue(channel, id DESC);
 `;
 
 function safeJsonParse(raw, fallback) {
@@ -778,6 +789,36 @@ async function openAssistantStore(file, { execute: customExecute } = {}) {
     await write(`UPDATE subscriptions SET hit_count=hit_count+1, last_hit_at=MAX(last_hit_at,${at}), updated_at=${Date.now()} WHERE id IN (${clean.map(sql).join(',')});`);
   }
 
+  async function appendBotTurn({ channel = 'wechat', role = 'user', kind = 'chat', text = '', meta = null, at = Date.now() } = {}) {
+    const cleanText = String(text || '').trim().slice(0, 4000);
+    if (!cleanText) return;
+    const ch = String(channel || 'wechat').slice(0, 32);
+    const safeRole = role === 'assistant' ? 'assistant' : 'user';
+    const safeKind = String(kind || 'chat').slice(0, 32);
+    await write(
+      `INSERT INTO bot_dialogue(channel,role,kind,text,meta_json,created_at) VALUES(${sql(ch)},${sql(safeRole)},${sql(safeKind)},${sql(cleanText)},${sql(JSON.stringify(meta || null))},${Number(at) || Date.now()});\n`
+      + `DELETE FROM bot_dialogue WHERE channel=${sql(ch)} AND id NOT IN (SELECT id FROM bot_dialogue WHERE channel=${sql(ch)} ORDER BY id DESC LIMIT 100);`,
+    );
+  }
+
+  async function listBotTurns(channel = 'wechat', limit = 16) {
+    const ch = String(channel || 'wechat').slice(0, 32);
+    const safeLimit = Math.max(1, Math.min(40, Number(limit) || 16));
+    const rows = await read(`SELECT role,kind,text,meta_json,created_at FROM bot_dialogue WHERE channel=${sql(ch)} ORDER BY id DESC LIMIT ${safeLimit};`);
+    return rows.reverse().map((r) => ({
+      role: r.role,
+      kind: r.kind || 'chat',
+      text: r.text || '',
+      meta: safeJsonParse(r.meta_json, null),
+      createdAt: Number(r.created_at || 0),
+    }));
+  }
+
+  async function clearBotTurns(channel = 'wechat') {
+    const ch = String(channel || 'wechat').slice(0, 32);
+    await write(`DELETE FROM bot_dialogue WHERE channel=${sql(ch)};`);
+  }
+
   async function close() {
     await tail.catch(() => {});
     await Promise.all([rwSession?.close?.(), roSession?.close?.()]);
@@ -826,6 +867,9 @@ async function openAssistantStore(file, { execute: customExecute } = {}) {
     toggleSubscription,
     deleteSubscription,
     recordSubscriptionHits,
+    appendBotTurn,
+    listBotTurns,
+    clearBotTurns,
     close,
   };
 }

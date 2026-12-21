@@ -56,10 +56,27 @@ function openBotStorage(file, storage) {
   };
 }
 
-function createWechatBot({ transport, storage, qrEncode, candidates, authorize, answer, modelFor, transcribeVoice, now = Date.now, pushDelay = 2500 }) {
+function chunkReplyText(text, limit = 1650) {
+  const source = String(text || '').trim();
+  if (!source) return [];
+  if (source.length <= limit) return [source];
+  const chunks = [];
+  let remaining = source;
+  while (remaining.length > limit) {
+    let split = remaining.lastIndexOf('\n\n', limit);
+    if (split < Math.floor(limit * 0.45)) split = remaining.lastIndexOf('\n', limit);
+    if (split < Math.floor(limit * 0.45)) split = limit;
+    chunks.push(remaining.slice(0, split).trim());
+    remaining = remaining.slice(split).trim();
+  }
+  if (remaining) chunks.push(remaining);
+  return chunks.filter(Boolean);
+}
+
+function createWechatBot({ transport, storage, qrEncode, candidates, authorize, answer, modelFor, transcribeVoice, historyStore, progressDelay = 0, now = Date.now, pushDelay = 2500 }) {
   let state, phase = 'disconnected', error = '', qr = '', login, loop, grants = new AbortController(), memory;
   let replies = [], notices = [], timer, sending = false, lastDelivery, lastQuestion = -Infinity;
-  let transcript = [], transcriptRevision = 0, dialogue = [], dialogueUntil = 0, lastExplanation;
+  let transcript = [], transcriptRevision = 0, dialogue = [], dialogueUntil = 0, dialogueHydrated = false, lastExplanation;
   let events = [], requests = [], flows = [], connectionFlow, logRevision = 0;
   try {
     state = storage.load();
@@ -104,7 +121,7 @@ function createWechatBot({ transport, storage, qrEncode, candidates, authorize, 
       step(flow, 'access', 'blocked', '连接或权限已变化，停止推送。'); finishFlow(flow, 'blocked');
     }
     grants.abort(); grants = new AbortController();
-    memory = undefined; dialogue = []; dialogueUntil = 0; lastExplanation = undefined; lastQuestion = -Infinity; replies = []; notices = []; clearTimeout(timer); timer = undefined;
+    memory = undefined; dialogue = []; dialogueUntil = 0; dialogueHydrated = false; lastExplanation = undefined; lastQuestion = -Infinity; replies = []; notices = []; clearTimeout(timer); timer = undefined;
   }
   function stop() {
     login?.abort(); login = undefined;
@@ -354,12 +371,33 @@ function createWechatBot({ transport, storage, qrEncode, candidates, authorize, 
         if (replies.length) {
           const request = replies.shift(), settings = state.settings;
           const { trace } = request;
-          if (request.signal.aborted || now() - request.enqueued > 120_000 || phase !== 'online') {
+          if (request.signal.aborted || now() - request.enqueued > 300_000 || phase !== 'online') {
             trace.status = 'blocked'; step(trace, 'inbound', 'blocked', '请求过期或机器人已离线。'); continue;
+          }
+          if (!dialogueHydrated && historyStore?.load) {
+            dialogueHydrated = true;
+            try {
+              const savedTurns = await historyStore.load(12);
+              if (Array.isArray(savedTurns) && savedTurns.length) {
+                dialogue = savedTurns;
+                dialogueUntil = now() + 24 * 3600_000;
+              }
+            } catch { /* Keep in-memory dialogue if persistent load fails. */ }
           }
           let result;
           const recent = dialogueUntil > now() ? dialogue : [];
           const started = now();
+          let progressTimer;
+          let progressSent = false;
+          if (progressDelay > 0 && !request.directReply) {
+            progressTimer = setTimeout(() => {
+              if (!signal.aborted && phase === 'online' && !progressSent) {
+                progressSent = true;
+                void deliver('收到，正在为你跨会话查询并分析工作台数据，稍后发出完整结果…', signal, 'reply', request.context);
+              }
+            }, progressDelay);
+            progressTimer.unref?.();
+          }
           trace.status = 'running'; step(trace, 'inbound', 'ok', '请求出队，开始处理。', undefined, [['队列等待', `${Math.max(0, started - request.enqueued)} ms`]]);
           try {
             if (request.directReply) {
@@ -394,14 +432,27 @@ function createWechatBot({ transport, storage, qrEncode, candidates, authorize, 
               step(trace, 'lookup', 'blocked', '意图识别未完成，没有读取工作台或聊天历史。', undefined, [['数据读取', '未执行']]);
             }
             result = { text: `${reason}。请稍后重试，或在桌面运行监控查看步骤。`, explanation: `上一条请求未完成：${reason}。`, failed: true };
+          } finally {
+            clearTimeout(progressTimer);
           }
           if (!signal.aborted && result?.text && (!result.current || result.current())) {
             const outcome = result.failed ? 'error' : result.blocked ? 'blocked' : result.empty ? 'empty' : 'ok';
             step(trace, 'result', outcome, result.failed ? '生成失败提示，未完成原请求。' : '回复已准备。', now() - started);
             trace.reply = clean(result.text, 1500);
+            if (result.resetContext) {
+              dialogue = [];
+              dialogueUntil = 0;
+              memory = undefined;
+              await Promise.resolve(historyStore?.clear?.()).catch(() => {});
+            }
             const deliveryStarted = now();
             step(trace, 'delivery', 'running', '提交给微信平台。');
-            const delivery = await deliver(result.text, signal, 'reply', request.context);
+            const chunks = chunkReplyText(result.text, 1650);
+            let delivery = { status: 'accepted' };
+            for (const part of chunks) {
+              delivery = await deliver(part, signal, 'reply', request.context);
+              if (signal.aborted || delivery.status !== 'accepted') break;
+            }
             if (signal.aborted) continue;
             const delivered = delivery.status === 'accepted';
             trace.status = delivered ? outcome : delivery.status === 'failed' ? 'error' : delivery.status;
@@ -409,10 +460,18 @@ function createWechatBot({ transport, storage, qrEncode, candidates, authorize, 
             step(trace, 'delivery', delivered ? 'ok' : trace.status, delivered ? '微信平台已接受，不代表手机已送达。' : delivery.error, now() - deliveryStarted);
             if (delivered) {
               lastExplanation = result.explanation ? { text: result.explanation, until: now() + 300_000 } : undefined;
-              if (result.conversational) {
-                dialogue = [...recent, { role: 'user', text: clean(request.text, 600) }, { role: 'assistant', text: clean(result.text, 800) }].slice(-8);
-                dialogueUntil = now() + 15 * 60_000;
-              } else memory = result.memory;
+              if (result.resetContext) {
+                memory = undefined;
+              } else if (result.conversational || result.trackContext) {
+                const userTurn = { role: 'user', text: clean(request.text, 800) };
+                const botTurn = { role: 'assistant', text: clean(result.text, 1400), ...(result.contextMeta ? { meta: result.contextMeta } : {}) };
+                dialogue = [...recent, userTurn, botTurn].slice(-12);
+                dialogueUntil = now() + 24 * 3600_000;
+                memory = result.memory;
+                await Promise.resolve(historyStore?.append?.(userTurn, botTurn)).catch(() => {});
+              } else {
+                memory = result.memory;
+              }
             }
           } else if (!signal.aborted) {
             trace.status = 'blocked'; step(trace, 'delivery', 'blocked', '没有可投递结果，或查询来源已变化。');

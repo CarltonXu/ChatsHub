@@ -806,3 +806,189 @@ test('wechat bot processes voice_item text, decrypts CDN voice media for transcr
     assert.match(sent[3].text, /商务群 · 张总/);
   } finally { bot.stop(); }
 });
+
+test('bot agent executes multi-step query-analyze-todo workflows and persists multi-turn context across bot restarts', async () => {
+  const fs = require('node:fs/promises');
+  const os = require('node:os');
+  const path = require('node:path');
+  const { openAssistantStore } = require('../src/assistant/assistant-store');
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'chatshub-bot-agent-'));
+  const store = await openAssistantStore(path.join(tmpDir, 'assistant.sqlite'));
+  try {
+    const nowMs = new Date(2026, 11, 21, 15, 0).getTime();
+    const proposals = [{
+      id: 'todo-existing',
+      kind: 'reminder_todo',
+      status: 'pending',
+      confidence: 0.9,
+      title: '核对服务器续费',
+      summary: '本周五前确认云厂商续费账单',
+      payload: { dueIso: new Date(nowMs + 86400_000).toISOString() },
+      evidence: [{ id: 'ev-1', provider: 'wechat', connection: 'conn-x', chatId: 'ops@chatroom', chatName: '运维告警群', sender: '运维', timestamp: Math.floor(nowMs / 1000) - 600, text: '服务器续费账单已出' }],
+      createdAt: nowMs - 1000,
+      updatedAt: nowMs - 1000,
+    }];
+    const createdItems = [];
+    const updatedStatuses = [];
+    let stepCalls = [];
+
+    const queries = createBotQueries({
+      now: () => nowMs,
+      sourceFor: (provider) => provider === 'wechat' ? {
+        account: 'acc-x',
+        connection: 'conn-x',
+        list: async () => [{ id: 'ops@chatroom', name: '运维告警群', isGroup: true, lastMessageTime: Math.floor(nowMs / 1000) }],
+        read: async (id, range) => ({
+          ok: true,
+          messages: id === 'ops@chatroom'
+            ? [{ id: 'msg-alert-1', timestamp: range.from + 60, senderName: '张工', body: 'Redis 连接池告警，需要今天安排重启扩容。' }]
+            : [],
+        }),
+      } : null,
+      listProposals: async () => [...proposals, ...createdItems],
+      getProposal: async (id) => [...proposals, ...createdItems].find((p) => p.id === id) || null,
+      createProposal: async (item) => {
+        const created = { ...item, id: `created-${createdItems.length + 1}`, createdAt: nowMs, updatedAt: nowMs };
+        createdItems.push(created);
+        return created;
+      },
+      startFollowing: async (p) => { updatedStatuses.push({ id: p.id, status: 'progressing' }); p.status = 'progressing'; return true; },
+      updateTodoStatus: async (p, status, note) => { updatedStatuses.push({ id: p.id, status, note }); p.status = status; return true; },
+      searchAcross: async ({ q }) => ({
+        enabled: true,
+        hits: q.includes('告警') ? [{ provider: 'wechat', chat: 'ops@chatroom', id: 'msg-alert-1', senderName: '张工', ts: Math.floor(nowMs / 1000) - 120, body: 'Redis 连接池告警，需要今天安排重启扩容。' }] : [],
+      }),
+      modelFor: () => ({ primary: { id: 'm1', name: 'AgentModel' } }),
+      infer: async (_models, _instruction, payload) => {
+        stepCalls.push(payload);
+        // Multi-step ReAct execution for complex compound prompt
+        if (payload.question.includes('Redis') && payload.observations.length === 0) {
+          return JSON.stringify({
+            thought: '先搜告警消息并查看工作台现有待办',
+            calls: [
+              { tool: 'search_messages', args: { q: '告警', provider: 'wechat' } },
+              { tool: 'list_todos', args: { status: 'active' } },
+            ],
+          });
+        }
+        if (payload.question.includes('Redis') && payload.observations.length === 1) {
+          return JSON.stringify({
+            thought: '没有 Redis 扩容待办，创建新待办并把服务器续费移到跟进中',
+            calls: [
+              { tool: 'create_todo_or_schedule', args: { kind: 'reminder_todo', title: '处理 Redis 连接池告警扩容', timeText: '今天下午5点' } },
+              { tool: 'update_todo_status', args: { id: 'todo-existing', action: 'follow' } },
+            ],
+          });
+        }
+        if (payload.question.includes('Redis') && payload.observations.length === 2) {
+          return JSON.stringify({
+            answer: '已为你核查「运维告警群」的 Redis 连接池告警并完成工作台操作：新建待办「处理 Redis 连接池告警扩容」，同时将「核对服务器续费」移入跟进中。',
+            working: { topic: 'Redis 告警与服务器续费', todoIds: ['created-1', 'todo-existing'] },
+          });
+        }
+        // Subsequent turn verifying persistent dialogue & working context
+        if (payload.question.includes('刚才') && payload.dialogue.length >= 2) {
+          return JSON.stringify({
+            answer: `延续刚才关于 ${payload.dialogue[0].text.slice(0, 10)} 的处理，工作台已有 ${createdItems.length} 条新建待办。`,
+          });
+        }
+        return JSON.stringify({ answer: '收到。' });
+      },
+    });
+
+    const settings = { chat: true, workbench: true, workbenchWrite: true, history: true, push: true, scopeMode: 'all', scopes: [] };
+    const sig = new AbortController().signal;
+
+    // Step 1: Natural compound workflow (no rigid regex restrictions)
+    const res1 = await queries.answer('帮我看看刚才有没有 Redis 告警，顺便把待办核对一下，缺的帮我建一条并跟进服务器续费', settings, null, sig);
+    assert.match(res1.text, /已为你核查「运维告警群」/);
+    assert.equal(createdItems.length, 1);
+    assert.equal(createdItems[0].title, '处理 Redis 连接池告警扩容');
+    assert.deepEqual(updatedStatuses, [{ id: 'todo-existing', status: 'progressing' }]);
+
+    // Step 2: Permission enforcement check when workbenchWrite is false
+    const readOnlyRes = await queries.answer('帮我新建个待办叫测试权限', { ...settings, workbenchWrite: false }, null, sig);
+    assert.doesNotMatch(readOnlyRes.text, /created-2/);
+
+    // Step 3: Persistent bot_dialogue across separate WeChatBot instances + chunked long reply splitting
+    const historyStore = {
+      load: (limit) => store.listBotTurns('wechat', limit),
+      append: async (userTurn, botTurn) => {
+        const at = Date.now();
+        await store.appendBotTurn({ channel: 'wechat', role: 'user', text: userTurn.text, at });
+        await store.appendBotTurn({ channel: 'wechat', role: 'assistant', text: botTurn.text, meta: botTurn.meta || null, at: at + 1 });
+      },
+      clear: () => store.clearBotTurns('wechat'),
+    };
+    let persisted, cursor = 0, sent = [], queued = [], observedDialogue = null, clock = nowMs;
+    const bots = [];
+    const makeBot = () => {
+      let initialPoll = true;
+      const bot = createWechatBot({
+        storage: { load: () => persisted, save: (v) => { persisted = v; }, forget: () => { persisted = null; } },
+        historyStore,
+        now: () => clock,
+        transport: {
+          start: async () => ({ qrcode: 't', qrcode_img_content: 'q' }),
+          login: async () => ({ status: 'confirmed', ilink_bot_id: 'b1', ilink_user_id: 'u1', bot_token: 'tok', baseurl: 'https://ilinkai.weixin.qq.com' }),
+          poll: async (_a, _c, signal) => {
+            if (initialPoll) { initialPoll = false; return { msgs: [], get_updates_buf: String(++cursor) }; }
+            while (!queued.length) await wait(10, undefined, { signal });
+            return { msgs: queued.splice(0), get_updates_buf: String(++cursor) };
+          },
+          send: async (_a, _r, _c, txt) => { sent.push(txt); },
+        },
+        qrEncode: async () => 'data:image/png;base64,AA==',
+        candidates: async () => [],
+        authorize: () => true,
+        modelFor: queries.modelFor,
+        answer: async (q, s, mem, sgl, dlg, rep, meta) => {
+          observedDialogue = dlg;
+          if (q === '长回复测试') {
+            return { text: `${'第一段分析总结内容。'.repeat(120)}\n\n${'第二段行动清单建议。'.repeat(60)}`, trackContext: true };
+          }
+          return queries.answer(q, s, mem, sgl, dlg, rep, meta);
+        },
+      });
+      bots.push(bot);
+      return bot;
+    };
+
+    try {
+      const bot1 = makeBot();
+      await bot1.connect();
+      await until(() => bot1.status().phase === 'online');
+      queued.push({ message_id: 'ag-1', from_user_id: 'u1', to_user_id: 'b1', context_token: 'c1', message_type: 1, item_list: [{ type: 1, text_item: { text: '查一下刚才说的 Redis 告警情况' } }] });
+      await until(() => sent.length === 1);
+      assert.match(sent[0], /Redis 连接池告警/);
+      bot1.stop();
+
+      // Simulate app restart with fresh bot instance reading persisted SQLite historyStore
+      clock += 5000;
+      const bot2 = makeBot();
+      bot2.listen();
+      await until(() => bot2.status().phase === 'online');
+      queued.push({ message_id: 'ag-2', from_user_id: 'u1', to_user_id: 'b1', context_token: 'c2', message_type: 1, item_list: [{ type: 1, text_item: { text: '刚才创建的待办确认下' } }] });
+      await until(() => sent.length === 2);
+      assert.ok(Array.isArray(observedDialogue) && observedDialogue.length >= 2, 'restarted bot hydrates prior conversation context from SQLite');
+      assert.match(sent[1], /延续刚才关于/);
+
+      // Long reply (>1700 chars) splits cleanly into multiple consecutive messages
+      clock += 5000;
+      queued.push({ message_id: 'ag-3', from_user_id: 'u1', to_user_id: 'b1', context_token: 'c3', message_type: 1, item_list: [{ type: 1, text_item: { text: '长回复测试' } }] });
+      await until(() => sent.length >= 4);
+      assert.ok(sent.slice(2).every((chunk) => chunk.length <= 1650));
+
+      // Reset command clears persistent SQLite context
+      clock += 5000;
+      queued.push({ message_id: 'ag-4', from_user_id: 'u1', to_user_id: 'b1', context_token: 'c4', message_type: 1, item_list: [{ type: 1, text_item: { text: '新开话题' } }] });
+      await until(() => sent.length >= 5);
+      assert.equal((await store.listBotTurns('wechat', 10)).length, 0);
+    } finally {
+      for (const bot of bots) bot.stop();
+    }
+  } finally {
+    await store.close();
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  }
+});

@@ -1302,8 +1302,8 @@ function registerIpc() {
     modelFor(_settings) {
       try {
         const { primary, backup } = store.resolveScene('assistant');
-        const supported = (record) => record?.type === 'ollama'
-          || (record?.type !== 'agent' && !!record && connectionRoute(record).base.startsWith('https://'));
+        const supported = (record) => record?.type === 'ollama' || record?.type === 'agent'
+          || (!!record && connectionRoute(record).base.startsWith('https://'));
         const resolvedPrimary = supported(primary) ? primary : null;
         const resolvedBackup = supported(backup) ? backup : null;
         const reason = resolvedPrimary ? 'ready' : !primary ? 'unconfigured' : 'unsupported';
@@ -1316,7 +1316,7 @@ function registerIpc() {
       } catch { return { primary: null, backup: null, reason: 'unconfigured', configuredName: '' }; }
     },
     infer: async (models, instruction, data, signal, onModelAttempt) => (await askModelWithFallback({ ...models, instruction, data, onModelAttempt,
-      getKey: (record) => store.credentials(record), options: { signal, instructionOnly: true, timeoutMs: 35_000, scene: 'bot' } })).text,
+      getKey: (record) => store.credentials(record), options: { signal, instructionOnly: true, timeoutMs: 90_000, scene: 'bot' } })).text,
     onDailyBriefStart: async ({ triggerSource = 'bot', modelName = '' } = {}) => {
       const { assistantStore: db } = await ensureAssistant();
       const dayKey = formatLocalDayKey();
@@ -1353,6 +1353,17 @@ function registerIpc() {
   const voiceResourcesDir = () => (app.isPackaged ? path.join(process.resourcesPath, 'wechat-runtime') : path.join(__dirname, 'build', 'wechat-runtime'));
   wechatBot = createWechatBot({ ...botQueries, transport: createWechatBotTransport(),
     storage: openBotStorage(path.join(app.getPath('userData'), 'wechat-bot.bin'), safeStorage),
+    progressDelay: 9000,
+    historyStore: {
+      load: async (limit = 12) => (await ensureAssistant()).assistantStore.listBotTurns('wechat', limit),
+      append: async (userTurn, botTurn) => {
+        const { assistantStore: db } = await ensureAssistant();
+        const at = Date.now();
+        await db.appendBotTurn({ channel: 'wechat', role: 'user', kind: 'chat', text: userTurn.text, at });
+        await db.appendBotTurn({ channel: 'wechat', role: 'assistant', kind: 'chat', text: botTurn.text, meta: botTurn.meta || null, at: at + 1 });
+      },
+      clear: async () => (await ensureAssistant()).assistantStore.clearBotTurns('wechat'),
+    },
     qrEncode: (value) => require('qrcode').toDataURL(value, { width: 240, margin: 2 }),
     transcribeVoice: async (bytes) => {
       const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes || []);
