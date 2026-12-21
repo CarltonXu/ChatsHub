@@ -91,15 +91,15 @@ test('prototype sidebar, separate views, file rows and inline basket use the sam
   assert.doesNotMatch(html,/\bid="storageReview"/);
   assert.equal(byId('storageReviewDialog').hidden,false);
   assert.equal(byId('storageBackup').hidden,false);
-  assert.equal(byId('storageTrash').hidden,true);
+  assert.equal(byId('storageTrash').hidden,false,'trash button is directly available without requiring backup choice first');
   assert.equal(JSON.stringify(calls.find(c=>c.action==='review').input.ids),'["video"]');
   await byId('storageReviewBody').children[0].children[1].children[0].onclick();
   assert.equal(calls.at(-1).input.id,'video');
   assert.equal(byId('storageTrash').hidden,false);
-  assert.match(byId('storageReviewSummary').textContent,/1 项不备份/);
+  assert.match(byId('storageReviewSummary').textContent,/直接移入废纸篓/);
   assert.equal(calls.some(c=>c.action==='trash'),false);
   await byId('storageUndoSkipBackupAll').onclick();
-  assert.equal(byId('storageTrash').hidden,true);
+  assert.equal(byId('storageTrash').hidden,false);
   await byId('storageSkipBackupAll').onclick();
   assert.equal(calls.at(-1).input.id,undefined);
   assert.equal(byId('storageBackup').hidden,true);
@@ -362,7 +362,7 @@ test('model results appear only after explicit analysis and do not populate the 
   assert.equal(calls.filter(x=>x.action==='intelligence-advice').at(-1).input.offset,12);
   $('storageAllFiles').onclick();await new Promise(resolve=>setImmediate(resolve));
   const action=$('storageRows').children[0].children[4].children[0];
-  assert.equal(action.textContent,'共享硬链接');assert.equal(action.disabled,true);
+  assert.equal(action.textContent,'加入清理篮');assert.equal(action.disabled,false);
 });
 
 test('similar comparison reports global request activity; switching direction filters cached results only',async()=>{
@@ -484,6 +484,6 @@ test('storage UX upgrades: largeOld card, duplicate keep-one-select-extras, lens
   assert.match(copied[0],/副本_重复\.jpg/);
 
   $('storageBasketBar').onclick();await new Promise(resolve=>setImmediate(resolve));
-  assert.equal($('storageReviewStep1').classList.contains('is-active'),true);
-  assert.match($('storageReviewNote').textContent,/第 1 步尚未完成/);
+  assert.equal($('storageTrash').hidden,false);
+  assert.match($('storageReviewNote').textContent,/可直接移入废纸篓/);
 });

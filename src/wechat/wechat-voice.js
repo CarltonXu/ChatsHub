@@ -34,12 +34,50 @@ async function readVoice(root, r, query){
     try{return parse(await query(action,r.chatId,r.timestamp,r.local,extra));}
     catch(e){if(e.message!=='db_read_failed')throw e;return null;}
   };
-  const primary=await attempt('voice',r.server);if(primary)return primary;
   const dir=path.join(root,'db_storage','message');
-  if(!samePath(await fs.realpath(dir).catch(()=>null),dir))throw new Error('voice_missing');
-  const shards=(await fs.readdir(dir,{withFileTypes:true})).filter(x=>x.isFile()&&/^media_\d+\.db$/.test(x.name)).map(x=>x.name).sort().slice(0,32);
-  for(const shard of shards){const file=path.join(dir,shard);if(!samePath(await fs.realpath(file).catch(()=>null),file))continue;
-    const value=await attempt('voice-shard',`${r.server}:${file}`);if(value)return value;}
+  const hasDir=samePath(await fs.realpath(dir).catch(()=>null),dir);
+  let shards=[];
+  if(hasDir){
+    const entries=await fs.readdir(dir,{withFileTypes:true}).catch(()=>[]);
+    const isBiz=String(r.chatId||'').startsWith('gh_');
+    const all=entries
+      .filter(x=>x.isFile()&&/^(?:biz_)?media(?:_\d+)?\.db$/i.test(x.name))
+      .map(x=>x.name)
+      .sort((a,b)=>{
+        const aBiz=a.toLowerCase().startsWith('biz_')?0:1;
+        const bBiz=b.toLowerCase().startsWith('biz_')?0:1;
+        if(isBiz&&aBiz!==bBiz)return aBiz-bBiz;
+        if(!isBiz&&aBiz!==bBiz)return bBiz-aBiz;
+        return a.localeCompare(b,undefined,{numeric:true});
+      })
+      .slice(0,32);
+    for(const shard of all){
+      const file=path.join(dir,shard);
+      if(samePath(await fs.realpath(file).catch(()=>null),file))shards.push(file);
+    }
+  }
+  if(shards.length){
+    // Strictly chat-scoped lookups across shards prevent wcdb_get_voice_data's
+    // unscoped local_id / LIMIT 1 fallback from returning another chat's voice.
+    if(r.server!=='0'){
+      for(const file of shards){
+        const value=await attempt('voice-shard',`${r.server}:${file}`);
+        if(value)return value;
+      }
+    }
+    if(r.local>0){
+      for(const file of shards){
+        const value=await attempt('voice-shard',`0:${file}`);
+        if(value)return value;
+      }
+      for(const file of shards){
+        const value=await attempt('voice-shard-window',`0:${file}`);
+        if(value)return value;
+      }
+    }
+    throw new Error('voice_missing');
+  }
+  const primary=await attempt('voice',r.server);if(primary)return primary;
   throw new Error('voice_missing');
 }
 function pcmWave(pcm){

@@ -1097,7 +1097,7 @@ function bindWechat() {
         const subMeta=[m.type==='video'?'视频消息':'图片消息',!scope.chat?(chat.name||chat.id):''].filter(Boolean).join(' · ');
         content.append(header,make('span',subMeta,'wx-search-hit-preview'));
       }else{
-        setAvatar(avatar,senderName,m?.avatarUrl||(!m?(chat.avatarUrls||chat.avatarUrl):!chat.isGroup&&!m.fromMe?chat.avatarUrl:null),!m&&chat.isGroup,m?.senderId||chat.id);
+        setAvatar(avatar,senderName,m?.avatarUrl||(!m?(chat.avatarUrls||chat.avatarUrl):!chat.isGroup&&!m.fromMe?chat.avatarUrl:null),!m&&chat.isGroup,m?.senderId||chat.id,!m?chat.sessionKind||'':'');
         header.append(make('strong',senderName));
         const kindBadge=m?.rich?.label||(m?.type==='audio'?'语音':null);
         if(kindBadge)header.append(make('span',kindBadge,'wx-search-kind-tag'));
@@ -1426,8 +1426,8 @@ function bindWechat() {
         const row=wxRows.get(id), target=avatarNodes.get(id)?.avatar;
         if(!row||!photos?.length)continue;
         row.avatarUrls=photos;
-        if(target?.isConnected){setAvatar(target,row.name,photos,row.isGroup,id);chatAvatarObserver.unobserve(target);}
-        if(selected?.id===id)setAvatar($('wxThreadAvatar'),row.name,photos,row.isGroup,id);
+        if(target?.isConnected){setAvatar(target,row.name,photos,row.isGroup,id,row.sessionKind||'');chatAvatarObserver.unobserve(target);}
+        if(selected?.id===id)setAvatar($('wxThreadAvatar'),row.name,photos,row.isGroup,id,row.sessionKind||'');
       }
     }catch{/* Keep placeholders and allow a later visible pass to retry. */}
     finally{if(avatarRequest===request){avatarRequest=null;void pumpChatAvatars();}}
@@ -1842,7 +1842,7 @@ function bindWechat() {
     else $('wxThreadSubtitle').textContent=chat.isGroup?'微信 · 群聊':'微信 · 本机记录';
     $('wxThreadTools').hidden=false;
     $('wxRetryThread').hidden=true;$('wxExport').disabled=!seen.size;
-    setAvatar($('wxThreadAvatar'),chat.name||chat.id,wxRows.get(chat.id)?.avatarUrls||chat.avatarUrl,chat.isGroup,chat.id);
+    setAvatar($('wxThreadAvatar'),chat.name||chat.id,wxRows.get(chat.id)?.avatarUrls||chat.avatarUrl,chat.isGroup,chat.id,chat.sessionKind||wxRows.get(chat.id)?.sessionKind||'');
     applyMessageFilter();
     const target=[...stack.children].find(node=>node.dataset.messageId===result.targetId);
     if(target){
@@ -1896,8 +1896,8 @@ function bindWechat() {
         applyMessageFilter();
         edge.follow();
       }
-      setAvatar($('wxThreadAvatar'), c.name || c.id, wxRows.get(c.id)?.avatarUrls || c.avatarUrl, c.isGroup, c.id);
-      if (typeof hydrateWxGroupHeader === 'function') void hydrateWxGroupHeader(c, connection);
+      setAvatar($('wxThreadAvatar'), c.name || c.id, wxRows.get(c.id)?.avatarUrls || c.avatarUrl, c.isGroup, c.id, c.sessionKind || wxRows.get(c.id)?.sessionKind || '');
+      if (typeof renderWxSubtitle === 'function') renderWxSubtitle(c, c.isGroup ? (wxGroupCountCache.get(`${connection}:${c.id}`) || null) : null);
       else $('wxThreadSubtitle').textContent = c.isGroup ? '微信 · 群聊' : '微信 · 本机记录';
       $('wxThreadTools').hidden = false;
       if (!offset) reconcileActiveChat(previousChatId,c.id);
@@ -1907,6 +1907,14 @@ function bindWechat() {
       const r = await window.bridge.wxMessages(c.id, offset, connection, pageLimit, true);
       if (!current()) return;
       if (!r.ok) { failed(r.error); return; }
+      const resolvedChat = r.chat ? { ...c, ...r.chat } : c;
+      if (r.chat) {
+        selected = resolvedChat;
+        $('wxThreadTitle').textContent = resolvedChat.name || resolvedChat.id;
+        if (!resolvedChat.isGroup) renderWxSubtitle(resolvedChat, null);
+        setAvatar($('wxThreadAvatar'), resolvedChat.name || resolvedChat.id, wxRows.get(resolvedChat.id)?.avatarUrls || resolvedChat.avatarUrl, resolvedChat.isGroup, resolvedChat.id, resolvedChat.sessionKind || wxRows.get(resolvedChat.id)?.sessionKind || '');
+      }
+      if (resolvedChat.isGroup && typeof hydrateWxGroupHeader === 'function') void hydrateWxGroupHeader(resolvedChat, connection);
       console.info(`[wechat] thread page loaded: ${r.messages.length} messages in ${Math.round(performance.now() - startedAt)}ms`);
       const before = stream.scrollHeight, top = stream.scrollTop;
       let mergeCached = !!cached;
@@ -1945,7 +1953,12 @@ function bindWechat() {
       else edge.follow();
       rememberThread(connection, c.id);
       void hydrateThreadAvatars(c, [...seen.values()].filter((message) => !message.avatarUrl), connection, run);
-      if (!r.messages.length && !seen.size) $('wxMessageNote').textContent = '本机数据库未返回此会话的消息。可刷新会话列表或重新连接微信后重试。';
+      if (!r.messages.length && !seen.size) {
+        const isFeedFolder = ['official_accounts', 'service_accounts'].includes(resolvedChat.sessionKind);
+        $('wxMessageNote').textContent = isFeedFolder
+          ? `此条目为微信原生「${resolvedChat.name || resolvedChat.id}」信息流入口，本机聊天库未保存其内容；请在微信中查看。`
+          : '本机数据库未返回此会话的消息。可刷新会话列表或重新连接微信后重试。';
+      }
     } catch (error) {
       if (current()) {
         console.error('[wechat] thread page failed:', error);

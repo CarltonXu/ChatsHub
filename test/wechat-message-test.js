@@ -113,3 +113,13 @@ assert.equal(fileQuote.quoteMeta.type, 'document');
 assert.equal(fileQuote.quoteMeta.title, 'Q4预算.xlsx');
 assert.equal(fileQuote.quoteMeta.size, 4096);
 assert.equal(fileQuote.quote.text, 'Q4预算.xlsx');
+
+const notifyMsg = parseWechatMessage({
+  local_type: 318767153,
+  content: '<msg><appmsg><mmreader><publisher><nickname>微信支付</nickname></publisher><template_detail><topline><key><word>付款金额</word></key><value><word>￥68.00</word></value></topline><lines><line><key><word>收款方</word></key><value><word>咖啡店</word></value></line></lines></template_detail></mmreader></appmsg></msg>',
+}, false);
+assert.equal(notifyMsg.type, 49);
+assert.equal(notifyMsg.rich.kind, 'notice');
+assert.equal(notifyMsg.rich.label, '微信支付');
+assert.equal(notifyMsg.rich.title, '付款金额：￥68.00');
+assert.match(notifyMsg.rich.description, /收款方：咖啡店/);

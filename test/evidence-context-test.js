@@ -413,3 +413,146 @@ test('ai-assistant-ui hides analysisReason & blacklist button, and renders userS
   assert.equal(supBody.classList.contains('is-static'), true);
   assert.equal(supBody.onclick, undefined);
 });
+
+test('ai-assistant-ui unwraps WeChat array avatars, preserves monogram tones with setAvatar, and hydrates direct/self/group timeline avatars', async () => {
+  const source = fs.readFileSync(require.resolve('../renderer/ai-assistant-ui'), 'utf8');
+  const pngA = 'data:image/png;base64,AAA';
+  const pngB = 'data:image/png;base64,BBB';
+  const pngSelf = 'data:image/png;base64,SELF';
+  const pngGroup = 'data:image/png;base64,GRP';
+
+  function makeNode(tag = 'div', cls = '') {
+    const classes = new Set(cls ? cls.split(/\s+/).filter(Boolean) : []);
+    const node = {
+      tagName: tag.toUpperCase(),
+      get className() { return [...classes].join(' '); },
+      set className(v) { classes.clear(); for (const c of String(v || '').split(/\s+/).filter(Boolean)) classes.add(c); },
+      hidden: false,
+      disabled: false,
+      textContent: '',
+      value: '',
+      src: '',
+      style: { setProperty() {}, removeProperty() {} },
+      dataset: {},
+      children: [],
+      setAttribute() {},
+      removeAttribute() {},
+      addEventListener() {},
+      focus() {},
+      append(...items) {
+        for (const it of items) {
+          if (!it) continue;
+          if (it.tagName === 'FRAGMENT') this.append(...it.children);
+          else if (typeof it === 'string') this.children.push(makeNode('#text'));
+          else this.children.push(it);
+        }
+      },
+      appendChild(it) { this.append(it); return it; },
+      replaceChildren(...items) { this.children = []; this.append(...items); },
+      querySelector() { return null; },
+      querySelectorAll(sel) {
+        const res = [];
+        const walk = (n) => {
+          for (const ch of n.children || []) {
+            if (sel === '[data-avatar-lookup]' && ch.dataset?.avatarLookup) res.push(ch);
+            walk(ch);
+          }
+        };
+        walk(this);
+        return res;
+      },
+      classList: {
+        add: (...names) => names.forEach((n) => classes.add(n)),
+        remove: (...names) => names.forEach((n) => classes.delete(n)),
+        toggle: (n, force) => (force === undefined ? (classes.has(n) ? classes.delete(n) : classes.add(n)) : (force ? classes.add(n) : classes.delete(n))),
+        contains: (n) => classes.has(n),
+      },
+    };
+    return node;
+  }
+
+  const ids = new Map();
+  const byId = (id) => {
+    if (!ids.has(id)) { const n = makeNode('div'); n.id = id; ids.set(id, n); }
+    return ids.get(id);
+  };
+  for (const id of ['page-assistant', 'assistantProposalsList', 'assistantMatterInspector', 'assistantEmptyInspector', 'inspectorEvidenceList', 'btnToggleTimelineAll']) byId(id);
+
+  const proposal = {
+    id: 'prop-avatars',
+    kind: 'reminder_todo',
+    status: 'pending',
+    title: '跟进客户合同',
+    summary: '跟踪各处会话头像渲染',
+    evidence: [
+      { id: 'e1', provider: 'wechat', chatId: 'wxid_cached', chatName: '老客户', sender: '老客户', timestamp: 1700000100, text: '已确认' },
+      { id: 'e2', provider: 'wechat', chatId: 'wxid_lazy', chatName: '新客户', sender: '新客户', timestamp: 1700000200, text: '待补充' },
+      { id: 'e3', provider: 'wechat', chatId: 'wxid_cached', chatName: '老客户', sender: '我', fromMe: true, timestamp: 1700000300, text: '收到' },
+      { id: 'e4', provider: 'wechat', chatId: '100@chatroom', chatName: '项目群', sender: '李四', timestamp: 1700000400, text: '我来安排' },
+      { id: 'e5', provider: 'whatsapp', chatId: '99@g.us', chatName: 'WA Group', sender: 'Alice', timestamp: 1700000500, text: 'Sure' },
+    ],
+    createdAt: 1700000100000,
+    updatedAt: 1700000500000,
+  };
+
+  const docObj = {
+    getElementById: (id) => byId(id),
+    createElement: (tag) => makeNode(tag),
+    createDocumentFragment: () => makeNode('fragment'),
+    addEventListener: () => {},
+  };
+  const windowObj = {
+    setAvatar(el, name, url, group = false) {
+      el.textContent = Array.from(String(name || '聊'))[0];
+      if (!group) delete el.dataset.avatarTone;
+      const urls = Array.isArray(url) ? url.filter(Boolean) : url ? [url] : [];
+      for (const u of urls) {
+        const img = makeNode('img');
+        img.src = u;
+        el.append(img);
+      }
+    },
+    lookupWxChatAvatar: (chatId) => (chatId === 'wxid_cached' ? [pngA] : null),
+    hydrateWxSearchAvatars: async (chatIds) => (chatIds.includes('wxid_lazy') ? { wxid_lazy: [pngB] } : {}),
+    bridge: {
+      assistantState: async () => ({ ok: true, proposals: [proposal], connectors: { connectors: {} }, traceState: {} }),
+      assistantMarkSeen: async () => ({ ok: true }),
+      wxStatus: async () => ({ connected: true, connectionId: 'conn-1' }),
+      wxProfile: async () => ({ ok: true, avatarUrl: pngSelf }),
+      wxGroupMembers: async () => ({ ok: true, members: [{ id: 'wxid_lisi', name: '李四' }] }),
+      wxMessageAvatars: async (_chatId, userIds) => ({ ok: true, avatars: userIds.includes('wxid_lisi') ? { wxid_lisi: pngGroup } : {} }),
+    },
+  };
+
+  vm.runInNewContext(source, { window: windowObj, document: docObj, globalThis: { window: windowObj }, setTimeout, clearTimeout });
+  await windowObj.refreshAssistantPage();
+  await new Promise(setImmediate);
+  await new Promise(setImmediate);
+
+  const collectByClass = (cls) => {
+    const out = [];
+    const walk = (node) => {
+      for (const ch of node.children || []) {
+        if (ch.classList?.contains(cls)) out.push(ch);
+        walk(ch);
+      }
+    };
+    walk(byId('inspectorEvidenceList'));
+    return out;
+  };
+  await new Promise(setImmediate);
+  const minis = collectByClass('timeline-stack-mini');
+  assert.equal(minis.length, 2);
+  assert.equal(minis[0].children.find((c) => c.tagName === 'IMG')?.src, pngB);
+  assert.equal(minis[1].children.find((c) => c.tagName === 'IMG')?.src, pngSelf);
+
+  byId('btnToggleTimelineAll').onclick();
+  await new Promise(setImmediate);
+  const faces = collectByClass('timeline-avatar-face');
+  assert.equal(faces.length, 5);
+  assert.equal(faces[0].children.find((c) => c.tagName === 'IMG')?.src, pngA);
+  assert.equal(faces[1].children.find((c) => c.tagName === 'IMG')?.src, pngB);
+  assert.equal(faces[2].children.find((c) => c.tagName === 'IMG')?.src, pngSelf);
+  assert.equal(faces[3].children.find((c) => c.tagName === 'IMG')?.src, pngGroup);
+  assert.ok(['0', '1', '2', '3', '4', '5'].includes(faces[4].dataset.avatarTone), 'fallback monogram retains data-avatar-tone even after window.setAvatar');
+});

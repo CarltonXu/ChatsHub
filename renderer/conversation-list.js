@@ -131,7 +131,7 @@ function renderConversationGroups(root, rows, { provider, activeId, query, total
       avatarWrap.className = 'chat-row-avatar-wrap'; badge.className = 'unread'; badge.hidden = true;
       avatarWrap.append(avatar, badge);
       avatar.className = 'chat-row-avatar'; avatar.setAttribute('aria-hidden', 'true');
-      setAvatar(avatar, name, row.avatarUrls || row.avatarUrl, row.isGroup, row.id);
+      setAvatar(avatar, name, row.avatarUrls || row.avatarUrl, row.isGroup, row.id, row.sessionKind || '');
       onAvatar?.(row,avatar,li,button);
       button.innerHTML = `<span class="chat-row-main"><span class="chat-row-top"><span class="chat-row-name">${escapeHtml(name)}</span><time class="chat-row-time">${escapeHtml(chatTime(row.lastMessageTime))}</time></span><span class="chat-row-bottom"><span class="chat-row-preview">${escapeHtml(prefix + preview)}</span></span></span>`;
       button.prepend(avatarWrap);

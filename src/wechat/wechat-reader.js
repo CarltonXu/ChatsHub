@@ -8,9 +8,9 @@ const metadata = new Set(['monitor-start','names', 'avatars', 'image-path', 'vid
 
 // Keep existing row IDs backward compatible while retaining exact 64-bit recall keys.
 function parseReaderJSON(text) {
-  if(!/"(?:server_id|serverId|svr_id|msg_svr_id|WCDB_CT_server_id)"\s*:\s*\d{16,}/.test(text))return JSON.parse(text);
+  if(!/"(?:server_id|serverId|svr_id|msg_svr_id|WCDB_CT_server_id)"\s*:\s*-?\d{16,}/.test(text))return JSON.parse(text);
   const exact=text.replace(/"(?:[^"\\]+|\\.)*"(?:\s*:\s*-?\d{16,}(?=\s*[,}]))?/g,token=>{
-    const match=/^"(?:server_id|serverId|svr_id|msg_svr_id|WCDB_CT_server_id)"\s*:\s*(\d{16,})$/.exec(token);
+    const match=/^"(?:server_id|serverId|svr_id|msg_svr_id|WCDB_CT_server_id)"\s*:\s*(-?\d{16,})$/.exec(token);
     return match?`${token},"chatsHubExactServerId":"${match[1]}"`:token;
   });
   return JSON.parse(exact);

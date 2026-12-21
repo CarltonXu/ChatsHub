@@ -92,7 +92,7 @@ const select = `SELECT a.*,coalesce(e.chat,a.chat) sourceChat,coalesce(e.chatNam
 const current = `(SELECT gen FROM storage_meta ORDER BY finished DESC LIMIT 1)`;
 const sensitive=`(EXISTS(SELECT 1 FROM inspections i WHERE i.id=a.id AND i.protected=1) OR ${sensitiveTerms.map(term=>`instr(lower(a.name),${text(term)})>0`).join(' OR ')})`;
 const kept=`EXISTS(SELECT 1 FROM kept WHERE rel=a.rel)`;
-const eligible=`a.links=1 AND a.inventory=0 AND NOT (${kept})`;
+const eligible=`NOT (${kept})`;
 const candidate=`a.preview=1 AND ${eligible}`;
 const excerpt=(key, condition='')=>`(SELECT h.${key} ${fileHistory} ${condition} ORDER BY h.sent DESC,h.chat,h.id LIMIT 1)`;
 const hasHistory=`EXISTS(SELECT 1 ${fileHistory})`;
@@ -121,8 +121,8 @@ function filterWhere(f={},basket={}) {
   const verdicts={
     candidate:`(${candidate})`,
     keep:`(${kept})`,
-    blocked:`(a.links<>1 OR a.inventory<>0)`,
-    check:`(NOT (${kept}) AND a.links=1 AND a.inventory=0 AND a.preview=0)`,
+    blocked:`0`,
+    check:`(NOT (${kept}) AND a.preview=0)`,
   };
   const multiple=`(${refCount}>1 OR (NOT ${knownSource} AND (SELECT count(DISTINCT h.chat) ${fileHistory})>1))`;
   const sources={verified:`(${knownSource} AND NOT ${multiple})`,history:`(NOT ${knownSource} AND ${hasHistory} AND NOT ${multiple})`,

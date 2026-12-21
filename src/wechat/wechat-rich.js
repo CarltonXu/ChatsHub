@@ -105,6 +105,23 @@ function parseRichMessage(type, xml, {app, subtype, tag, decode}) {
       cover:cover(tag(item,'cover')||tag(item,'cover_1_1'))});
     if(articles.length>=20)break;
   }
+  const tpl=tag(reader||xml,'template_detail');
+  if(!articles.length&&tpl){
+    const top=tag(tpl,'topline');
+    const topKey=read(tag(top,'key'),'word',120), topVal=read(tag(top,'value'),'word',240);
+    const tplTitle=read(tpl,'title',240)||read(reader,'title',240)||title||[topKey,topVal].filter(Boolean).join('：')||publisher||'服务通知';
+    const parts=[];
+    if(topKey&&topVal&&tplTitle!==`${topKey}：${topVal}`)parts.push(`${topKey}：${topVal}`);
+    for(const [,line] of tpl.matchAll(/<line\b[^>]*>([\s\S]*?)<\/line>/gi)){
+      const k=read(tag(line,'key'),'word',120), v=read(tag(line,'value'),'word',240);
+      if(k&&v)parts.push(`${k}：${v}`);
+      else if(v||k)parts.push(v||k);
+      if(parts.length>=8)break;
+    }
+    const op=read(tag(tpl,'op_content')||tag(xml,'op_item'),'word',240)||read(xml,'op_content',240);
+    if(op)parts.push(op);
+    return {kind:'notice',label:publisher||'服务通知',title:tplTitle,description:parts.join(' · ').slice(0,480)||description};
+  }
   if(!articles.length&&(title||webUrl)){
     articles.push({title:title||'链接',description,url:webUrl,cover:cover(tag(header,'thumburl')||tag(header,'cover'))});
   }

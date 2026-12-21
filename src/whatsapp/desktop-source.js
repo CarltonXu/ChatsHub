@@ -54,24 +54,30 @@ function createDesktopSource(filename = defaultDesktopPath()) {
       ? value.replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '').replace(/^\s*~\s*/, '').trim()
       : '';
     if (!name || /@[\w.]+$/i.test(name)) return null;
-    // Some Desktop builds serialize the push name as base64. Decode only when
-    // it actually round-trips as clean UTF-8 (so plain ASCII names like "Alex"
-    // or "Carlton1" are preserved instead of discarded). "IAA=" decodes blank.
-    const hasPadding = /=+$/.test(name);
-    if (/^[A-Za-z0-9+/]+={0,2}$/.test(name) && name.length % 4 === 0 && (hasPadding || name.length >= 8)) {
+    // Some Desktop builds serialize push/partner names as base64 or "+" + base64 protobufs.
+    // Decode only when it actually round-trips as clean UTF-8 without control characters;
+    // reject binary payloads (e.g. "+IAE=", "+CgAQguPA2AYY04C+2AY=").
+    const prefixedBase64 = name.startsWith('+');
+    const base64Body = prefixedBase64 ? name.slice(1) : name;
+    const hasPadding = /=+$/.test(base64Body);
+    if (/^[A-Za-z0-9+/]+={0,2}$/.test(base64Body) && (base64Body.length % 4 === 0 && (hasPadding || base64Body.length >= 8)
+      || (prefixedBase64 && base64Body.length >= 8 && /[0-9+/]/.test(base64Body)))) {
       try {
-        const rawBytes = Buffer.from(name, 'base64');
+        const rawBytes = Buffer.from(base64Body, 'base64');
         const decoded = rawBytes.toString('utf8');
         const cleaned = decoded.replace(/\0/g, '').trim();
-        const cleanUtf8 = rawBytes.toString('base64') === name
+        const canonical = rawBytes.toString('base64');
+        const matchesInput = canonical === base64Body || (!hasPadding && canonical.replace(/=+$/, '') === base64Body);
+        const cleanUtf8 = matchesInput
           && !decoded.includes('\uFFFD')
-          && !/[\u0001-\u0008\u000B-\u001F\u007F]/.test(decoded);
+          && !/[\u0000-\u001F\u007F]/.test(decoded);
         if (hasPadding) {
           return cleanUtf8 && isHumanNameText(cleaned) ? cleaned : null;
         }
         if (cleanUtf8 && /[\s\u0080-\uFFFF]/.test(cleaned) && isHumanNameText(cleaned)) {
           return cleaned;
         }
+        if (prefixedBase64 && !cleanUtf8 && /[0-9+/]/.test(base64Body)) return null;
       } catch { /* keep the raw value checks below */ }
     }
     return isHumanNameText(name) ? name : null;
@@ -89,7 +95,7 @@ function createDesktopSource(filename = defaultDesktopPath()) {
   const expandLookupKeys = (id) => {
     const raw = normalizeIdentity(id);
     if (!raw) return [];
-    const bare = raw.replace(/@(c\.us|s\.whatsapp\.net|lid)$/i, '');
+    const bare = raw.replace(/(?::\d+)?@(c\.us|s\.whatsapp\.net|lid)$/i, '');
     const digits = bare.replace(/^\+/, '');
     const seeds = new Set([raw, bare, `${bare}@c.us`, `${bare}@s.whatsapp.net`, `${bare}@lid`]);
     if (/^\d{4,20}$/.test(digits)) {
@@ -130,6 +136,29 @@ function createDesktopSource(filename = defaultDesktopPath()) {
       if (name && avatarPath) break;
     }
     return name || avatarPath ? { name, avatarPath } : null;
+  };
+  const lookupPhone = (id) => {
+    if (!id) return null;
+    const raw = normalizeIdentity(id);
+    const bare = raw.replace(/(?::\d+)?@(c\.us|s\.whatsapp\.net|lid)$/i, '');
+    const candidates = [];
+    for (const key of [raw, bare, `${bare}@lid`]) {
+      const linked = idAliases.get(key);
+      if (linked) candidates.push(...linked);
+    }
+    candidates.push(raw);
+    for (const key of candidates) {
+      const m = /^(\d{5,20})@(?:c\.us|s\.whatsapp\.net)$/i.exec(key);
+      if (m) return m[1];
+    }
+    return null;
+  };
+  const pickHumanName = (...values) => {
+    for (const val of values) {
+      const clean = humanName(val);
+      if (clean) return clean;
+    }
+    return null;
   };
   const resolveMediaFile = (value) => {
     if (!value || typeof value !== 'string') return null;
@@ -223,6 +252,12 @@ function createDesktopSource(filename = defaultDesktopPath()) {
     }).reverse();
   }
   function permissionError(){return Object.assign(new Error('没有权限读取本地数据库。请授权后重新检测，或选择你有权读取的副本。'),{code:'permission_denied'});}
+  async function queryFile(targetFile, sql) {
+    const { stdout } = await run(SQLITE_BIN, ['-batch', '-bail', '-readonly', '-json', ...sqliteInitArgs(), targetFile, `PRAGMA query_only=ON; ${sql}`], {
+      timeout: 8000, maxBuffer: 8 * 1024 * 1024,
+    });
+    return stdout.trim() ? JSON.parse(stdout) : [];
+  }
   async function query(sql) {
     const { stdout } = await run(SQLITE_BIN, ['-batch', '-bail', '-readonly', '-json', ...sqliteInitArgs(), filename, `PRAGMA query_only=ON; ${sql}`], {
       timeout: 12000, maxBuffer: 16 * 1024 * 1024,
@@ -236,14 +271,26 @@ function createDesktopSource(filename = defaultDesktopPath()) {
     return stdout.trim() ? JSON.parse(stdout) : [];
   }
   const timestamp = (n) => n == null || !Number.isFinite(Number(n)) ? null : Math.floor(Number(n) + epoch);
+  const memberCols = ['ZCONTACTNAME', 'ZDISPLAYNAME', 'ZNAME', 'ZFIRSTNAME', 'ZNICKNAME', 'ZPUSHNAME'];
+  const nameSelect = (alias, cols, prefix, list) => list.filter((k) => cols.has(k)).map((k, i) => `${alias}.${k} ${prefix}${i}`).join(', ');
+  const rowPickedName = (row, prefix, count = 10) => {
+    for (let i = 0; i < count; i++) {
+      const k = `${prefix}${i}`;
+      if (!Object.hasOwn(row, k)) break;
+      const clean = humanName(row[k]);
+      if (clean) return clean;
+    }
+    return null;
+  };
   function message(row,{localMedia=true}={}) {
     const ts = timestamp(row.date);
     const time = ts === null ? null : new Date(ts * 1000);
     const group = row.id.endsWith('@g.us');
     const senderId = row.memberId || (row.fromId !== row.id ? row.fromId : null) || (!group ? row.id : null);
     const person = lookupPerson(senderId);
-    const sender = humanName(person?.name) || humanName(row.memberName) || humanName(row.sender)
+    const sender = humanName(person?.name) || rowPickedName(row, 'memberNameCol') || humanName(row.memberName) || humanName(row.sender)
       || (!group ? humanName(row.name) : null);
+    const senderNumber = !sender && senderId ? lookupPhone(senderId) : null;
     const ext=path.extname(row.mediaPath||'').slice(1).toLowerCase();
     const type=row.messageType===8?'document':({1:'image',2:'video',3:'audio'})[row.messageType]||(Object.hasOwn(archiveMediaKinds,ext)?archiveMediaKinds[ext]:null)||(row.messageType||row.mediaPath?'media':'chat');
     const resolvedMedia = localMedia?resolveMediaFile(row.mediaPath):null;
@@ -294,16 +341,19 @@ function createDesktopSource(filename = defaultDesktopPath()) {
       quote = { sender: '引用', type: 'other', text: '原消息已不在本地记录中' };
     }
     return { id: String(row.mid), from: row.fromId || (row.own ? null : row.id), to: null,
-      fromMe: !!row.own, author: senderId, senderName: row.own ? '我' : sender,
+      fromMe: !!row.own, author: senderId, ...(senderNumber ? { senderNumber } : {}), senderName: row.own ? '我' : sender,
       avatarPath: row.own ? null : person?.avatarPath || row.memberAvatar || null,
       body: row.body || '', hasMedia: type !== 'chat', type, mediaPath: localMedia?row.mediaPath||null:null, mediaUrl, timestamp: ts,
       ...(quote ? { quote } : {}),
       mentions, time: time && Number.isFinite(time.valueOf()) ? time.toISOString() : null };
   }
+  function chatName(row) {
+    return humanName(row.name) || humanName(contactNames.get(row.id)) || lookupPerson(row.id)?.name || row.id;
+  }
   function summary(row) {
     const unreadCount = row.unread == null ? null : Number(row.unread);
     const lastMessage = row.mid == null ? null : message(row);
-    return { id: row.id, name: row.name || row.id, isGroup: row.id.endsWith('@g.us'),
+    return { id: row.id, name: chatName(row), isGroup: row.id.endsWith('@g.us'),
       ...(Number.isSafeInteger(unreadCount) && unreadCount >= 0 ? { unreadCount } : {}),
       avatarPath: row.chatAvatar || lookupPerson(row.id)?.avatarPath || null, lastMessageTime: timestamp(row.date), lastMessage,
       ...(lastMessage ? { lastMessageId: lastMessage.id } : {}) };
@@ -323,16 +373,16 @@ function createDesktopSource(filename = defaultDesktopPath()) {
     ? 'LEFT JOIN ZWAGROUPINFO gi ON gi.ZCHATSESSION=s.Z_PK' : '';
   const messageFields = () => `m.Z_PK mid, m.ZTEXT body, m.ZMESSAGEDATE date, ${ref('m', pick(columns, ['ZPUSHNAME']))} sender,
     ${ref('m', pick(columns, ['ZISFROMME']))} own, ${ref('m', pick(columns, ['ZFROMJID']))} fromId,
-    ${memberJoin() ? ref('g', pick(members, ['ZMEMBERJID', 'ZJID', 'ZMEMBERLID', 'ZLID'])) : 'NULL'} memberId,
-    ${memberJoin() ? coalesceRef('g', members, ['ZCONTACTNAME', 'ZDISPLAYNAME', 'ZNAME', 'ZFIRSTNAME', 'ZNICKNAME', 'ZPUSHNAME']) : 'NULL'} memberName,
+    ${memberJoin() ? coalesceRef('g', members, ['ZMEMBERJID', 'ZJID', 'ZMEMBERLID', 'ZLID']) : 'NULL'} memberId,
+    ${memberJoin() && nameSelect('g', members, 'memberNameCol', memberCols) ? nameSelect('g', members, 'memberNameCol', memberCols) : 'NULL memberName'},
     ${memberJoin() ? ref('g', avatarField(members)) : 'NULL'} memberAvatar,
     ${ref('m', pick(columns, ['ZMESSAGETYPE']))} messageType,
     ${mediaJoin() ? `COALESCE(${ref('mi',pick(mediaColumns,['ZMEDIALOCALPATH']))}, ${ref('mi',pick(mediaColumns,['ZTHUMBNAILLOCALPATH']))})` : 'NULL'} mediaPath${parentCol() ? `,
     m.${parentCol()} parentRef, pm.Z_PK parentMid, pm.ZTEXT parentBody, pm.ZMESSAGEDATE parentDate,
     ${ref('pm', pick(columns, ['ZPUSHNAME']))} parentSender, ${ref('pm', pick(columns, ['ZISFROMME']))} parentOwn,
     ${ref('pm', pick(columns, ['ZFROMJID']))} parentFromId, ${ref('pm', pick(columns, ['ZMESSAGETYPE']))} parentMessageType,
-    ${memberJoin() ? ref('pg', pick(members, ['ZMEMBERJID', 'ZJID', 'ZMEMBERLID', 'ZLID'])) : 'NULL'} parentMemberId,
-    ${memberJoin() ? coalesceRef('pg', members, ['ZCONTACTNAME', 'ZDISPLAYNAME', 'ZNAME', 'ZFIRSTNAME', 'ZNICKNAME', 'ZPUSHNAME']) : 'NULL'} parentMemberName,
+    ${memberJoin() ? coalesceRef('pg', members, ['ZMEMBERJID', 'ZJID', 'ZMEMBERLID', 'ZLID']) : 'NULL'} parentMemberId,
+    ${memberJoin() ? coalesceRef('pg', members, memberCols) : 'NULL'} parentMemberName,
     ${mediaColumns.has('ZMESSAGE') ? `(SELECT COALESCE(${ref('px',pick(mediaColumns,['ZMEDIALOCALPATH']))},${ref('px',pick(mediaColumns,['ZTHUMBNAILLOCALPATH']))}) FROM ZWAMEDIAITEM px WHERE px.ZMESSAGE=pm.Z_PK ORDER BY px.Z_PK LIMIT 1)` : 'NULL'} parentMediaPath,
     ${mediaColumns.has('ZMESSAGE') && mediaColumns.has('ZTHUMBNAILLOCALPATH') ? '(SELECT px.ZTHUMBNAILLOCALPATH FROM ZWAMEDIAITEM px WHERE px.ZMESSAGE=pm.Z_PK ORDER BY px.Z_PK LIMIT 1)' : 'NULL'} parentThumbPath,
     ${mediaColumns.has('ZMESSAGE') && mediaColumns.has('ZTITLE') ? '(SELECT px.ZTITLE FROM ZWAMEDIAITEM px WHERE px.ZMESSAGE=pm.Z_PK ORDER BY px.Z_PK LIMIT 1)' : 'NULL'} parentMediaTitle` : ''}`;
@@ -428,28 +478,63 @@ function createDesktopSource(filename = defaultDesktopPath()) {
           }
         } catch { /* optional mapping tables */ }
       }
+      const identityNameCols = ['ZCONTACTNAME', 'ZFULLNAME', 'ZDISPLAYNAME', 'ZNAME', 'ZPARTNERNAME', 'ZFIRSTNAME', 'ZNICKNAME', 'ZSHORTNAME', 'ZPUSHNAME'];
       for (const [table, ids] of identityTables) {
         try {
           const cols = await colsOf(table);
           const id = pick(cols, ids);
           if (!id) continue;
-          const nameExpr = coalesceRef('p', cols, ['ZCONTACTNAME', 'ZFULLNAME', 'ZDISPLAYNAME', 'ZNAME', 'ZPARTNERNAME', 'ZFIRSTNAME', 'ZNICKNAME', 'ZSHORTNAME', 'ZPUSHNAME']);
+          const nameSelectList = nameSelect('p', cols, 'nc', identityNameCols);
           const photo = avatarField(cols) || (table === 'ZWAPROFILEPICTUREITEM' ? pick(cols, ['ZPATH', 'ZLOCALPATH']) : null);
           const self = pick(cols, ['ZISME', 'ZISSELF', 'ZISSELFCHAT']);
-          const rows = await query(`SELECT p.${id} id, ${nameExpr} name, ${ref('p', photo)} avatarPath, ${ref('p', self)} own FROM ${table} p WHERE p.${id} IS NOT NULL LIMIT 20000;`);
+          const rows = await query(`SELECT p.${id} id, ${nameSelectList || 'NULL nc0'}, ${ref('p', photo)} avatarPath, ${ref('p', self)} own FROM ${table} p WHERE p.${id} IS NOT NULL LIMIT 20000;`);
           for (const row of rows) {
+            const resolved = rowPickedName(row, 'nc', identityNameCols.length);
             if(['ZWACONTACT','ZWAPROFILEPUSHNAME'].includes(table)){
-              const display=humanName(row.name);
-              if(display&&typeof row.id==='string'&&!contactNames.has(row.id))contactNames.set(row.id,display);
+              if(resolved&&typeof row.id==='string'&&!contactNames.has(row.id))contactNames.set(row.id,resolved);
             }
             const previous = people.get(row.id);
-            people.set(row.id, { name: humanName(row.name) || previous?.name, avatarPath: row.avatarPath || previous?.avatarPath });
+            people.set(row.id, { name: resolved || previous?.name, avatarPath: row.avatarPath || previous?.avatarPath });
             if (row.own === 1 && typeof row.id === 'string' && /@(c\.us|s\.whatsapp\.net|lid)$/.test(row.id)) {
               account = { wid: row.id };
             }
           }
         } catch { /* Optional profile tables differ across Desktop builds. */ }
       }
+      // Sibling ContactsV2.sqlite carries macOS Address Book contact names and LID/WhatsApp ID links.
+      const contactsDb = path.join(root, 'ContactsV2.sqlite');
+      try {
+        const stat = await fs.stat(contactsDb);
+        if (stat.isFile()) {
+          const abCols = new Set((await queryFile(contactsDb, "PRAGMA table_info('ZWAADDRESSBOOKCONTACT');")).map((r) => r.name));
+          if (abCols.size) {
+            const abNameCols = ['ZFULLNAME', 'ZBUSINESSNAME', 'ZHIGHLIGHTEDNAME', 'ZGIVENNAME', 'ZLASTNAME'];
+            const abIdCols = ['ZLID', 'ZWHATSAPPID', 'ZIDENTIFIER', 'ZPHONENUMBER', 'ZUSERNAME'].filter((k) => abCols.has(k));
+            const abSelect = [...abIdCols, ...abNameCols.filter((k) => abCols.has(k))].map((k) => `c.${k}`).join(', ');
+            if (abSelect) {
+              const abRows = await queryFile(contactsDb, `SELECT ${abSelect} FROM ZWAADDRESSBOOKCONTACT c LIMIT 20000;`);
+              for (const row of abRows) {
+                const full = pickHumanName(row.ZFULLNAME, [row.ZGIVENNAME, row.ZLASTNAME].filter(Boolean).join(' '), row.ZBUSINESSNAME, row.ZHIGHLIGHTEDNAME);
+                const rawLid = normalizeIdentity(row.ZLID);
+                const lidId = rawLid ? (/^\d{4,25}$/.test(rawLid) ? `${rawLid}@lid` : rawLid) : '';
+                const rawWa = normalizeIdentity(row.ZWHATSAPPID || row.ZIDENTIFIER);
+                const waDigits = rawWa.replace(/^\+/, '').replace(/@(c\.us|s\.whatsapp\.net|lid)$/i, '');
+                const waId = rawWa ? (/^\d{4,20}$/.test(waDigits) && !/@/.test(rawWa) ? `${waDigits}@s.whatsapp.net` : rawWa) : '';
+                const rawPn = normalizeIdentity(row.ZPHONENUMBER).replace(/^\+/, '').replace(/\D/g, '');
+                if (lidId && waId) linkAlias(lidId, waId);
+                if (lidId && /^\d{4,20}$/.test(rawPn)) { linkAlias(lidId, `${rawPn}@s.whatsapp.net`); linkAlias(lidId, `${rawPn}@c.us`); }
+                if (full) {
+                  for (const key of [lidId, waId, ...( /^\d{4,20}$/.test(rawPn) ? [`${rawPn}@s.whatsapp.net`, `${rawPn}@c.us`] : [])].filter(Boolean)) {
+                    if (!contactNames.has(key)) contactNames.set(key, full);
+                    const prev = people.get(key);
+                    if (!prev?.name) people.set(key, { name: full, avatarPath: prev?.avatarPath });
+                  }
+                }
+              }
+            }
+          }
+        }
+      } catch { /* ContactsV2.sqlite is optional. */ }
       if (account) {
         const info = people.get(account.wid);
         [account] = await avatars([{ ...account, pushname: info?.name || null, avatarPath: info?.avatarPath }]);
@@ -473,13 +558,14 @@ function createDesktopSource(filename = defaultDesktopPath()) {
       const [chat]=await query(`SELECT s.Z_PK pk FROM ZWACHATSESSION s WHERE ${visible} AND s.ZCONTACTJID=${quote(chatId)} LIMIT 1;`);
       if(!chat)return {ok:false,error:'chat_not_found'};
       if(!Number.isSafeInteger(chat.pk))return {ok:false,error:'group_snapshot_unavailable'};
-      const jid=pick(members,['ZMEMBERJID','ZJID','ZMEMBERLID','ZLID']);
-      const nameExpr=coalesceRef('g',members,['ZCONTACTNAME','ZDISPLAYNAME','ZNAME','ZFIRSTNAME','ZNICKNAME','ZPUSHNAME']);
+      const jidExpr = coalesceRef('g', members, ['ZMEMBERJID', 'ZJID', 'ZMEMBERLID', 'ZLID']);
+      const gmCols = ['ZCONTACTNAME', 'ZDISPLAYNAME', 'ZNAME', 'ZFIRSTNAME', 'ZNICKNAME', 'ZPUSHNAME'];
+      const gmSelect = nameSelect('g', members, 'gn', gmCols);
       const active=members.has('ZISACTIVE')?' AND g.ZISACTIVE=1':'';
       // Only use explicit roster rows for this conversation, not past senders.
-      const rows=await query(`SELECT g.${jid} id,${nameExpr} name FROM ZWAGROUPMEMBER g WHERE g.ZCHATSESSION=${chat.pk}${active} LIMIT 10001;`);
+      const rows=await query(`SELECT ${jidExpr} id,${gmSelect || 'NULL gn0'} FROM ZWAGROUPMEMBER g WHERE g.ZCHATSESSION=${chat.pk}${active} LIMIT 10001;`);
       if(rows.length>10000)return {ok:false,error:'group_snapshot_unavailable'};
-      const roster=normalizeMembers(rows.map(({id,name})=>({id,name:humanName(name)||lookupPerson(id)?.name})));
+      const roster=normalizeMembers(rows.map((r)=>({id:r.id,name:rowPickedName(r,'gn',gmCols.length)||lookupPerson(r.id)?.name})));
       if(!roster.length)return {ok:false,error:'group_snapshot_unavailable'};
       return {ok:true,scope:members.has('ZISACTIVE')?'desktop_active_group_roster':'desktop_group_roster',members:roster};
     },
@@ -491,8 +577,8 @@ function createDesktopSource(filename = defaultDesktopPath()) {
           FROM ZWACHATSESSION s LEFT JOIN ZWAMESSAGE m ON m.Z_PK=(SELECT x.Z_PK FROM ZWAMESSAGE x WHERE x.ZCHATSESSION=s.Z_PK ORDER BY x.ZMESSAGEDATE DESC,x.Z_PK DESC LIMIT 1)
           WHERE ${visible} ORDER BY date DESC,s.Z_PK DESC ${limitClause};`);
         return result({count:rows.length,total:rows[0]?.total||0,chats:rows.map(row=>{
-          const nickname=contactNames.get(row.id)||lookupPerson(row.id)?.name;
-          return {id:row.id,name:row.name||nickname||row.id,...(nickname?{nickname}:{}),isGroup:row.id.endsWith('@g.us'),lastMessageTime:timestamp(row.date)};
+          const nickname=humanName(contactNames.get(row.id))||lookupPerson(row.id)?.name;
+          return {id:row.id,name:chatName(row),...(nickname?{nickname}:{}),isGroup:row.id.endsWith('@g.us'),lastMessageTime:timestamp(row.date)};
         })});
       }
       const unread = ref('s', pick(sessions, ['ZUNREADCOUNT', 'ZUNREADMESSAGECOUNT']));
@@ -517,7 +603,7 @@ function createDesktopSource(filename = defaultDesktopPath()) {
       const max = limit === 'all' ? 5000 : countLimit(limit, 500);
       const rows = await query(`SELECT s.ZCONTACTJID id, s.ZPARTNERNAME name, ${messageFields()} FROM ZWAMESSAGE m JOIN ZWACHATSESSION s ON s.Z_PK=m.ZCHATSESSION
         ${mediaJoin()} ${memberJoin()} ${parentJoin()} WHERE s.ZCONTACTJID=${quote(chatId)}${Number.isSafeInteger(range.from)&&range.from>0?` AND m.ZMESSAGEDATE>=${range.from-epoch}`:''}${Number.isSafeInteger(range.until)&&range.until>0?` AND m.ZMESSAGEDATE<${range.until-epoch}`:''}${apiPage?' GROUP BY m.Z_PK':''} ORDER BY m.ZMESSAGEDATE DESC, m.Z_PK DESC LIMIT ${max + 1} OFFSET ${offset};`);
-      if (apiPage) return result({ chat: {id:chat.id,name:chat.name,isGroup:chat.id.endsWith('@g.us')}, coverage:'desktop_database',
+      if (apiPage) return result({ chat: {id:chat.id,name:chatName(chat),isGroup:chat.id.endsWith('@g.us')}, coverage:'desktop_database',
         nextOffset:rows.length > max ? offset+max : null, complete:rows.length <= max,
         messages:rows.slice(0,max).reverse().map(row=>message(row,{localMedia:false})) });
       if (recentOnly) return result({ complete:rows.length<=max, messages:rows.slice(0,max).reverse().map(row=>{const {avatarPath,...item}=message(row);return item;}) });
@@ -662,7 +748,7 @@ function createDesktopSource(filename = defaultDesktopPath()) {
       const rows = await query(`SELECT s.ZCONTACTJID id, s.ZPARTNERNAME name, COUNT(*) OVER() total FROM ZWACHATSESSION s
         WHERE ${visible} AND (instr(lower(COALESCE(s.ZPARTNERNAME,'')),lower(${quote(q)}))>0 OR instr(s.ZCONTACTJID,${quote(q)})>0 OR ${quote(q)}='')
         ORDER BY s.ZPARTNERNAME, s.Z_PK LIMIT ${countLimit(limit, 500)};`);
-      return result({ count: rows.length, total: rows[0]?.total || 0, scope: 'chat_participants', contacts: rows.map((r) => ({ id: r.id, name: r.name || r.id, number: null, isGroup: r.id.endsWith('@g.us'), isMyContact: null })) });
+      return result({ count: rows.length, total: rows[0]?.total || 0, scope: 'chat_participants', contacts: rows.map((r) => ({ id: r.id, name: chatName(r), number: null, isGroup: r.id.endsWith('@g.us'), isMyContact: null })) });
     },
     async workspaceSearch(f, page) {
       const needle=quote(f.q);
@@ -692,7 +778,7 @@ function createDesktopSource(filename = defaultDesktopPath()) {
       const hits = rows.flatMap((row) => {
         const { avatarPath, mediaPath, mediaUrl, ...item } = message(row);
         if (f.sender && !String(item.senderName || item.author || '').toLowerCase().includes(f.sender.toLowerCase())) return [];
-        return [{ chat: { id: row.id, name: row.name || row.id, isGroup: row.id.endsWith('@g.us') }, message: item }];
+        return [{ chat: { id: row.id, name: chatName(row), isGroup: row.id.endsWith('@g.us') }, message: item }];
       });
       return { hits: hits.slice(0, limit), more: hits.length > limit || (f.sender && rows.length > 5000) };
     },

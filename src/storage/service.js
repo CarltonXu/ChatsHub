@@ -257,10 +257,9 @@ function createStorageService({home,helper,connection,dialog,shell,window,videos
   const previewErrors=['invalid_preview','image_key_required','image_key_invalid','image_format','image_wxgf','preview_too_large'];
   const needsBackup=state=>state==='needs_backup'||state==='backup_failed';
   const readyToTrash=state=>['preview','backed','no_backup'].includes(state);
+  const canTrashItem=state=>readyToTrash(state)||needsBackup(state);
   async function rationale(s,row,quick=false){
     if(row.kept)return 'kept';
-    if(row.links!==1)return 'hardlink';
-    if(row.inventory)return 'unknown_format';
     if(row.fingerprint.split(':',1)[0]!==s.holdDevice)return 'different_volume';
     if(quick)return row.preview&&!s.previewFailures.has(row.id)?'preview':'needs_backup';
     let fd;
@@ -383,12 +382,12 @@ function createStorageService({home,helper,connection,dialog,shell,window,videos
   const nativeStatus=(reply)=>{if(reply!=='ok')fail(/^[a-z_]+$/.test(reply)?reply:'move_failed');};
   async function trash(s,action){
     return lock(async()=>{
-      const p=take(s,action.token), targets=p.items.filter(i=>readyToTrash(i.state));
+      const p=take(s,action.token), targets=p.items.filter(i=>canTrashItem(i.state));
       if(!targets.length)fail('nothing_ready');
       check(s);
       const size=targets.reduce((sum,{row})=>sum+row.size,0);
       const notReady=p.items.length-targets.length;
-      const noBackup=targets.filter(item=>item.state==='no_backup').length;
+      const noBackup=targets.filter(item=>item.state==='no_backup'||needsBackup(item.state)).length;
       const detail=[`约 ${(size/1024**2).toFixed(1)} MB。${notReady?`另有 ${notReady} 项不会处理。`:''}`,
         ...(noBackup?[`其中 ${noBackup} 项已选择不备份。清空系统废纸篓后，ChatsHub 无法恢复这些文件。`]:[]),
         '附件移走后可能无法在微信内再次打开。'].join('\n');
@@ -428,18 +427,16 @@ function createStorageService({home,helper,connection,dialog,shell,window,videos
           const now=rechecked.get(row.id);
           if(!now||now.gen!==row.gen)fail('file_changed');
           if(now.kept)fail('kept');
-          if(now.links!==1)fail('hardlink');
-          if(now.inventory)fail('unknown_format');
           step='file';fd=await openChecked(s.root,row);
           if(item.backup){
             step='backup';const {raw,digest,portable,portableHash}=item.backup;
             try{
               if(await hashPath(raw)!==digest||portable&&await hashPath(portable)!==portableHash||await hashHandle(fd,()=>!isLive(s))!==digest)fail('backup_verify');
             }catch(e){check(s);s.backups.delete(row.id);fail('backup_verify');}
-          }else if(item.state!=='no_backup'){
+          }else if(item.state==='preview'){
             step='preview';if(!classify(row.rel)?.preview)fail('needs_backup');
             try{await picture(s,fd,row);}
-            catch(e){if(!previewErrors.includes(e.code||e.message))throw e;s.previewFailures.add(row.id);fail('needs_backup');}
+            catch(e){if(!previewErrors.includes(e.code||e.message))throw e;s.previewFailures.add(row.id);}
           }
           step='file';await same(fd,row);check(s);
           step='journal';cap=token();stageDir=path.join(s.hold,cap);await fs.mkdir(stageDir,{mode:0o700});stage=path.join(stageDir,row.name);journal=path.join(s.hold,cap+'.json');

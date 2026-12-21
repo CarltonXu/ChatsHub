@@ -198,6 +198,140 @@ static char *json_string(const char *value) {
   return result;
 }
 
+static int safe_sql_ident(const char *s) {
+  if (!s || !*s || strlen(s) > 64) return 0;
+  for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+    if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') || *p == '_')) return 0;
+  }
+  return 1;
+}
+
+static size_t extract_json_field_values(const char *json, const char *key, char out[][65], size_t max_items) {
+  if (!json || !key || !max_items) return 0;
+  char needle[80];
+  snprintf(needle, sizeof(needle), "\"%s\":\"", key);
+  size_t count = 0, nlen = strlen(needle);
+  const char *p = json;
+  while (count < max_items && (p = strstr(p, needle)) != NULL) {
+    p += nlen;
+    const char *end = strchr(p, '"');
+    if (!end) break;
+    size_t len = (size_t)(end - p);
+    if (len > 0 && len <= 64) {
+      char buf[65];
+      memcpy(buf, p, len);
+      buf[len] = '\0';
+      if (safe_sql_ident(buf)) {
+        memcpy(out[count], buf, len + 1);
+        count++;
+      }
+    }
+    p = end + 1;
+  }
+  return count;
+}
+
+static const char *pick_ident(char cols[][65], size_t n, const char *const *candidates, size_t ccount) {
+  for (size_t c = 0; c < ccount; c++) {
+    for (size_t i = 0; i < n; i++) {
+      if (!strcmp(cols[i], candidates[c])) return cols[i];
+    }
+  }
+  return NULL;
+}
+
+static int query_voice_shard(exec_read_query query, release_string release, int64_t handle,
+                             const char *db_path, const char *chat_hex,
+                             int32_t create_time, int32_t local_id, int64_t server_id,
+                             int window, char **json_out) {
+  char match[160], sql[1800];
+  if (server_id) snprintf(match, sizeof(match), "v.svr_id=%" PRId64, server_id);
+  else if (window && local_id > 0 && create_time > 0) {
+    int32_t lo = create_time > 2 ? create_time - 2 : 1;
+    int32_t hi = create_time <= INT32_MAX - 2 ? create_time + 2 : INT32_MAX;
+    snprintf(match, sizeof(match), "v.local_id=%d AND v.create_time BETWEEN %d AND %d", local_id, lo, hi);
+  } else snprintf(match, sizeof(match), "v.local_id=%d AND v.create_time=%d", local_id, create_time);
+  snprintf(sql, sizeof(sql),
+           "SELECT hex(v.voice_data) AS hex FROM VoiceInfo v JOIN Name2Id n ON n.rowid=v.chat_name_id "
+           "WHERE n.user_name=CAST(X'%s' AS TEXT) AND %s AND length(v.voice_data) BETWEEN 1 AND 1048576 LIMIT 2",
+           chat_hex, match);
+  int rc = query(handle, "message", db_path, sql, json_out);
+  if (rc == 0) return 0;
+  if (*json_out) { release(*json_out); *json_out = NULL; }
+
+  char *tables_json = NULL;
+  if (query(handle, "message", db_path,
+            "SELECT name FROM sqlite_master WHERE type='table' AND (name LIKE 'VoiceInfo%' OR name LIKE 'Name2Id%') ORDER BY name DESC LIMIT 16",
+            &tables_json) != 0 || !tables_json) {
+    if (tables_json) release(tables_json);
+    return -1;
+  }
+  char tables[16][65];
+  size_t tcount = extract_json_field_values(tables_json, "name", tables, 16);
+  release(tables_json);
+
+  const char *voice_tbl = NULL, *name_tbl = NULL;
+  for (size_t i = 0; i < tcount; i++) {
+    if (!voice_tbl && !strncmp(tables[i], "VoiceInfo", 9)) voice_tbl = tables[i];
+    if (!name_tbl && !strncmp(tables[i], "Name2Id", 7)) name_tbl = tables[i];
+  }
+  if (!voice_tbl) return -1;
+
+  char pragma_sql[128], *cols_json = NULL;
+  snprintf(pragma_sql, sizeof(pragma_sql), "PRAGMA table_info(\"%s\")", voice_tbl);
+  if (query(handle, "message", db_path, pragma_sql, &cols_json) != 0 || !cols_json) {
+    if (cols_json) release(cols_json);
+    return -1;
+  }
+  char vcols[32][65];
+  size_t vcount = extract_json_field_values(cols_json, "name", vcols, 32);
+  release(cols_json);
+
+  static const char *const kVoiceCols[] = { "voice_data", "voicebuffer", "voice_buf", "voice", "data", "buffer" };
+  static const char *const kChatIdCols[] = { "chat_name_id", "chatname_id", "chat_nameid", "talker_id" };
+  static const char *const kChatTextCols[] = { "session_id", "username", "talker", "chat_name" };
+  static const char *const kSvrCols[] = { "svr_id", "server_id", "msg_svr_id", "svrid" };
+  static const char *const kLocalCols[] = { "local_id", "localId", "message_local_id", "msg_local_id" };
+  static const char *const kTimeCols[] = { "create_time", "createTime", "msg_time", "time" };
+
+  const char *v_data = pick_ident(vcols, vcount, kVoiceCols, sizeof(kVoiceCols) / sizeof(kVoiceCols[0]));
+  const char *v_chat_id = pick_ident(vcols, vcount, kChatIdCols, sizeof(kChatIdCols) / sizeof(kChatIdCols[0]));
+  const char *v_chat_text = pick_ident(vcols, vcount, kChatTextCols, sizeof(kChatTextCols) / sizeof(kChatTextCols[0]));
+  const char *v_svr = pick_ident(vcols, vcount, kSvrCols, sizeof(kSvrCols) / sizeof(kSvrCols[0]));
+  const char *v_local = pick_ident(vcols, vcount, kLocalCols, sizeof(kLocalCols) / sizeof(kLocalCols[0]));
+  const char *v_time = pick_ident(vcols, vcount, kTimeCols, sizeof(kTimeCols) / sizeof(kTimeCols[0]));
+  if (!v_data) return -1;
+
+  if (server_id) {
+    if (!v_svr) { *json_out = NULL; return -1; }
+    snprintf(match, sizeof(match), "v.\"%s\"=%" PRId64, v_svr, server_id);
+  } else {
+    if (!v_local || !v_time || local_id <= 0 || create_time <= 0) return -1;
+    if (window) {
+      int32_t lo = create_time > 2 ? create_time - 2 : 1;
+      int32_t hi = create_time <= INT32_MAX - 2 ? create_time + 2 : INT32_MAX;
+      snprintf(match, sizeof(match), "v.\"%s\"=%d AND v.\"%s\" BETWEEN %d AND %d", v_local, local_id, v_time, lo, hi);
+    } else {
+      snprintf(match, sizeof(match), "v.\"%s\"=%d AND v.\"%s\"=%d", v_local, local_id, v_time, create_time);
+    }
+  }
+
+  if (v_chat_id && name_tbl) {
+    snprintf(sql, sizeof(sql),
+             "SELECT hex(v.\"%s\") AS hex FROM \"%s\" v JOIN \"%s\" n ON n.rowid=v.\"%s\" "
+             "WHERE n.user_name=CAST(X'%s' AS TEXT) AND %s AND length(v.\"%s\") BETWEEN 1 AND 1048576 LIMIT 2",
+             v_data, voice_tbl, name_tbl, v_chat_id, chat_hex, match, v_data);
+  } else if (v_chat_text) {
+    snprintf(sql, sizeof(sql),
+             "SELECT hex(v.\"%s\") AS hex FROM \"%s\" v "
+             "WHERE v.\"%s\"=CAST(X'%s' AS TEXT) AND %s AND length(v.\"%s\") BETWEEN 1 AND 1048576 LIMIT 2",
+             v_data, voice_tbl, v_chat_text, chat_hex, match, v_data);
+  } else {
+    return -1;
+  }
+  return query(handle, "message", db_path, sql, json_out);
+}
+
 static int dispatch(void *lib, int64_t handle, sessions list, messages read,
                     open_message_cursor open_cursor, fetch_message_batch fetch_batch,
                     close_message_cursor close_cursor, release_string release,
@@ -307,7 +441,7 @@ static int dispatch(void *lib, int64_t handle, sessions list, messages read,
     if (open_cursor && fetch_batch && close_cursor && read_messages_with_cursor(handle, id, limit, offset, begin, end, forward, open_cursor, fetch_batch, close_cursor, release, &json)) { rc = 0; json_owned = 1; }
     else rc = !ranged && read ? read(handle, id, limit, offset, &json) : -1;
   }
-  else if ((!strcmp(action,"voice") || !strcmp(action,"voice-shard")) && extra && *extra) {
+  else if ((!strcmp(action,"voice") || !strcmp(action,"voice-shard") || !strcmp(action,"voice-shard-window")) && extra && *extra) {
     errno=0;
     char *end=NULL;
     int64_t server=strtoll(extra,&end,10);
@@ -324,14 +458,85 @@ static int dispatch(void *lib, int64_t handle, sessions list, messages read,
           }
         }
         if(hex)release(hex);
-      } else if (!strcmp(action,"voice-shard") && *end==':' && absolute_shard_path(end+1)) {
+      } else if ((!strcmp(action,"voice-shard") || !strcmp(action,"voice-shard-window")) && *end==':' && absolute_shard_path(end+1)) {
         exec_read_query query=(exec_read_query)dlsym(lib,"wcdb_exec_query");
-        char chat[1025], match[128], sql[1650];
+        char chat[1025];
         for(size_t i=0;i<strlen(id);i++)snprintf(chat+2*i,3,"%02x",(unsigned char)id[i]);
-        if(server)snprintf(match,sizeof(match),"v.svr_id=%" PRId64,server);
-        else snprintf(match,sizeof(match),"v.local_id=%d AND v.create_time=%d",offset,limit);
-        snprintf(sql,sizeof(sql),"SELECT hex(v.voice_data) AS hex FROM VoiceInfo v JOIN Name2Id n ON n.rowid=v.chat_name_id WHERE n.user_name=CAST(X'%s' AS TEXT) AND %s AND length(v.voice_data) BETWEEN 1 AND 1048576 LIMIT 2",chat,match);
-        if(query)rc=query(handle,"message",end+1,sql,&json);
+        int win=!strcmp(action,"voice-shard-window");
+        if(query)rc=query_voice_shard(query,release,handle,end+1,chat,limit,offset,server,win,&json);
+      }
+    }
+  }
+  else if (!strcmp(action, "folder-gh-contacts") && extra && *extra && absolute_shard_path(extra)) {
+    exec_read_query query = (exec_read_query)dlsym(lib, "wcdb_exec_query");
+    rc = -1;
+    if (query) {
+      rc = query(handle, "contact", extra,
+                 "SELECT username, nick_name, remark, verify_flag, local_type FROM contact WHERE username LIKE 'gh\\_%' ESCAPE '\\' LIMIT 5000",
+                 &json);
+      if (rc != 0) {
+        if (json) { release(json); json = NULL; }
+        rc = query(handle, "contact", extra,
+                   "SELECT username, nick_name, remark FROM contact WHERE username LIKE 'gh\\_%' ESCAPE '\\' LIMIT 5000",
+                   &json);
+      }
+    }
+  }
+  else if (!strcmp(action, "folder-message-names") && extra && *extra && absolute_shard_path(extra)) {
+    exec_read_query query = (exec_read_query)dlsym(lib, "wcdb_exec_query");
+    rc = -1;
+    if (query) {
+      rc = query(handle, "message", extra,
+                 "SELECT user_name FROM Name2Id WHERE user_name LIKE 'gh\\_%' ESCAPE '\\' OR user_name LIKE '%@chatroom' OR user_name LIKE '%notif%' OR user_name LIKE '%brand%' LIMIT 5000",
+                 &json);
+    }
+  }
+  else if (!strcmp(action, "folder-gh-latest") && id && *id && extra && *extra && absolute_shard_path(extra)) {
+    exec_read_query query = (exec_read_query)dlsym(lib, "wcdb_exec_query");
+    rc = -1;
+    if (query) {
+      char *tables_json = NULL;
+      if (query(handle, "message", extra,
+                "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'Msg\\_%' ESCAPE '\\' LIMIT 5000",
+                &tables_json) == 0 && tables_json) {
+        char *sql = NULL;
+        size_t sql_len = 0, sql_cap = 0, added = 0;
+        const char *p = id;
+        while (*p && added < 60) {
+          while (*p == ',') p++;
+          if (!*p) break;
+          const char *comma = strchr(p, ',');
+          size_t len = comma ? (size_t)(comma - p) : strlen(p);
+          if (len == 32) {
+            int hex_ok = 1;
+            char tbl[40];
+            memcpy(tbl, "\"Msg_", 5);
+            for (size_t i = 0; i < 32; i++) {
+              char c = p[i];
+              if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) { hex_ok = 0; break; }
+              tbl[5 + i] = c;
+            }
+            if (hex_ok) {
+              tbl[37] = '"'; tbl[38] = '\0';
+              char needle[42];
+              snprintf(needle, sizeof(needle), "\"Msg_%.32s\"", p);
+              if (strstr(tables_json, needle)) {
+                char clause[160];
+                int n = snprintf(clause, sizeof(clause),
+                                 "%sSELECT '%.32s' AS h, COALESCE(MAX(create_time),0) AS ts FROM %s",
+                                 added ? " UNION ALL " : "", p, tbl);
+                if (n > 0 && append_text(&sql, &sql_len, &sql_cap, clause, (size_t)n)) added++;
+              }
+            }
+          }
+          p += len;
+        }
+        release(tables_json);
+        if (added && sql) rc = query(handle, "message", extra, sql, &json);
+        else { json = strdup("[]"); if (json) { json_owned = 1; rc = 0; } }
+        free(sql);
+      } else if (tables_json) {
+        release(tables_json);
       }
     }
   }

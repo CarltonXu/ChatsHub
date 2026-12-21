@@ -172,7 +172,7 @@ function parseWechatMessage(row, isGroup, account = '') {
   const markup=content.slice(0,256*1024).trimStart();
   const xml=/^&lt;(?:\?xml|msg\b|appmsg\b|mmreader\b|refermsg\b|card\b|location\b|voipmsg\b)/i.test(markup)?xmlText(markup):markup;
   const rooted=xml.replace(/^<\?xml\b[^>]*>\s*/i,'');
-  const embeddedApp=/^<(?:msg|appmsg|mmreader|refermsg)\b/i.test(rooted)&&/<(?:appmsg|mmreader|refermsg)\b/i.test(rooted);
+  const embeddedApp=/^<(?:msg|appmsg|mmreader|refermsg)\b/i.test(rooted)&&/<(?:appmsg|mmreader|refermsg|template_detail)\b/i.test(rooted);
   const inferType=type===1||!Object.hasOwn(types,type);
   if(inferType){
     if(embeddedApp)type=49;

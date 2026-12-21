@@ -1513,8 +1513,8 @@
                 </section>
               </div>
               <div class="telemetry-analysis-grid">
-                <section class="settings-card telemetry-chart-card"><div class="telemetry-card-head"><div><h4>延迟分布</h4><p class="hint">端到端耗时含切换等待；悬停柱条查看占比。</p></div></div><div class="telemetry-chart-stage" id="tmHistStage"><svg id="tmHistogram" class="telemetry-svg" viewBox="0 0 350 160" role="img" aria-label="请求延迟分布直方图"></svg><div id="tmHistTip" class="telemetry-tooltip" hidden></div></div><button type="button" id="tmSlowLink" class="quiet">定位 ≥10 秒的慢请求</button></section>
-                <section class="settings-card telemetry-chart-card"><div class="telemetry-card-head"><div><h4>24h 时段负载与热点</h4><p class="hint">识别一天中调用高峰、切备与失败集中时段。</p></div></div><div class="telemetry-chart-stage" id="tmHourlyStage"><svg id="tmHourly" class="telemetry-svg" viewBox="0 0 350 160" role="img" aria-label="24 小时时段负载分布图"></svg><div id="tmHourlyTip" class="telemetry-tooltip" hidden></div></div><p id="tmHourlyNote" class="hint telemetry-chart-note"></p></section>
+                <section class="settings-card telemetry-chart-card"><div class="telemetry-card-head"><div><h4>延迟分布</h4><p class="hint">端到端耗时含切换等待；悬停柱条查看占比。</p></div></div><div class="telemetry-chart-stage" id="tmHistStage"><svg id="tmHistogram" class="telemetry-svg" viewBox="0 0 520 160" role="img" aria-label="请求延迟分布直方图"></svg><div id="tmHistTip" class="telemetry-tooltip" hidden></div></div><button type="button" id="tmSlowLink" class="quiet">定位 ≥10 秒的慢请求</button></section>
+                <section class="settings-card telemetry-chart-card"><div class="telemetry-card-head"><div><h4>24h 时段负载与热点</h4><p class="hint">识别一天中调用高峰、切备与失败集中时段。</p></div></div><div class="telemetry-chart-stage" id="tmHourlyStage"><svg id="tmHourly" class="telemetry-svg" viewBox="0 0 520 160" role="img" aria-label="24 小时时段负载分布图"></svg><div id="tmHourlyTip" class="telemetry-tooltip" hidden></div></div><p id="tmHourlyNote" class="hint telemetry-chart-note"></p></section>
                 <section class="settings-card telemetry-chart-card"><div class="telemetry-card-head"><div><h4>模型消耗与效能</h4><p class="hint">输入 / 输出 Token，调用次数与 P95。</p></div></div><div class="telemetry-inline-legend"><span>深色：输入</span><span>浅色：输出</span></div><div id="tmModelBars" class="telemetry-model-bars"></div></section>
                 <section class="settings-card telemetry-chart-card"><div class="telemetry-card-head"><div><h4>架构路由与容灾恢复</h4><p class="hint">主力/备用/熔断、本地与云端占比及失败原因。</p></div></div><div id="tmArchBars" class="telemetry-model-bars"></div><div id="tmErrors" class="telemetry-model-bars"></div><p id="tmRecovery" class="hint telemetry-chart-note"></p></section>
               </div>
@@ -2104,7 +2104,15 @@
       <button id="btnCloseViewer" class="viewer-close" aria-label="关闭预览" title="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
     </div>
   </header>
-  <div class="viewer-stage" id="viewerStage"><img id="viewerImage" alt="聊天图片"></div>
+  <div class="viewer-stage" id="viewerStage"><img id="viewerImage" alt="聊天图片" draggable="false"></div>
+  <div class="viewer-resize viewer-resize-n" data-resize="n" aria-hidden="true"></div>
+  <div class="viewer-resize viewer-resize-s" data-resize="s" aria-hidden="true"></div>
+  <div class="viewer-resize viewer-resize-e" data-resize="e" aria-hidden="true"></div>
+  <div class="viewer-resize viewer-resize-w" data-resize="w" aria-hidden="true"></div>
+  <div class="viewer-resize viewer-resize-nw" data-resize="nw" aria-hidden="true"></div>
+  <div class="viewer-resize viewer-resize-ne" data-resize="ne" aria-hidden="true"></div>
+  <div class="viewer-resize viewer-resize-sw" data-resize="sw" aria-hidden="true"></div>
+  <div class="viewer-resize viewer-resize-se" data-resize="se" aria-hidden="true"></div>
 </dialog>
 <dialog id="workspaceSearchDialog" class="workspace-dialog search-dialog" aria-labelledby="workspaceSearchTitle">
   <header class="dialog-header"><div><h2 id="workspaceSearchTitle">跨会话搜索</h2><p>在当前数据源的可用范围内查找消息。</p></div><button type="button" data-close-dialog="workspaceSearchDialog" class="dialog-close" aria-label="关闭"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button></header>

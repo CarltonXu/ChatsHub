@@ -36,19 +36,37 @@ function localAvatar(hex) {
 }
 
 const scopedMessageKey=(chat,kind,key)=>/^[1-9]\d{0,24}$/.test(key||'')?createHash('sha256').update(JSON.stringify([chat,kind,key])).digest('hex').slice(0,32):null;
+function cleanSessionPreview(raw) {
+  let text = String(raw || '').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, ' ').trim();
+  if (!text) return '';
+  text = text.replace(/^[\w@.-]{1,128}:\s*/u, '');
+  if (/^(?:<\?xml\b|<msg\b|<appmsg\b|<mmreader\b|<sysmsg\b|<revokemsg\b|&lt;(?:msg|appmsg|mmreader|sysmsg|revokemsg)\b)/i.test(text)) {
+    const decoded = text.startsWith('&lt;')
+      ? text.replace(/&lt;/gi, '<').replace(/&gt;/gi, '>').replace(/&quot;/gi, '"').replace(/&apos;/gi, "'").replace(/&amp;/gi, '&')
+      : text;
+    const tagVal = (k) => new RegExp(`<${k}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${k}>`, 'i').exec(decoded)?.[1]
+      ?.replace(/^\s*<!\[CDATA\[([\s\S]*?)\]\]>\s*$/, '$1').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim() || '';
+    const extracted = ['title', 'replacemsg', 'plain', 'word', 'des', 'digest', 'text']
+      .map(tagVal)
+      .find((v) => v && !/^</.test(v));
+    text = extracted || '';
+  }
+  return text.replace(/\s+/g, ' ').trim().slice(0, 250);
+}
+
 const session = (row) => {
   const id = value(row, ['username','user_name','userName','talker','sessionId','m_nsUsrName']);
   const unreadCount = nativeUnread({ unreadCount:pick(row,SESSION_UNREAD_COLUMNS) });
   const local=value(row,['last_msg_local_id','lastMsgLocalId']),server=value(row,['last_msg_server_id','lastMsgServerId']);
   const lastMessageKey=local||server, lastMessageServerIdentity=scopedMessageKey(id,'server',server);
   const lastMessageIdentity=scopedMessageKey(id,'local',local)||lastMessageServerIdentity;
-  const remark=value(row,['remark']),nickname=value(row,['nickname','nickName','displayName','display_name','name']);
+  const remark=value(row,['remark']),nickname=value(row,['nickname','nick_name','nickName','displayName','display_name','name']);
   const sessionKind = specialSessionKind(id, remark || nickname);
   const displayName = specialSessionName(sessionKind, id, remark || nickname) || remark || nickname || id;
   return { id, name:displayName,...(remark?{remark}:{}),...(nickname?{nickname}:{}), ...(sessionKind?{sessionKind}:{}),
     ...(unreadCount != null && { unreadCount }), ...(lastMessageKey && { lastMessageKey }), ...(lastMessageIdentity && {lastMessageIdentity}),
     ...(lastMessageServerIdentity && lastMessageServerIdentity !== lastMessageIdentity ? { lastMessageServerIdentity } : {}),
-    preview: value(row, ['summary','last_msg_summary','lastMsgSummary','last_message','lastMessage']).slice(0, 250), isGroup: id.endsWith('@chatroom'), lastMessageTime: epoch(pick(row, ['last_timestamp','lastTimestamp','sort_timestamp','sortTimestamp','last_time','lastTime','lastMsgTime','last_msg_time','nTime'])) };
+    preview: cleanSessionPreview(value(row, ['summary','last_msg_summary','lastMsgSummary','last_message','lastMessage'])), isGroup: id.endsWith('@chatroom'), lastMessageTime: epoch(pick(row, ['last_timestamp','lastTimestamp','sort_timestamp','sortTimestamp','last_time','lastTime','lastMsgTime','last_msg_time','nTime'])) };
 };
 
 function specialSessionKind(id, name = '') {
@@ -56,30 +74,40 @@ function specialSessionKind(id, name = '') {
   const lowerId = rawId.toLowerCase();
   const trimmedName = String(name || '').trim().toLowerCase();
   if (!lowerId || lowerId.endsWith('@chatroom') || lowerId.startsWith('wxid_')) return '';
-  if (/^gh_|^(?:official[_-]?accounts?|mphelper|newsapp)$/.test(lowerId) || /^(?:公众号|订阅号(?:消息)?|official\s*accounts?|subscription\s*accounts?)$/.test(trimmedName)) return 'official_accounts';
-  if (/^brandservicesession|^brandsession|^service[_-]?accounts?$/.test(lowerId) || /^(?:服务号|services?\s*accounts?)$/.test(trimmedName)) return 'service_accounts';
-  if (/^notification_messages$|^service[_-]?notifications?$|^notifymessage$/.test(lowerId) || /^(?:服务通知|service\s*notifications?)$/.test(trimmedName)) return 'service_notifications';
-  if (/^(?:conversation[_-]?box|chatroom_session_box|@placeholder_foldgroup|folded|minimi[sz]ed[_-]?groups?)$/.test(lowerId) || /^(?:折叠的?群聊|minimi[sz]ed\s*groups?|collapsed\s*groups?)$/.test(trimmedName)) return 'minimized_groups';
+  if (/^gh_|^(?:officia?l[_-]?accounts?|mphelper|newsapp|subscribesession|@placeholder_(?:official|biz|subscribe))/.test(lowerId) || /^(?:公众号|订阅号(?:消息)?|officia?l?\s*accounts?|subscription\s*accounts?)$/.test(trimmedName)) return 'official_accounts';
+  if (/^brand(?:service)?session|^services?[_-]?accounts?$|^@placeholder_service/.test(lowerId) || /^(?:服务号|services?\s*accounts?)$/.test(trimmedName)) return 'service_accounts';
+  if (/^notification_messages$|^service[_-]?notifications?$|^notify[_-]?message|^@placeholder_notify/.test(lowerId) || /^(?:服务通知|service\s*notifications?)$/.test(trimmedName)) return 'service_notifications';
+  if (/^(?:conversation[_-]?box|chatroom_session_box|@placeholder_foldgroup|folded|minimi[sz]ed[_-]?groups?|foldgroup)$/.test(lowerId) || /^(?:折叠的?群聊|minimi[sz]ed\s*groups?|collapsed\s*groups?)$/.test(trimmedName)) return 'minimized_groups';
   return '';
 }
 
 function specialSessionName(kind, id, name = '') {
   if (!kind) return '';
   const trimmed = String(name || '').trim();
-  const isPlaceholderName = !trimmed || trimmed === id || /^(?:official|subscription|services?|notification|minimi[sz]ed|collapsed)/i.test(trimmed);
+  const isPlaceholderName = !trimmed || trimmed === id
+    || /^@placeholder|^(?:brand(?:service)?session|official_?accounts?|subscribesession|service_?accounts?|service_?notifications?|notification_messages|notifymessage|conversation[_-]?box|chatroom_session_box|foldgroup|mphelper)(?:holder)?$/i.test(trimmed);
   if (!isPlaceholderName) return '';
   // Keep individual gh_<id> official accounts eligible for contact name hydration unless they carry a generic placeholder name.
   if (kind === 'official_accounts' && /^gh_/i.test(id) && (!trimmed || trimmed === id)) return '';
-  return { official_accounts: '公众号', service_accounts: '服务号', service_notifications: '服务通知', minimized_groups: '折叠的群聊' }[kind] || '';
+  return { official_accounts: 'Official Accounts', service_accounts: 'Service Accounts', service_notifications: 'Service Notifications', minimized_groups: 'Minimized Groups' }[kind] || '';
 }
 
 function specialSessionAliases(id, kind = '') {
   const aliases = new Set([id]);
   if (!kind) return [...aliases];
-  if (kind === 'service_accounts') for (const alias of ['brandsession', 'brandservicesession', 'brandsessionholder']) aliases.add(alias);
-  if (kind === 'service_notifications') for (const alias of ['notification_messages', 'notifymessage']) aliases.add(alias);
-  if (kind === 'minimized_groups') for (const alias of ['conversationbox', 'conversation_box', 'chatroom_session_box', '@placeholder_foldgroup', 'folded', 'minimized_groups']) aliases.add(alias);
+  if (kind === 'official_accounts' && !/^gh_/i.test(id)) for (const alias of ['officialaccounts', 'official_accounts', 'mphelper', 'newsapp', 'subscribesession']) aliases.add(alias);
+  if (kind === 'service_accounts') for (const alias of ['brandsession', 'brandservicesession', 'brandsessionholder', 'brandservicesessionholder', 'service_accounts', 'services_accounts']) aliases.add(alias);
+  if (kind === 'service_notifications') for (const alias of ['notification_messages', 'notifymessage', 'service_notifications', 'service_notification']) aliases.add(alias);
+  if (kind === 'minimized_groups') for (const alias of ['conversationbox', 'conversation_box', 'chatroom_session_box', '@placeholder_foldgroup', 'folded', 'minimized_groups', 'foldgroup']) aliases.add(alias);
   return [...aliases];
+}
+
+function normalizeHydratedSession(chat, hydratedName = '') {
+  const candidate = hydratedName || chat.name || '';
+  const kind = chat.sessionKind || specialSessionKind(chat.id, candidate);
+  const localized = specialSessionName(kind, chat.id, candidate);
+  const resolvedName = localized || (chat.name === chat.id && hydratedName ? hydratedName : chat.name);
+  return { ...chat, ...(kind ? { sessionKind: kind } : {}), name: resolvedName };
 }
 
 const messageTime = (row) => epoch(pick(row, ['create_time','createTime','msg_create_time','time','WCDB_CT_create_time']));
@@ -249,14 +277,19 @@ async function createWechatSource({ directory, resources, staging, key, reader, 
     const job = foreground || background.shift();
     foreground = undefined;
     if (!job) return;
-    running = Promise.resolve().then(() => { if (!active) throw new Error('source_changed'); return job.fn(); })
-      .then(job.resolve, job.reject).finally(() => { running = null; pump(); });
+    running = Promise.resolve().then(() => {
+      if (!active || job.cancelled) throw new Error('source_changed');
+      return job.fn(() => !active || job.cancelled || (job.interactive && !!foreground));
+    }).then(job.resolve, job.reject).finally(() => { running = null; pump(); });
   }
   const read = (fn, interactive = false) => new Promise((resolve, reject) => {
     if (!active) return reject(new Error('source_changed'));
-    const job = { fn, resolve, reject };
+    const job = { fn, resolve, reject, interactive, cancelled: false };
     if (interactive) {
-      foreground?.reject(new Error('source_changed'));
+      if (foreground) {
+        foreground.cancelled = true;
+        foreground.reject(new Error('source_changed'));
+      }
       foreground = job;
     } else {
       if (background.length >= 3) return reject(new Error('source_busy'));
@@ -379,7 +412,7 @@ async function createWechatSource({ directory, resources, staging, key, reader, 
           if(photo){avatars.set(id,photo);missingAvatars.delete(id);}else missingAvatars.set(id,Date.now()+30000);
         }
         while(missingAvatars.size>512)missingAvatars.delete(missingAvatars.keys().next().value);
-        while (avatars.size > 128) avatars.delete(avatars.keys().next().value);
+        while (avatars.size > 512) avatars.delete(avatars.keys().next().value);
       } catch { /* Keep placeholders when the local avatar store is unavailable. */ }
     };
     function avatarBudget() {
@@ -387,39 +420,275 @@ async function createWechatSource({ directory, resources, staging, key, reader, 
       return { get(id) { const url = avatars.get(id); if (!url || url.length > bytes) return null; bytes -= url.length; return url; } };
     }
     let conversationsLoaded = false;
+    const sessionMeta = new Map();
+    const folderAliasIds = new Map();
+    let folderDiscoveryCache = null;
     const refresh = async () => {
+      folderDiscoveryCache = null;
       const rows = await query(resources, db, key, 'sessions', '', 50, 0, account);
-      chats = [...new Map(rows.map(session).filter((s) => idOk(s.id)).map((s) => [s.id, s])).values()].sort((a,b) => (b.lastMessageTime || 0) - (a.lastMessageTime || 0));
-      ids = new Set(chats.map((c) => c.id));
+      sessionMeta.clear();
+      folderAliasIds.clear();
+      for (const row of rows) {
+        const s = session(row);
+        if (!idOk(s.id)) continue;
+        sessionMeta.set(s.id, {
+          isHidden: Number(pick(row, ['is_hidden', 'isHidden', 'is_minimized', 'isMinimized', 'folded']) || 0) > 0,
+          status: Number(pick(row, ['status', 'session_flag', 'flag']) || 0),
+          type: Number(pick(row, ['type', 'session_type']) || 0),
+          parent: value(row, ['parent_session_id', 'parentSessionId', 'parent_username', 'parent']),
+        });
+      }
+      const dedupById = [...new Map(rows.map(session).filter((s) => idOk(s.id)).map((s) => [s.id, s])).values()];
+      const rawIds = new Set(dedupById.map((c) => c.id));
+      const folderGroups = new Map();
+      const consolidated = [];
+      for (const item of dedupById) {
+        if (item.sessionKind && ['official_accounts', 'service_accounts', 'service_notifications', 'minimized_groups'].includes(item.sessionKind) && !/^gh_/i.test(item.id) && !item.isGroup) {
+          if (!folderAliasIds.has(item.sessionKind)) folderAliasIds.set(item.sessionKind, new Set());
+          folderAliasIds.get(item.sessionKind).add(item.id);
+          const prev = folderGroups.get(item.sessionKind);
+          if (!prev) {
+            folderGroups.set(item.sessionKind, { ...item });
+          } else {
+            const takeNew = (item.lastMessageTime || 0) > (prev.lastMessageTime || 0)
+              || ((item.lastMessageTime || 0) === (prev.lastMessageTime || 0) && !!item.preview && !prev.preview);
+            const best = takeNew ? { ...item } : { ...prev };
+            best.unreadCount = Math.max(prev.unreadCount || 0, item.unreadCount || 0) || undefined;
+            if (!best.preview) best.preview = takeNew ? prev.preview : item.preview;
+            if (!best.lastMessageTime) best.lastMessageTime = prev.lastMessageTime || item.lastMessageTime;
+            folderGroups.set(item.sessionKind, best);
+          }
+          continue;
+        }
+        consolidated.push(item);
+      }
+      for (const merged of folderGroups.values()) consolidated.push(merged);
+      chats = consolidated.sort((a,b) => (b.lastMessageTime || 0) - (a.lastMessageTime || 0));
+      ids = rawIds;
       conversationsLoaded = true;
     };
     await refresh();
+    const discoverFolderTargets = async (kind) => {
+      const hiddenRooms = chats
+        .filter((c) => c.isGroup && (sessionMeta.get(c.id)?.isHidden || /fold|box|mini/i.test(sessionMeta.get(c.id)?.parent || '')))
+        .map((c) => c.id);
+      if (kind === 'minimized_groups' && hiddenRooms.length) return { ids: hiddenRooms, names: new Map() };
+      if (!direct || !root) return { ids: [], names: new Map() };
+      if (!folderDiscoveryCache) {
+        const ghList = [], dbNames = [], discoveredNames = new Map(), ghLatestTs = new Map();
+        for (const c of chats) if (/^gh_/i.test(c.id) && c.lastMessageTime) ghLatestTs.set(c.id, c.lastMessageTime);
+        const contactPath = path.join(nativeRoot || root, 'db_storage', 'contact', 'contact.db');
+        if (await fs.realpath(path.join(root, 'db_storage', 'contact', 'contact.db')).catch(() => null) === path.join(root, 'db_storage', 'contact', 'contact.db')) {
+          const contacts = await query(resources, db, key, 'folder-gh-contacts', '', 0, 0, account, contactPath).catch(() => null);
+          if (Array.isArray(contacts)) {
+            for (const c of contacts) {
+              const cid = value(c, ['username', 'user_name']);
+              if (!idOk(cid)) continue;
+              const cname = value(c, ['remark', 'nick_name', 'nickname', 'displayName']);
+              if (cname) { discoveredNames.set(cid, cname); if (!names.has(cid)) names.set(cid, cname); }
+              ghList.push({ id: cid, verifyFlag: Number(pick(c, ['verify_flag', 'verifyFlag']) || 0), localType: Number(pick(c, ['local_type', 'localType']) || 0) });
+            }
+          }
+        }
+        const msgDir = path.join(root, 'db_storage', 'message');
+        if (await fs.realpath(msgDir).catch(() => null) === msgDir) {
+          const dbFiles = (await fs.readdir(msgDir, { withFileTypes: true }).catch(() => []))
+            .filter((e) => e.isFile() && /^(?:biz_)?message(?:_\d+)?\.db$/i.test(e.name))
+            .map((e) => e.name)
+            .sort((a, b) => (a.startsWith('biz_') === b.startsWith('biz_') ? a.localeCompare(b, undefined, { numeric: true }) : a.startsWith('biz_') ? -1 : 1))
+            .slice(0, 24);
+          for (const file of dbFiles) {
+            const realFile = path.join(msgDir, file);
+            if (await fs.realpath(realFile).catch(() => null) !== realFile) continue;
+            const nativeFile = nativeRoot && nativeRoot !== root ? path.join(nativeRoot, 'db_storage', 'message', file) : realFile;
+            const shardGh = [];
+            const rows = await query(resources, db, key, 'folder-message-names', '', 0, 0, account, nativeFile).catch(() => null);
+            if (Array.isArray(rows)) {
+              for (const row of rows) {
+                const u = value(row, ['user_name', 'username']);
+                if (idOk(u)) {
+                  dbNames.push({ id: u, isBiz: file.toLowerCase().startsWith('biz_') });
+                  if (/^gh_/i.test(u)) shardGh.push(u);
+                }
+              }
+            }
+            const hashToUser = new Map();
+            for (const u of new Set([...shardGh, ...ghList.map((g) => g.id)])) {
+              hashToUser.set(conversationMd5(u), u);
+            }
+            const hashes = [...hashToUser.keys()];
+            for (let i = 0; i < hashes.length; i += 60) {
+              const batch = hashes.slice(i, i + 60);
+              const latestRows = await query(resources, db, key, 'folder-gh-latest', batch.join(','), 0, 0, account, nativeFile).catch(() => null);
+              if (!Array.isArray(latestRows)) break;
+              for (const row of latestRows) {
+                const u = hashToUser.get(String(row.h || '').toLowerCase());
+                const ts = epoch(row.ts);
+                if (u && ts) ghLatestTs.set(u, Math.max(ghLatestTs.get(u) || 0, ts));
+              }
+            }
+          }
+        }
+        folderDiscoveryCache = { ghList, dbNames, discoveredNames, ghLatestTs };
+      }
+      const { ghList, dbNames, discoveredNames, ghLatestTs } = folderDiscoveryCache;
+      if (kind === 'minimized_groups') {
+        const visibleRooms = new Set(chats.filter((c) => c.isGroup && !sessionMeta.get(c.id)?.isHidden).map((c) => c.id));
+        const extraRooms = [...new Set(dbNames.map((x) => x.id).filter((u) => u.endsWith('@chatroom') && !visibleRooms.has(u)))];
+        return { ids: [...new Set([...hiddenRooms, ...extraRooms])], names: discoveredNames };
+      }
+      if (kind === 'service_notifications') {
+        const notifIds = [...new Set(dbNames.map((x) => x.id).filter((u) => /notif|brand/i.test(u)))];
+        return { ids: notifIds, names: discoveredNames };
+      }
+      const sessionGh = chats.filter((c) => /^gh_/i.test(c.id)).map((c) => c.id);
+      const bizDbGh = dbNames.filter((x) => x.isBiz && /^gh_/i.test(x.id)).map((x) => x.id);
+      const msgDbGh = dbNames.filter((x) => !x.isBiz && /^gh_/i.test(x.id)).map((x) => x.id);
+      const verifyMap = new Map(ghList.map((g) => [g.id, g]));
+      const chatTime = new Map(chats.map((c) => [c.id, c.lastMessageTime || 0]));
+      const scoreOf = (u) => ghLatestTs.get(u) || chatTime.get(u) || 0;
+      const sortByActivity = (list) => [...new Set(list)].sort((a, b) => scoreOf(b) - scoreOf(a));
+      const allGh = sortByActivity([...sessionGh, ...bizDbGh, ...msgDbGh, ...ghList.map((g) => g.id)]);
+      if (kind === 'service_accounts') {
+        const linked = sortByActivity(allGh.filter((u) => /brand|service/i.test(sessionMeta.get(u)?.parent || '')));
+        return { ids: linked, names: discoveredNames };
+      }
+      if (kind === 'official_accounts') {
+        const linked = sortByActivity(allGh.filter((u) => /official|subscribe|mp/i.test(sessionMeta.get(u)?.parent || '')));
+        return { ids: linked, names: discoveredNames };
+      }
+      return { ids: [], names: discoveredNames };
+    };
     const readMessages = async (id, limit, offset = 0, { includeAvatars = false, retainMedia = false, interactive = false, anchor = null, range = null, ascending=false } = {}) => {
       if (!ids.has(id)) return { ok: false, error: 'chat_not_found' };
-      return read(async () => {
-        const currentChat = chats.find((chat) => chat.id === id);
-        const queryIds = specialSessionAliases(id, currentChat?.sessionKind);
+      return read(async (isStale = () => false) => {
+        const checkActive = () => { if (isStale()) throw new Error('source_changed'); };
+        const initialChat = chats.find((chat) => chat.id === id);
+        const initialKind = initialChat?.sessionKind || specialSessionKind(id, names.get(id) || initialChat?.name);
+        const isSpecialFolder = !offset && !anchor && !range && !id.endsWith('@chatroom') && !/^gh_/i.test(id)
+          && ['official_accounts', 'service_accounts', 'minimized_groups', 'service_notifications'].includes(initialKind);
+        if (isSpecialFolder && direct && interactive) {
+          await refresh();
+          checkActive();
+        }
+        const currentChat = chats.find((chat) => chat.id === id) || initialChat;
+        const currentKind = currentChat?.sessionKind || specialSessionKind(id, names.get(id) || currentChat?.name);
+        const queryIds = [...new Set([...specialSessionAliases(id, currentKind), ...(folderAliasIds.get(currentKind) || [])])];
         const ranged = direct && !!(anchor || range?.from || range?.until);
         const until = range?.until ? Math.min(range.until - 1,2147483647) : 0;
         const end = anchor ? (until ? Math.min(until, anchor.before) : anchor.before) : until;
-        let rows = [], readSucceeded = false, lastReadError = null;
+        let rows = [], readSucceeded = false, lastReadError = null, resolvedQueryId = id;
         for (const queryId of queryIds) {
+          checkActive();
           try {
             rows = await query(resources, db, key, ranged ? (ascending?'messages-forward':'messages-range') : 'messages', queryId, limit + 1,
               anchor ? anchor.skip : offset, account, ranged ? `${Math.min(range?.from||0,2147483647)}:${end}` : undefined);
             readSucceeded = true;
-            if (rows.length) break;
+            if (rows.length) { resolvedQueryId = queryId; break; }
           } catch (error) {
             if (queryIds.length === 1 || error?.message !== 'db_read_failed') throw error;
             lastReadError = error;
           }
         }
+        checkActive();
         if (!readSucceeded && lastReadError) throw lastReadError;
+        const newestRowTs = rows.reduce((max, row) => Math.max(max, messageTime(row) || 0), 0);
+        const staleAliasRows = isSpecialFolder && rows.length > 0 && currentChat?.lastMessageTime && newestRowTs < currentChat.lastMessageTime;
+        const canAggregateFolder = isSpecialFolder && (!rows.length || staleAliasRows);
+        const bindFolderMedia = (item, parsedItem, row, mediaChatId) => {
+          if (!direct) return;
+          if (parsedItem.document) {
+            documents.set(item.id, { ...parsedItem.document, timestamp: item.timestamp, chatId: mediaChatId, viewChatId: id });
+            if (!retainMedia) while (documents.size > 800) documents.delete(documents.keys().next().value);
+          }
+          if (item.type === 'audio') {
+            const ref = item.voiceRef || voiceRecord(row, mediaChatId, item.timestamp);
+            if (item.voiceRef && mediaChatId !== id) delete item.voiceRef;
+            if (ref) {
+              voices.set(item.id, { ...ref, viewChatId: id });
+              while (voices.size > 1000) voices.delete(voices.keys().next().value);
+            }
+          }
+          if (item.type === 'video') {
+            videos.set(item.id, { ...videoLocator(parsedItem.content, item.timestamp, mediaChatId), viewChatId: id });
+            if (!retainMedia) while (videos.size > 800) videos.delete(videos.keys().next().value);
+          }
+          if (item.type === 'image') {
+            images.set(item.id, { ...imageLocator(row, item.timestamp, mediaChatId, parsedItem.content), viewChatId: id });
+            if (!retainMedia) while (images.size > 800) images.delete(images.keys().next().value);
+          }
+          if (item.type === 'sticker' && parsedItem.sticker) {
+            stickers.set(item.id, { ...parsedItem.sticker, chatId: mediaChatId, viewChatId: id });
+            if (!retainMedia) while (stickers.size > 800) stickers.delete(stickers.keys().next().value);
+          }
+        };
+        if (canAggregateFolder) {
+          const { ids: childIds, names: childNames } = await discoverFolderTargets(currentKind);
+          checkActive();
+          const selectedChildren = childIds.filter((cid) => !queryIds.includes(cid)).slice(0, 48);
+          if (selectedChildren.length) {
+            await hydrate(selectedChildren);
+            checkActive();
+            if (includeAvatars) { await hydrateAvatars(selectedChildren); checkActive(); }
+            const photos = includeAvatars ? avatarBudget() : null;
+            const perChild = Math.max(5, Math.min(20, Math.ceil(limit / Math.min(4, selectedChildren.length))));
+            const merged = [];
+            if (rows.length) {
+              const aliasParsed = rows.slice(0, limit).map((row) => parseWechatMessage(row, false, account));
+              await hydrate([...aliasParsed.flatMap((m) => [m.sender, ...m.mentions, m.quote?.senderId]), ...(includeAvatars && account ? [account] : [])]);
+              checkActive();
+              if (includeAvatars) { await hydrateAvatars(aliasParsed.map((m) => m.fromMe ? account : m.sender)); checkActive(); }
+              rows.slice(0, limit).forEach((row, index) => {
+                const item = message(row, resolvedQueryId, names, photos, aliasParsed[index], null);
+                if (item.fromMe && includeAvatars && account) { item.senderName = names.get(account) || '我'; item.avatarUrl ||= photos?.get(account); }
+                bindFolderMedia(item, aliasParsed[index], row, resolvedQueryId);
+                merged.push(item);
+              });
+            }
+            for (const cid of selectedChildren) {
+              checkActive();
+              const childRows = await query(resources, db, key, 'messages', cid, perChild, 0, account).catch(() => []);
+              if (!Array.isArray(childRows) || !childRows.length) continue;
+              const childLabel = childNames.get(cid) || names.get(cid) || chats.find((c) => c.id === cid)?.name || cid;
+              const childGroup = cid.endsWith('@chatroom');
+              const groupNames = childGroup ? await readGroupNames(cid) : null;
+              const parsed = childRows.map((row) => parseWechatMessage(row, childGroup, account));
+              await hydrate([...parsed.flatMap((m) => [m.sender, ...m.mentions, m.quote?.senderId]).filter((user) => !groupNames?.has(user))]);
+              checkActive();
+              if (includeAvatars) { await hydrateAvatars(parsed.map((m) => m.fromMe ? account : m.sender)); checkActive(); }
+              childRows.forEach((row, index) => {
+                const item = message(row, cid, names, photos, parsed[index], groupNames);
+                if (item.fromMe && includeAvatars && account) { item.senderName = groupNames?.get(account) || names.get(account) || '我'; item.avatarUrl ||= photos?.get(account); }
+                if (childGroup) item.senderName = `[${childLabel}] ${item.senderName || ''}`.trim();
+                else if (!item.fromMe) { item.senderName = childLabel; item.avatarUrl ||= photos?.get(cid) || null; }
+                // Bind folder-aggregated media to the child chat on the main side while keeping viewChatId for IPC validation.
+                bindFolderMedia(item, parsed[index], row, cid);
+                merged.push(item);
+              });
+            }
+            const aggregated = [...new Map(merged.map((m) => [m.id, m])).values()]
+              .sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0))
+              .slice(-limit);
+            if (aggregated.length) {
+              const normalizedChat = normalizeHydratedSession(currentChat || { id, name: id, isGroup: false }, names.get(id));
+              return {
+                ok: true,
+                chat: { id, name: normalizedChat.name, isGroup: false, ...(normalizedChat.sessionKind ? { sessionKind: normalizedChat.sessionKind } : {}) },
+                coverage: direct ? 'local_account_page' : 'local_snapshot_page',
+                messages: aggregated,
+                nextOffset: null,
+                nextAnchor: null,
+              };
+            }
+          }
+        }
         const page = rows.slice(0, limit);
         const parsed = page.map((row) => parseWechatMessage(row, id.endsWith('@chatroom'), account));
         const groupNames = await readGroupNames(id);
+        checkActive();
         await hydrate([...parsed.flatMap((m) => [m.sender, ...m.mentions, m.quote?.senderId]).filter((user) => !groupNames?.has(user)), ...(includeAvatars && account ? [account] : [])]);
-        if (includeAvatars) await hydrateAvatars(parsed.map((m) => m.fromMe ? account : m.sender));
+        checkActive();
+        if (includeAvatars) { await hydrateAvatars(parsed.map((m) => m.fromMe ? account : m.sender)); checkActive(); }
         const photos = includeAvatars ? avatarBudget() : null;
         const messages = page.map((row, index) => {
           const item = message(row, id, names, photos, parsed[index], groupNames);
@@ -460,7 +729,10 @@ async function createWechatSource({ directory, resources, staging, key, reader, 
         let nextAnchor = seekable ? { before: oldest, skip: (anchor?.before === oldest ? anchor.skip : 0) + page.filter((row) => messageTime(row) === oldest).length } : null;
         if (anchor && hasMore && !nextAnchor) throw new Error('db_read_failed');
         const selfName = account && groupNames?.get(account);
-        return { ok: true, chat: { id, name: names.get(id) || chats.find((c)=>c.id===id)?.name, isGroup:id.endsWith('@chatroom'),
+        const resolvedChat = normalizeHydratedSession(currentChat || { id, name: id, isGroup: id.endsWith('@chatroom') }, names.get(id));
+        return { ok: true, chat: { id, name: resolvedChat.name, isGroup:id.endsWith('@chatroom'),
+          ...(resolvedChat.sessionKind ? { sessionKind: resolvedChat.sessionKind } : {}),
+          ...(resolvedQueryId !== id ? { resolvedSessionId: resolvedQueryId } : {}),
           ...(selfName ? { selfName } : {}) }, coverage: direct ? 'local_account_page' : 'local_snapshot_page', messages, nextOffset: hasMore ? offset + limit : null, nextAnchor };
       }, interactive);
     };
@@ -710,7 +982,7 @@ async function createWechatSource({ directory, resources, staging, key, reader, 
           if (!record) throw new Error(({sticker:'sticker_reference_missing',image:'image_reference_missing',video:'video_reference_missing',document:'document_reference_missing',audio:'voice_reference_missing'})[row.type] || 'media_unsupported');
           if (row.category === 'audio') {
             const raw = await readVoice(root, record, (action, chat, time, local, extra) => {
-              if (action === 'voice-shard' && nativeRoot && nativeRoot !== root && typeof extra === 'string') {
+              if ((action === 'voice-shard' || action === 'voice-shard-window') && nativeRoot && nativeRoot !== root && typeof extra === 'string') {
                 const sep = extra.indexOf(':');
                 if (sep > 0) {
                   const file = extra.slice(sep + 1);
@@ -757,9 +1029,16 @@ async function createWechatSource({ directory, resources, staging, key, reader, 
       if (direct && offset === 0 && (!conversationsLoaded || forceRefresh)) await refresh();
       const page = limit === 'all' ? chats : chats.slice(offset, offset + limit);
       await hydrate(page.filter((c) => c.name === c.id).map((c) => c.id));
+      for (const c of chats) {
+        const hydrated = names.get(c.id);
+        if (hydrated || c.sessionKind) Object.assign(c, normalizeHydratedSession(c, hydrated));
+      }
       if (includeAvatars) await hydrateAvatars(page.map((c) => c.id));
       const photos = includeAvatars ? avatarBudget() : null;
-      return { ok: true, total: chats.length, categoryCounts: countConversations(chats, 'wechat'), chats: page.map((c) => ({ ...c, name: c.name === c.id ? names.get(c.id) || c.name : c.name, ...(photos ? { avatarUrl: photos.get(c.id) } : {}) })), nextOffset: limit !== 'all' && offset + limit < chats.length ? offset + limit : null };
+      return { ok: true, total: chats.length, categoryCounts: countConversations(chats, 'wechat'), chats: page.map((c) => {
+        const normalized = normalizeHydratedSession(c, names.get(c.id));
+        return { ...normalized, ...(photos ? { avatarUrl: photos.get(c.id) } : {}) };
+      }), nextOffset: limit !== 'all' && offset + limit < chats.length ? offset + limit : null };
     });
     return {
       ready: () => active,
@@ -795,7 +1074,7 @@ async function createWechatSource({ directory, resources, staging, key, reader, 
         const chat=chats.find((row)=>row.id===id);
         if (!chat) return {ok:false,error:'chat_not_found'};
         await hydrate([id]);
-        return {ok:true,conversation:{...chat,name:chat.name === id ? names.get(id) || id : chat.name}};
+        return {ok:true,conversation:normalizeHydratedSession(chat, names.get(id))};
       }),
       messages: readMessages,
       rangeMessages:direct?(id,limit,offset,range)=>readMessages(id,limit,offset,{range}):undefined,
@@ -1054,7 +1333,7 @@ async function createWechatSource({ directory, resources, staging, key, reader, 
         if(!images.has(id)&&direct&&ids.has(chatId)&&Number.isInteger(timestamp)&&timestamp>0&&timestamp<2147483647)
           await readMessages(chatId,100,0,{range:{from:timestamp,until:timestamp+1}});
         const record = images.get(id);
-        if (!record || record.chatId !== chatId) throw new Error('image_not_loaded');
+        if (!record || (record.chatId !== chatId && record.viewChatId !== chatId)) throw new Error('image_not_loaded');
         return loadWechatImage(root, record, (digest) => read(() => query(resources, db, key, 'image-path', digest, 0, 0, account, nativeRoot || root)),
           imageKeys, { original, preferPreview:!original, details:true });
       },
@@ -1073,20 +1352,46 @@ async function createWechatSource({ directory, resources, staging, key, reader, 
         }).then(async result=>{
           // A real group photo takes priority; synthesize a local mosaic only if it is absent.
           for(const id of selected){
-            if(Object.hasOwn(result,id)||!id.endsWith('@chatroom'))continue;
-            const photos=await read(async()=>{
-              const members=await readGroupNames(id), users=[...members.keys()].slice(0,8);
-              await hydrateAvatars(users);
-              return users.map(user=>avatars.get(user)).filter(Boolean).slice(0,4);
-            });
-            if(photos.length)Object.defineProperty(result,id,{value:photos,enumerable:true});
+            if(Object.hasOwn(result,id))continue;
+            const chatKind = chats.find((c)=>c.id===id)?.sessionKind;
+            if (id.endsWith('@chatroom')) {
+              const photos=await read(async()=>{
+                const members=await readGroupNames(id), users=[...members.keys()].slice(0,8);
+                await hydrateAvatars(users);
+                return users.map(user=>avatars.get(user)).filter(Boolean).slice(0,4);
+              });
+              if(photos.length)Object.defineProperty(result,id,{value:photos,enumerable:true});
+            } else if (chatKind === 'minimized_groups') {
+              const { ids: rooms } = await read(() => discoverFolderTargets('minimized_groups')).catch(() => ({ ids: [] }));
+              if (rooms.length) {
+                const photos = await read(async () => {
+                  await hydrateAvatars(rooms.slice(0, 4));
+                  const directPhotos = rooms.map((r) => avatars.get(r)).filter(Boolean).slice(0, 4);
+                  if (directPhotos.length) return directPhotos;
+                  const members = await readGroupNames(rooms[0]);
+                  const users = members ? [...members.keys()].slice(0, 6) : [];
+                  if (users.length) await hydrateAvatars(users);
+                  return users.map((u) => avatars.get(u)).filter(Boolean).slice(0, 4);
+                });
+                if (photos.length) Object.defineProperty(result, id, { value: photos, enumerable: true });
+              }
+            } else if (chatKind === 'official_accounts' || chatKind === 'service_accounts') {
+              const { ids: ghIds } = await read(() => discoverFolderTargets(chatKind)).catch(() => ({ ids: [] }));
+              if (ghIds.length) {
+                const photos = await read(async () => {
+                  await hydrateAvatars(ghIds.slice(0, 4));
+                  return ghIds.map((g) => avatars.get(g)).filter(Boolean).slice(0, 4);
+                });
+                if (photos.length) Object.defineProperty(result, id, { value: photos, enumerable: true });
+              }
+            }
           }
           return result;
         });
       },
       sticker(id, chatId) {
         const record = stickers.get(id);
-        if (!record || record.chatId !== chatId) throw new Error('image_not_loaded');
+        if (!record || (record.chatId !== chatId && record.viewChatId !== chatId)) throw new Error('image_not_loaded');
         return {
           ...record,
           resolveUrl: async () => {
@@ -1104,7 +1409,7 @@ async function createWechatSource({ directory, resources, staging, key, reader, 
       },
       document(id, chatId) {
         const record = documents.get(id);
-        if (!record || record.chatId !== chatId) throw new Error('document_reference_missing');
+        if (!record || (record.chatId !== chatId && record.viewChatId !== chatId)) throw new Error('document_reference_missing');
         return read(() => locateWechatDocument(root,record,{current:()=>active}));
       },
       async viewDocument(id, chatId, timestamp) {
@@ -1113,7 +1418,7 @@ async function createWechatSource({ directory, resources, staging, key, reader, 
           await readMessages(chatId,100,0,{range:{from:timestamp,until:timestamp+1}});
           record=documents.get(id);
         }
-        if (!active || !record || record.chatId!==chatId) throw new Error('document_reference_missing');
+        if (!active || !record || (record.chatId!==chatId && record.viewChatId !== chatId)) throw new Error('document_reference_missing');
         return locateWechatDocumentForView(root,record,{current:()=>active});
       },
       async voice(id,chatId,timestamp,voiceRef){
@@ -1127,9 +1432,9 @@ async function createWechatSource({ directory, resources, staging, key, reader, 
           await readMessages(chatId,100,0,{range:{from:timestamp,until:timestamp+1}});
           record = voices.get(id);
         }
-        if(!active||!record||record.chatId!==chatId)throw new Error('voice_reference_missing');
+        if(!active||!record||(record.chatId!==chatId&&record.viewChatId!==chatId))throw new Error('voice_reference_missing');
         const runVoiceQuery = (candidate) => readVoice(root, candidate, (action,chat,time,local,extra)=>{
-          if (action === 'voice-shard' && nativeRoot && nativeRoot !== root && typeof extra === 'string') {
+          if ((action === 'voice-shard' || action === 'voice-shard-window') && nativeRoot && nativeRoot !== root && typeof extra === 'string') {
             const sep = extra.indexOf(':');
             if (sep > 0) {
               const file = extra.slice(sep + 1);
@@ -1155,7 +1460,7 @@ async function createWechatSource({ directory, resources, staging, key, reader, 
         if(direct && !videos.has(id) && ids.has(chatId) && Number.isInteger(timestamp) && timestamp>0 && timestamp<2147483647)
           await readMessages(chatId,100,0,{range:{from:timestamp,until:timestamp+1}});
         const record = videos.get(id);
-        if (!active || !direct || !record || record.chatId !== chatId) throw new Error('video_reference_missing');
+        if (!active || !direct || !record || (record.chatId !== chatId && record.viewChatId !== chatId)) throw new Error('video_reference_missing');
         if(refresh)for(const digest of record.ids)videoHardlinks.delete(digest);
         return locateWechatVideo(root,record,resolveVideoMapping,undefined,{index:videoIndex,refresh,maxCandidates:3});
       },

@@ -221,6 +221,48 @@ async function testLidAndExtendedNicknames() {
     assert.equal(roster.ok, true);
     assert.equal(roster.members.length, 5);
     assert.deepEqual(roster.members.map((m) => m.name), ['Alex', 'Carlton1', 'Boss_007', '🌝都乐🌝 (PM)', '张伟 (工号88)']);
+
+    sql(`CREATE TABLE ZWAPROFILEPUSHNAME (ZJID TEXT, ZPUSHNAME TEXT);
+      INSERT INTO ZWACHATSESSION VALUES
+        (2, '800666@c.us', '+IAE='),
+        (3, '800777@c.us', '+CgAQguPA2AYY04C+2AY=');
+      INSERT INTO ZWAPROFILEPUSHNAME VALUES ('800666@c.us', '林静');
+      INSERT INTO ZWAMESSAGE VALUES
+        (6, 2, 105, '+IAE=', 'Hello 6', 0, '800666@c.us', NULL),
+        (7, 3, 106, '+CgAQguPA2AYY04C+2AY=', 'Hello 7', 0, '800777@c.us', NULL);`);
+    const protoAdapter = createDesktopSource(db);
+    await protoAdapter.probe();
+    const protoChats = await protoAdapter.listChats('all', { metadataOnly: true });
+    assert.equal(protoChats.chats.find((c) => c.id === '800666@c.us').name, '林静');
+    assert.equal(protoChats.chats.find((c) => c.id === '800777@c.us').name, '800777@c.us');
+    const protoMsgs6 = await protoAdapter.getMessages('800666@c.us', 10);
+    assert.equal(protoMsgs6.messages[0].senderName, '林静');
+    const protoMsgs7 = await protoAdapter.getMessages('800777@c.us', 10);
+    assert.equal(protoMsgs7.messages[0].senderName, null);
+
+    // Multi-column group member recovery + sibling ContactsV2.sqlite + linked LID phone fallback.
+    const abDb = path.join(dir, 'ContactsV2.sqlite');
+    execFileSync('/usr/bin/sqlite3', [abDb, `
+      CREATE TABLE ZWAADDRESSBOOKCONTACT (ZFULLNAME TEXT, ZGIVENNAME TEXT, ZLASTNAME TEXT, ZBUSINESSNAME TEXT, ZHIGHLIGHTEDNAME TEXT, ZLID TEXT, ZWHATSAPPID TEXT, ZIDENTIFIER TEXT, ZPHONENUMBER TEXT, ZUSERNAME TEXT);
+      INSERT INTO ZWAADDRESSBOOKCONTACT VALUES ('王芳 (通讯录)', NULL, NULL, NULL, NULL, '900888@lid', '8613900139000@s.whatsapp.net', NULL, '+8613900139000', NULL);
+    `]);
+    sql(`INSERT INTO ZWAGROUPMEMBER VALUES
+        (6, '800888@lid', '+IAE=', '陈明', '+CgAQguPA2AYY04C+2AY=', 1, 1),
+        (7, '900888@lid', NULL, NULL, '+IAE=', 1, 1),
+        (8, '900999@lid', NULL, NULL, '+CgAQguPA2AYY04C+2AY=', 1, 1);
+      INSERT INTO ZWAJIDMAPPING VALUES ('900999@lid', '8613700137000@s.whatsapp.net');
+      INSERT INTO ZWAMESSAGE VALUES
+        (8, 1, 107, '+IAE=', 'Msg from multi-col', 0, '99@g.us', 6),
+        (9, 1, 108, '+CgAQguPA2AYY04C+2AY=', 'Msg from ContactsV2', 0, '99@g.us', 7),
+        (10, 1, 109, '+IAE=', 'Msg from LID with PN', 0, '99@g.us', 8);`);
+    const groupRecovery = createDesktopSource(db);
+    await groupRecovery.probe();
+    const gMsgs = await groupRecovery.getMessages('99@g.us', 10);
+    const byId = Object.fromEntries(gMsgs.messages.map((m) => [m.id, m]));
+    assert.equal(byId['8'].senderName, '陈明');
+    assert.equal(byId['9'].senderName, '王芳 (通讯录)');
+    assert.equal(byId['10'].senderName, null);
+    assert.equal(byId['10'].senderNumber, '8613700137000');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

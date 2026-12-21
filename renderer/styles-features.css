@@ -1561,8 +1561,9 @@ button.settings-danger-btn:hover:not(:disabled) { background: var(--red-wash); b
 .telemetry-card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .telemetry-card-head h4 { margin: 0 0 2px; font-size: 13.5px; font-weight: 600; letter-spacing: -0.01em; }
 .telemetry-card-head .hint { margin: 0; font-size: 11.5px; line-height: 1.45; }
-.telemetry-chart-stage { position: relative; min-height: 180px; }
+.telemetry-chart-stage { position: relative; min-height: 150px; }
 .telemetry-svg { width: 100%; height: auto; display: block; color: var(--ink); overflow: visible; }
+.telemetry-analysis-grid .telemetry-svg { max-height: 175px; }
 .telemetry-tooltip { position: absolute; top: 6px; min-width: 148px; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface); box-shadow: 0 10px 26px rgb(0 0 0 / 16%); font-size: 11.5px; color: var(--ink); pointer-events: none; white-space: nowrap; z-index: 6; font-variant-numeric: tabular-nums; display: grid; gap: 4px; }
 .telemetry-tooltip[hidden] { display: none; }
 .telemetry-tooltip > strong { font-size: 11px; font-weight: 600; color: var(--ink-soft); padding-bottom: 2px; border-bottom: 1px solid var(--line); }

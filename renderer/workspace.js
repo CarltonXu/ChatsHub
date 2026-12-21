@@ -7,6 +7,8 @@ let viewerScope = null;
 let viewerRevision = 0, viewerUpgrade = null, upgradingViewer = false;
 let zoom = 1;
 let viewerDragOffset = { x: 0, y: 0 };
+let viewerBox = null;
+let viewerPan = { x: 0, y: 0 };
 let workspaceRevision = 0;
 let searchDays = 0;
 let exportDays = 0;
@@ -59,8 +61,12 @@ function isAvatarPreviewUrl(url) {
 
 function resetViewerPosition() {
   viewerDragOffset = { x: 0, y: 0 };
+  viewerBox = null;
+  viewerPan = { x: 0, y: 0 };
   const dialog = $('imageViewer');
   if (dialog?.style) dialog.style.transform = '';
+  const img = $('viewerImage');
+  if (img?.style) img.style.transform = '';
 }
 
 function showImage(message, scope = null) {
@@ -76,6 +82,30 @@ function showImage(message, scope = null) {
   renderViewer();
 }
 
+function clampViewerPan(scaledW, scaledH, stageW, stageH) {
+  const maxX = Math.max(0, (scaledW - stageW) / 2);
+  const maxY = Math.max(0, (scaledH - stageH) / 2);
+  viewerPan = {
+    x: Math.max(-maxX, Math.min(maxX, viewerPan.x)),
+    y: Math.max(-maxY, Math.min(maxY, viewerPan.y)),
+  };
+  return { maxX, maxY };
+}
+
+function applyViewerPanTransform() {
+  const img = $('viewerImage'), stage = $('viewerStage');
+  if (!img?.style) return { maxX: 0, maxY: 0 };
+  const scaledW = parseFloat(img.style.width) || 0;
+  const scaledH = parseFloat(img.style.height) || 0;
+  const stageW = Math.max(1, (stage?.clientWidth ? stage.clientWidth - 32 : (parseFloat($('imageViewer')?.style?.width) || 440) - 32));
+  const stageH = Math.max(1, (stage?.clientHeight ? stage.clientHeight - 32 : (parseFloat(stage?.style?.height) || 238) - 32));
+  const limits = clampViewerPan(scaledW, scaledH, stageW, stageH);
+  img.style.transform = (viewerPan.x || viewerPan.y)
+    ? `translate(${Math.round(viewerPan.x)}px, ${Math.round(viewerPan.y)}px)`
+    : '';
+  return limits;
+}
+
 function sizeImage() {
   const img = $('viewerImage'), stage = $('viewerStage'), dialog = $('imageViewer');
   if (!img?.naturalWidth) return;
@@ -83,15 +113,29 @@ function sizeImage() {
   const viewH = (typeof window !== 'undefined' && window.innerHeight) || 800;
   const pad = 32;
   const headerH = 42;
-  const maxDialogW = Math.min(1080, Math.max(320, viewW - 40));
-  const maxDialogH = Math.min(860, Math.max(240, viewH - 40));
-  const maxImgW = Math.max(160, maxDialogW - pad);
-  const maxImgH = Math.max(120, maxDialogH - headerH - pad);
-  const fitScale = Math.min(maxImgW / img.naturalWidth, maxImgH / img.naturalHeight, 1);
-  const fitW = Math.round(img.naturalWidth * fitScale);
-  const fitH = Math.round(img.naturalHeight * fitScale);
-  const dialogW = Math.max(Math.min(440, maxDialogW), Math.min(maxDialogW, fitW + pad));
-  const dialogH = Math.max(Math.min(280, maxDialogH), Math.min(maxDialogH, fitH + headerH + pad));
+  const minDialogW = Math.min(440, Math.max(280, viewW - 24));
+  const minDialogH = Math.min(280, Math.max(200, viewH - 24));
+  let dialogW, dialogH, fitScale;
+  if (viewerBox) {
+    const maxW = Math.max(minDialogW, viewW - 24);
+    const maxH = Math.max(minDialogH, viewH - 24);
+    dialogW = Math.max(minDialogW, Math.min(maxW, Math.round(viewerBox.width)));
+    dialogH = Math.max(minDialogH, Math.min(maxH, Math.round(viewerBox.height)));
+    viewerBox = { width: dialogW, height: dialogH };
+    const availW = Math.max(120, dialogW - pad);
+    const availH = Math.max(90, dialogH - headerH - pad);
+    fitScale = Math.min(availW / img.naturalWidth, availH / img.naturalHeight);
+  } else {
+    const maxDialogW = Math.min(1080, Math.max(320, viewW - 40));
+    const maxDialogH = Math.min(860, Math.max(240, viewH - 40));
+    const maxImgW = Math.max(160, maxDialogW - pad);
+    const maxImgH = Math.max(120, maxDialogH - headerH - pad);
+    fitScale = Math.min(maxImgW / img.naturalWidth, maxImgH / img.naturalHeight, 1);
+    const fitW = Math.round(img.naturalWidth * fitScale);
+    const fitH = Math.round(img.naturalHeight * fitScale);
+    dialogW = Math.max(Math.min(440, maxDialogW), Math.min(maxDialogW, fitW + pad));
+    dialogH = Math.max(Math.min(280, maxDialogH), Math.min(maxDialogH, fitH + headerH + pad));
+  }
   if (dialog?.style) dialog.style.width = `${dialogW}px`;
   if (stage?.style) stage.style.height = `${dialogH - headerH}px`;
   const scaledW = Math.round(img.naturalWidth * fitScale * zoom);
@@ -99,7 +143,13 @@ function sizeImage() {
   img.style.width = `${scaledW}px`;
   img.style.height = `${scaledH}px`;
   img.style.marginTop = '';
-  const overflows = scaledW > dialogW - pad || scaledH > dialogH - headerH - pad;
+  const stageW = Math.max(1, dialogW - pad);
+  const stageH = Math.max(1, dialogH - headerH - pad);
+  clampViewerPan(scaledW, scaledH, stageW, stageH);
+  img.style.transform = (viewerPan.x || viewerPan.y)
+    ? `translate(${Math.round(viewerPan.x)}px, ${Math.round(viewerPan.y)}px)`
+    : '';
+  const overflows = scaledW > stageW || scaledH > stageH;
   stage?.classList?.toggle?.('is-overflowing', overflows);
   $('btnZoomReset').textContent = zoom === 1 ? '1:1' : `${Math.round(zoom * 100)}%`;
 }
@@ -110,9 +160,11 @@ function renderViewer() {
   const revision = ++viewerRevision;
   viewerUpgrade = null;
   zoom = 1;
-  $('viewerStage').scrollTo(0, 0);
+  viewerBox = null;
+  viewerPan = { x: 0, y: 0 };
+  $('viewerStage').scrollTo?.(0, 0);
   const image = $('viewerImage');
-  image.style.width = image.style.height = '';
+  image.style.width = image.style.height = image.style.transform = '';
   $('btnZoomReset').textContent = '1:1';
   image.src = message.mediaDataUrl || message.mediaUrl;
   const info = `${viewerIndex + 1} / ${viewerItems.length} · ${viewerScope ? (message.senderName || (message.fromMe ? '我' : viewerScope.name)) : senderLabel(message, currentChatName, !!currentChat?.isGroup)} · ${fmtTime(message.time)}`;
@@ -715,16 +767,16 @@ function bindWorkspace() {
     $('viewerStage')?.classList?.remove?.('is-overflowing');
     $('viewerImage').removeAttribute('src'); viewerItems = []; viewerScope = null;
   };
-  const viewerHeader = $('imageViewer')?.querySelector?.('.viewer-header');
+  const viewerDialog = $('imageViewer');
+  const viewerHeader = viewerDialog?.querySelector?.('.viewer-header');
   if (viewerHeader) {
     viewerHeader.addEventListener('pointerdown', (e) => {
       if (e.button !== 0 || e.target?.closest?.('button, a, input, select')) return;
-      const dialog = $('imageViewer');
-      if (!dialog?.open || !dialog.style) return;
+      if (!viewerDialog?.open || !viewerDialog.style) return;
       e.preventDefault();
       const startX = e.clientX, startY = e.clientY;
       const originX = viewerDragOffset.x, originY = viewerDragOffset.y;
-      const rect = dialog.getBoundingClientRect();
+      const rect = viewerDialog.getBoundingClientRect();
       const minDx = -(rect.left - originX) + 16;
       const maxDx = (window.innerWidth - (rect.right - originX)) - 16;
       const minDy = -(rect.top - originY) + 16;
@@ -734,10 +786,86 @@ function bindWorkspace() {
         const dx = Math.max(minDx, Math.min(maxDx, originX + ev.clientX - startX));
         const dy = Math.max(minDy, Math.min(maxDy, originY + ev.clientY - startY));
         viewerDragOffset = { x: dx, y: dy };
-        dialog.style.transform = `translate(${Math.round(dx)}px, ${Math.round(dy)}px)`;
+        viewerDialog.style.transform = `translate(${Math.round(dx)}px, ${Math.round(dy)}px)`;
       };
       const onUp = () => {
         viewerHeader.classList.remove('is-dragging');
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onUp);
+      };
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onUp);
+    });
+  }
+  const resizeHandles = viewerDialog?.querySelectorAll?.('[data-resize]') || [];
+  for (const handle of resizeHandles) {
+    handle.addEventListener('pointerdown', (e) => {
+      const dir = handle.dataset?.resize;
+      if (!dir || e.button !== 0 || !viewerDialog?.open || !viewerDialog.style) return;
+      e.preventDefault();
+      const rect = viewerDialog.getBoundingClientRect();
+      const startX = e.clientX, startY = e.clientY;
+      const startW = rect.width, startH = rect.height;
+      const originDx = viewerDragOffset.x, originDy = viewerDragOffset.y;
+      const viewW = window.innerWidth || 1280;
+      const viewH = window.innerHeight || 800;
+      const minW = Math.min(440, Math.max(280, viewW - 24));
+      const minH = Math.min(280, Math.max(200, viewH - 24));
+      const maxW = Math.max(minW, viewW - 24);
+      const maxH = Math.max(minH, viewH - 24);
+      const onMove = (ev) => {
+        const dxMouse = ev.clientX - startX;
+        const dyMouse = ev.clientY - startY;
+        let nextW = startW;
+        let nextH = startH;
+        if (dir.includes('e')) nextW = startW + dxMouse;
+        if (dir.includes('w')) nextW = startW - dxMouse;
+        if (dir.includes('s')) nextH = startH + dyMouse;
+        if (dir.includes('n')) nextH = startH - dyMouse;
+        nextW = Math.max(minW, Math.min(maxW, nextW));
+        nextH = Math.max(minH, Math.min(maxH, nextH));
+        const dw = nextW - startW;
+        const dh = nextH - startH;
+        let nextDx = originDx;
+        let nextDy = originDy;
+        if (dir.includes('e')) nextDx += dw / 2;
+        if (dir.includes('w')) nextDx -= dw / 2;
+        if (dir.includes('s')) nextDy += dh / 2;
+        if (dir.includes('n')) nextDy -= dh / 2;
+        viewerBox = { width: nextW, height: nextH };
+        viewerDragOffset = { x: nextDx, y: nextDy };
+        viewerDialog.style.transform = (nextDx || nextDy)
+          ? `translate(${Math.round(nextDx)}px, ${Math.round(nextDy)}px)`
+          : '';
+        sizeImage();
+      };
+      const onUp = () => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onUp);
+      };
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onUp);
+    });
+  }
+  const viewerStage = $('viewerStage');
+  if (viewerStage) {
+    viewerStage.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 || !viewerDialog?.open) return;
+      if (!viewerStage.classList?.contains('is-overflowing')) return;
+      e.preventDefault();
+      const startX = e.clientX, startY = e.clientY;
+      const originX = viewerPan.x, originY = viewerPan.y;
+      viewerStage.classList?.add('is-panning');
+      const onMove = (ev) => {
+        viewerPan = { x: originX + (ev.clientX - startX), y: originY + (ev.clientY - startY) };
+        applyViewerPanTransform();
+      };
+      const onUp = () => {
+        viewerStage.classList?.remove('is-panning');
         window.removeEventListener('pointermove', onMove);
         window.removeEventListener('pointerup', onUp);
         window.removeEventListener('pointercancel', onUp);
@@ -752,7 +880,7 @@ function bindWorkspace() {
   const adjust = (value) => { zoom = Math.min(5, Math.max(.5, value)); sizeImage(); };
   $('btnZoomOut').onclick = () => adjust(zoom / 1.25);
   $('btnZoomIn').onclick = () => adjust(zoom * 1.25);
-  $('btnZoomReset').onclick = () => adjust(1);
+  $('btnZoomReset').onclick = () => { viewerBox = null; viewerPan = { x: 0, y: 0 }; adjust(1); };
   $('viewerImage').ondblclick = () => adjust(zoom === 1 ? 2 : 1);
   $('imageViewer').addEventListener('keydown', (e) => { if (e.key === 'ArrowLeft') moveViewer(-1); if (e.key === 'ArrowRight') moveViewer(1); });
   $('viewerStage').addEventListener('wheel', (e) => {

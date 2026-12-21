@@ -311,12 +311,11 @@ window.aiTelemetryDashboard = (() => {
     histGuide.style.display = 'none';
     svg.append(histGuide);
     data.histogram.forEach((bin, index) => {
-      const horizontal = 22 + index * 65, height = bin.count / maximum * 108;
-      const bar = svgNode('rect', { x: horizontal, y: 123 - height, width: 36, height, rx: 4, fill: index === 4 ? colors[3] : colors[1], opacity: .78 });
+      const horizontal = 36 + index * 96, width = 46, cx = horizontal + width / 2, height = bin.count / maximum * 108;
+      const bar = svgNode('rect', { x: horizontal, y: 123 - height, width, height, rx: 4, fill: index === 4 ? colors[3] : colors[1], opacity: .78 });
       bar.style.cursor = index === 4 ? 'pointer' : 'default';
       bar.appendChild(svgNode('title', {}, `${bin.label}：${bin.count} 个请求`));
       bar.addEventListener?.('mousemove', (event) => {
-        const cx = horizontal + 18;
         histGuide.setAttribute('x1', cx); histGuide.setAttribute('x2', cx); histGuide.style.display = '';
         bar.setAttribute('opacity', '1');
         const share = totalCompleted ? `${(bin.count / totalCompleted * 100).toFixed(1)}%` : '0%';
@@ -330,8 +329,8 @@ window.aiTelemetryDashboard = (() => {
         hideTooltip(histTip);
       });
       if (index === 4) bar.addEventListener?.('click', () => get('tmSlowLink')?.click?.());
-      svg.append(bar, svgNode('text', { x: horizontal + 18, y: 116 - height, 'text-anchor': 'middle', fill: 'currentColor', 'font-size': 10 }, bin.count),
-        svgNode('text', { x: horizontal + 18, y: 149, 'text-anchor': 'middle', fill: 'currentColor', opacity: .7, 'font-size': 10 }, bin.label));
+      svg.append(bar, svgNode('text', { x: cx, y: 116 - height, 'text-anchor': 'middle', fill: 'currentColor', 'font-size': 10 }, bin.count),
+        svgNode('text', { x: cx, y: 149, 'text-anchor': 'middle', fill: 'currentColor', opacity: .7, 'font-size': 10 }, bin.label));
     });
 
     const hourlySvg = get('tmHourly');
@@ -348,14 +347,13 @@ window.aiTelemetryDashboard = (() => {
       let peakHour = null;
       for (const h of hours) if (!peakHour || h.calls > peakHour.calls) peakHour = h;
       hours.forEach((h, idx) => {
-        const x = 14 + idx * 13.5;
+        const x = 18 + idx * 20.5, width = 14, cx = x + width / 2;
         const barH = h.calls ? Math.max(3, h.calls / hMax * 112) : 0;
         const fill = h.failures ? colors[5] : h.failovers ? colors[3] : colors[0];
-        const bar = svgNode('rect', { x, y: 130 - barH, width: 9.5, height: barH, rx: 2.5, fill, opacity: h.calls ? 0.82 : 0.15 });
-        const hit = svgNode('rect', { x: x - 1.5, y: 14, width: 13, height: 118, fill: 'transparent' });
+        const bar = svgNode('rect', { x, y: 130 - barH, width, height: barH, rx: 3, fill, opacity: h.calls ? 0.82 : 0.15 });
+        const hit = svgNode('rect', { x: x - 3, y: 14, width: width + 6, height: 118, fill: 'transparent' });
         hit.style.cursor = 'crosshair';
         hit.addEventListener?.('mousemove', (event) => {
-          const cx = x + 4.75;
           hGuide.setAttribute('x1', cx); hGuide.setAttribute('x2', cx); hGuide.style.display = '';
           bar.setAttribute('opacity', '1');
           renderTooltipHtml(hourlyTip, `${String(h.hour).padStart(2, '0')}:00 – ${String(h.hour).padStart(2, '0')}:59`, [
@@ -372,7 +370,7 @@ window.aiTelemetryDashboard = (() => {
           hideTooltip(hourlyTip);
         });
         hourlySvg.append(bar, hit);
-        if (idx % 6 === 0) hourlySvg.append(svgNode('text', { x: x + 4.75, y: 150, 'text-anchor': 'middle', fill: 'currentColor', opacity: .65, 'font-size': 9.5 }, h.label));
+        if (idx % 6 === 0) hourlySvg.append(svgNode('text', { x: cx, y: 150, 'text-anchor': 'middle', fill: 'currentColor', opacity: .65, 'font-size': 10 }, h.label));
       });
       if (get('tmHourlyNote')) {
         get('tmHourlyNote').textContent = peakHour?.calls ? `调用高峰：${String(peakHour.hour).padStart(2, '0')}:00 时段（${peakHour.calls} 次尝试）。` : '当前范围暂无分时段调用记录。';

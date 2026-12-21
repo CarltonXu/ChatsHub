@@ -98,7 +98,19 @@ test('viewer resolves stale cloned message objects by id and sizes frame without
   assert.equal(dialog.style.width, '440px');
   assert.equal(classes.has('is-overflowing'), false);
 
-  // Explicit zoom marks overflowing so stage can pan/scroll cleanly.
+  // Explicit zoom marks overflowing and clamps panning without scrollbars.
   vm.runInContext('zoom = 3; sizeImage();', ctx);
   assert.equal(classes.has('is-overflowing'), true);
+  vm.runInContext('viewerPan = { x: 9999, y: -9999 }; applyViewerPanTransform();', ctx);
+  assert.notEqual(image.style.transform, '');
+  assert.ok(Math.abs(vm.runInContext('viewerPan.x', ctx)) < 9999);
+  assert.ok(Math.abs(vm.runInContext('viewerPan.y', ctx)) < 9999);
+
+  // User window resize scales image proportionally to fill the resized frame without overflow.
+  vm.runInContext('zoom = 1; viewerBox = { width: 880, height: 640 }; sizeImage();', ctx);
+  assert.equal(dialog.style.width, '880px');
+  assert.equal(stage.style.height, '598px');
+  assert.ok(parseInt(image.style.width, 10) > 220, 'enlarging the preview window enlarges the image proportionally');
+  assert.equal(parseInt(image.style.width, 10), Math.round(parseInt(image.style.height, 10) * (220 / 160)));
+  assert.equal(classes.has('is-overflowing'), false);
 });

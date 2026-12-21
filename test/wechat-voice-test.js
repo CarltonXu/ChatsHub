@@ -5,6 +5,7 @@ const fs=require('node:fs/promises');
 const os=require('node:os');
 const path=require('node:path');
 const {encode}=require('../vendor/silk-wasm');
+const {parseReaderJSON}=require('../src/wechat/wechat-reader');
 const {voiceDuration,voiceRecord,isVoiceReference,readVoice,decodeVoiceInWorker}=require('../src/wechat/wechat-voice');
 const {createWechatSource}=require('../src/wechat/wechat-source');
 const {registerWechat}=require('../src/wechat/wechat-ipc');
@@ -34,9 +35,24 @@ test('voice sharded lookup stays on the account path and uses the exact message'
   const dir=path.join(root,'db_storage','message');await fs.mkdir(dir,{recursive:true});await fs.writeFile(path.join(dir,'media_1.db'),'fixture');
   const outside=path.join(root,'outside.db');await fs.writeFile(outside,'fixture');await fs.symlink(outside,path.join(dir,'media_0.db'));
   const calls=[];
-  const r=await readVoice(root,{chatId:'room',timestamp:12,local:3,server:'45'},async(...args)=>{calls.push(args);if(args[0]==='voice')throw new Error('db_read_failed');return [{hex:'0102'}];});
+  const r=await readVoice(root,{chatId:'room',timestamp:12,local:3,server:'45'},async(...args)=>{calls.push(args);if(args[0]==='voice')return [{hex:'ffff'}];return [{hex:'0102'}];});
   assert.deepEqual(r,Buffer.from([1,2]));
-  assert.deepEqual(calls,[['voice','room',12,3,'45'],['voice-shard','room',12,3,`45:${path.join(dir,'media_1.db')}`]]);
+  assert.deepEqual(calls,[['voice-shard','room',12,3,`45:${path.join(dir,'media_1.db')}`]]);
+
+  await fs.writeFile(path.join(dir,'biz_media_0.db'),'fixture');
+  const fallbackCalls=[];
+  const r2=await readVoice(root,{chatId:'gh_news',timestamp:100,local:7,server:'55'},async(...args)=>{
+    fallbackCalls.push(args);
+    if(args[0]==='voice-shard-window'&&args[4]===`0:${path.join(dir,'biz_media_0.db')}`)return [{hex:'0203'}];
+    return [];
+  });
+  assert.deepEqual(r2,Buffer.from([2,3]));
+  assert.equal(fallbackCalls[0][0],'voice-shard');
+  assert.equal(fallbackCalls[0][4],`55:${path.join(dir,'biz_media_0.db')}`);
+  assert.ok(!fallbackCalls.some(([action])=>action==='voice'));
+
+  const neg=parseReaderJSON('[{"server_id":-9223372036854775807,"local_id":2}]');
+  assert.equal(neg[0].chatsHubExactServerId,'-9223372036854775807');
 });
 test('voiceRef bypasses the current-page cache and timestamp re-read in source and IPC',async(t)=>{
   const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'chatshub-voice-ref-')));t.after(()=>fs.rm(root,{recursive:true,force:true}));

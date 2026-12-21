@@ -30,6 +30,8 @@
   let contextDrawerState = { open: false, proposalId: '', ev: null, before: 8, after: 8, reqSeq: 0, loading: false, data: null };
 
   const wxTimelineGroupAvatars = new Map();
+  const wxTimelineDirectAvatars = new Map();
+  let wxTimelineSelfAvatar = '';
   let wxTimelineConnectionCache = { id: '', checkedAt: 0 };
 
   function timelineAvatarTone(name) {
@@ -39,49 +41,78 @@
     return String((hash >>> 0) % 6);
   }
 
+  function unwrapAvatarUrl(found) {
+    if (Array.isArray(found)) return found.find((u) => typeof u === 'string' && u) || null;
+    return typeof found === 'string' && found ? found : null;
+  }
+
   function resolveTimelineAvatar(ev) {
     const sender = ev.fromMe ? '我' : (ev.sender || '成员');
-    let url = null;
-    if (ev.fromMe) {
-      if (ev.provider === 'wechat' && typeof window.wechatSidebarAccount === 'function') {
-        url = window.wechatSidebarAccount()?.profile?.avatarUrl || null;
+    let url = unwrapAvatarUrl(ev.avatarUrl);
+    if (!url && ev.fromMe) {
+      if (ev.provider === 'wechat') {
+        url = (typeof window.wechatSidebarAccount === 'function' ? unwrapAvatarUrl(window.wechatSidebarAccount()?.profile?.avatarUrl) : null)
+          || wxTimelineSelfAvatar || null;
+      } else if (ev.provider === 'whatsapp' && typeof latestStatus !== 'undefined') {
+        url = unwrapAvatarUrl(latestStatus?.me?.avatarUrl);
       }
-    } else if (ev.chatId && !/@(?:chatroom|g\.us)$/.test(ev.chatId)) {
+    } else if (!url && ev.chatId && !/@(?:chatroom|g\.us)$/.test(ev.chatId)) {
       const lookup = ev.provider === 'wechat' ? window.lookupWxChatAvatar : window.lookupWaChatAvatar;
       const found = typeof lookup === 'function' ? lookup(ev.chatId) : null;
-      url = Array.isArray(found) ? null : found;
-    } else if (ev.provider === 'wechat' && ev.chatId && /@chatroom$/.test(ev.chatId)) {
-      url = wxTimelineGroupAvatars.get(ev.chatId)?.get(sender) || null;
+      url = unwrapAvatarUrl(found) || (ev.provider === 'wechat' ? (wxTimelineDirectAvatars.get(ev.chatId) || null) : null);
+    } else if (!url && ev.provider === 'wechat' && ev.chatId && /@chatroom$/.test(ev.chatId)) {
+      url = wxTimelineGroupAvatars.get(ev.chatId)?.get(sender) || wxTimelineGroupAvatars.get(ev.chatId)?.get(sender.trim()) || null;
     }
     return { sender, url };
   }
 
   function renderTimelineAvatar(el, sender, url, key) {
-    if (el.dataset) el.dataset.avatarTone = timelineAvatarTone(sender);
+    const resolvedUrl = unwrapAvatarUrl(url);
     if (typeof window.setAvatar === 'function' && el.classList) {
-      window.setAvatar(el, sender, url || null, false, key || sender);
+      window.setAvatar(el, sender, resolvedUrl || null, false, key || sender);
+      // window.setAvatar clears data-avatar-tone on non-group elements; restore tone so monogram fallback stays styled.
+      if (el.dataset) el.dataset.avatarTone = timelineAvatarTone(sender);
       return;
     }
-    if (url) {
+    if (el.dataset) el.dataset.avatarTone = timelineAvatarTone(sender);
+    el.textContent = Array.from(String(sender || '成').trim())[0] || '成';
+    if (resolvedUrl) {
       const img = document.createElement('img');
       img.alt = '';
-      img.src = url;
+      img.addEventListener?.('error', () => img.remove(), { once: true });
+      img.src = resolvedUrl;
       el.append(img);
-      return;
     }
-    el.textContent = Array.from(String(sender || '成').trim())[0] || '成';
   }
 
   async function hydrateTimelineGroupAvatars(timeline, proposalId) {
-    if (!window.bridge?.wxStatus || !window.bridge?.wxGroupMembers || !window.bridge?.wxMessageAvatars) return;
+    if (!window.bridge?.wxStatus) return;
     const neededByChat = new Map();
+    const directChatIds = new Set();
+    let needSelf = false;
     for (const ev of timeline) {
-      if (ev.fromMe || ev.userSupplement || ev.provider !== 'wechat' || !ev.chatId || !/@chatroom$/.test(ev.chatId) || !ev.sender) continue;
-      if (wxTimelineGroupAvatars.get(ev.chatId)?.has(ev.sender)) continue;
-      if (!neededByChat.has(ev.chatId)) neededByChat.set(ev.chatId, new Set());
-      neededByChat.get(ev.chatId).add(ev.sender);
+      if (ev.userSupplement || ev.provider !== 'wechat') continue;
+      if (ev.fromMe) {
+        const hasSelf = (typeof window.wechatSidebarAccount === 'function' && window.wechatSidebarAccount()?.profile?.avatarUrl) || wxTimelineSelfAvatar;
+        if (!hasSelf) needSelf = true;
+        continue;
+      }
+      if (!ev.chatId) continue;
+      if (/@chatroom$/.test(ev.chatId)) {
+        const label = ev.sender || '';
+        if (!label) continue;
+        if (wxTimelineGroupAvatars.get(ev.chatId)?.has(label)) continue;
+        if (!neededByChat.has(ev.chatId)) neededByChat.set(ev.chatId, { names: new Set(), ids: new Map() });
+        const bucket = neededByChat.get(ev.chatId);
+        bucket.names.add(label);
+        if (ev.senderId) bucket.ids.set(label, ev.senderId);
+      } else {
+        const existing = (typeof window.lookupWxChatAvatar === 'function' ? unwrapAvatarUrl(window.lookupWxChatAvatar(ev.chatId)) : null)
+          || wxTimelineDirectAvatars.get(ev.chatId);
+        if (!existing) directChatIds.add(ev.chatId);
+      }
     }
-    if (!neededByChat.size) return;
+    if (!neededByChat.size && !directChatIds.size && !needSelf) return;
     try {
       let connectionId = wxTimelineConnectionCache.id;
       if (!connectionId || Date.now() - wxTimelineConnectionCache.checkedAt > 20000) {
@@ -90,14 +121,71 @@
         wxTimelineConnectionCache = { id: connectionId, checkedAt: Date.now() };
       }
       if (!connectionId) return;
-      for (const [chatId, senderNames] of neededByChat) {
+      const updateLookupNodes = (prefix, matchFn) => {
         if (selectedProposalId !== proposalId) return;
-        const membersRes = await window.bridge.wxGroupMembers({ chatId, connectionId }).catch(() => null);
-        if (!membersRes?.ok || !Array.isArray(membersRes.members)) continue;
-        const nameToId = new Map();
-        for (const m of membersRes.members) {
-          if (m?.id && m?.name && senderNames.has(m.name) && !nameToId.has(m.name)) {
-            nameToId.set(m.name, m.id);
+        const listEl = byId('inspectorEvidenceList');
+        const nodes = listEl?.querySelectorAll ? listEl.querySelectorAll('[data-avatar-lookup]') : [];
+        for (const face of nodes) {
+          const targetKey = face.dataset?.avatarLookup || '';
+          if (prefix && !targetKey.startsWith(prefix)) continue;
+          matchFn(face, targetKey);
+        }
+      };
+
+      if (needSelf && window.bridge.wxProfile) {
+        const prof = await window.bridge.wxProfile(connectionId).catch(() => null);
+        const selfUrl = unwrapAvatarUrl(prof?.avatarUrl);
+        if (selfUrl) {
+          wxTimelineSelfAvatar = selfUrl;
+          updateLookupNodes('me:wechat', (face) => renderTimelineAvatar(face, '我', selfUrl, 'me:wechat'));
+        }
+      }
+
+      if (directChatIds.size && (typeof window.hydrateWxSearchAvatars === 'function' || window.bridge.wxChatAvatars)) {
+        const ids = [...directChatIds];
+        const resolved = typeof window.hydrateWxSearchAvatars === 'function'
+          ? await window.hydrateWxSearchAvatars(ids, connectionId).catch(() => ({}))
+          : {};
+        const missing = ids.filter((id) => !unwrapAvatarUrl(resolved?.[id]));
+        if (missing.length && window.bridge.wxChatAvatars) {
+          for (let i = 0; i < missing.length; i += 8) {
+            if (selectedProposalId !== proposalId) return;
+            const r = await window.bridge.wxChatAvatars(missing.slice(i, i + 8), connectionId).catch(() => null);
+            if (r?.ok && r.avatars) Object.assign(resolved, r.avatars);
+          }
+        }
+        const updatedDirect = new Map();
+        for (const id of ids) {
+          const url = unwrapAvatarUrl(resolved?.[id]);
+          if (url) { wxTimelineDirectAvatars.set(id, url); updatedDirect.set(id, url); }
+        }
+        if (updatedDirect.size) {
+          updateLookupNodes('direct:', (face, targetKey) => {
+            const chatId = targetKey.slice('direct:'.length);
+            const url = updatedDirect.get(chatId);
+            if (url) renderTimelineAvatar(face, face.textContent || '聊', url, `wechat:${chatId}`);
+          });
+        }
+      }
+
+      if (!window.bridge?.wxGroupMembers || !window.bridge?.wxMessageAvatars) return;
+      for (const [chatId, bucket] of neededByChat) {
+        if (selectedProposalId !== proposalId) return;
+        const nameToId = new Map(bucket.ids);
+        const needLookup = [...bucket.names].some((n) => !nameToId.has(n));
+        if (needLookup) {
+          const membersRes = await window.bridge.wxGroupMembers({ chatId, connectionId }).catch(() => null);
+          if (membersRes?.ok && Array.isArray(membersRes.members)) {
+            const byTrim = new Map();
+            for (const m of membersRes.members) {
+              const t = String(m?.name || '').trim();
+              if (m?.id && t && !byTrim.has(t)) byTrim.set(t, m.id);
+            }
+            for (const n of bucket.names) {
+              if (nameToId.has(n)) continue;
+              const hit = byTrim.get(String(n).trim());
+              if (hit) nameToId.set(n, hit);
+            }
           }
         }
         const ids = [...new Set(nameToId.values())].slice(0, 40);
@@ -108,20 +196,16 @@
         if (!map) { map = new Map(); wxTimelineGroupAvatars.set(chatId, map); }
         const updatedNames = new Map();
         for (const [name, uid] of nameToId) {
-          const url = avRes.avatars[uid] || '';
-          map.set(name, url);
+          const url = unwrapAvatarUrl(avRes.avatars[uid]);
+          map.set(name, url || '');
           if (url) updatedNames.set(name, url);
         }
-        if (updatedNames.size && selectedProposalId === proposalId) {
-          const listEl = byId('inspectorEvidenceList');
-          const nodes = listEl?.querySelectorAll ? listEl.querySelectorAll('[data-avatar-lookup]') : [];
-          for (const face of nodes) {
-            const targetKey = face.dataset?.avatarLookup || '';
-            if (!targetKey.startsWith(`${chatId}:`)) continue;
+        if (updatedNames.size) {
+          updateLookupNodes(`${chatId}:`, (face, targetKey) => {
             const sender = targetKey.slice(chatId.length + 1);
             const url = updatedNames.get(sender);
             if (url) renderTimelineAvatar(face, sender, url, `${chatId}:${sender}`);
-          }
+          });
         }
       }
     } catch { /* Keep clean monogram avatars when offline. */ }
@@ -337,7 +421,7 @@
     } else if (!url && !msg.fromMe && ev.chatId && !data?.isGroup && !/@(?:chatroom|g\.us)$/.test(ev.chatId)) {
       const lookup = ev.provider === 'wechat' ? window.lookupWxChatAvatar : window.lookupWaChatAvatar;
       const found = typeof lookup === 'function' ? lookup(ev.chatId) : null;
-      url = Array.isArray(found) ? '' : (found || '');
+      url = unwrapAvatarUrl(found) || '';
     }
     const key = msg.senderId || `${ev.provider || ''}:${ev.chatId || ''}:${sender}`;
     return { sender, url, key };
@@ -1394,8 +1478,10 @@
         seenSenders.add(label);
         const mini = document.createElement('span');
         mini.className = 'timeline-stack-mini';
-        if (!item.isUserSupplement && item.ev.provider === 'wechat' && item.ev.chatId && /@chatroom$/.test(item.ev.chatId)) {
-          mini.dataset.avatarLookup = `${item.ev.chatId}:${label}`;
+        if (!item.isUserSupplement && item.ev.provider === 'wechat') {
+          if (item.ev.fromMe) mini.dataset.avatarLookup = 'me:wechat';
+          else if (item.ev.chatId && /@chatroom$/.test(item.ev.chatId)) mini.dataset.avatarLookup = `${item.ev.chatId}:${label}`;
+          else if (item.ev.chatId) mini.dataset.avatarLookup = `direct:${item.ev.chatId}`;
         }
         renderTimelineAvatar(mini, label, url, `${item.ev.provider}:${item.ev.chatId}:${label}`);
         stackWrap.append(mini);
@@ -1496,8 +1582,10 @@
       const avatarFace = document.createElement('span');
       avatarFace.className = 'timeline-avatar-face';
       const faceLabel = isUserSupplement ? '我' : sender;
-      if (!isUserSupplement && ev.provider === 'wechat' && ev.chatId && /@chatroom$/.test(ev.chatId)) {
-        avatarFace.dataset.avatarLookup = `${ev.chatId}:${faceLabel}`;
+      if (!isUserSupplement && ev.provider === 'wechat') {
+        if (ev.fromMe) avatarFace.dataset.avatarLookup = 'me:wechat';
+        else if (ev.chatId && /@chatroom$/.test(ev.chatId)) avatarFace.dataset.avatarLookup = `${ev.chatId}:${faceLabel}`;
+        else if (ev.chatId) avatarFace.dataset.avatarLookup = `direct:${ev.chatId}`;
       }
       renderTimelineAvatar(avatarFace, faceLabel, url, `${ev.provider}:${ev.chatId}:${faceLabel}`);
       avatarNode.append(avatarFace);

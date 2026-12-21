@@ -146,18 +146,21 @@ function groupAvatarTone(id) {
   return GROUP_AVATAR_TONES[(hash >>> 0) % GROUP_AVATAR_TONES.length];
 }
 
-function setAvatar(element, name, url, group = false, id = name) {
+function setAvatar(element, name, url, group = false, id = name, kind = '') {
   const initial = chatInitial(name);
   const tone = group ? groupAvatarTone(id) : '';
   const urls=Array.isArray(url)?url.filter(Boolean).slice(0,4):url?[url]:[];
-  const key = `${initial}|${urls.join('|')}|${tone}`;
+  const systemKind = !urls.length && !group && ['official_accounts', 'service_accounts', 'service_notifications', 'minimized_groups'].includes(kind) ? kind : '';
+  const key = `${initial}|${urls.join('|')}|${tone}|${systemKind}`;
   if (element.dataset.avatarKey === key) return;
   element.dataset.avatarKey = key;
   if(urls.length>1)element.dataset.avatarTiles=String(urls.length);else delete element.dataset.avatarTiles;
   element.classList.toggle('avatar-group', group);
   if (group) element.dataset.avatarTone = tone;
   else delete element.dataset.avatarTone;
-  element.textContent = group ? '' : initial;
+  if (systemKind) element.dataset.systemAvatar = systemKind;
+  else delete element.dataset.systemAvatar;
+  element.textContent = (group || systemKind) ? '' : initial;
   if (!urls.length) return;
   for(const source of urls){if(typeof isAvatarPreviewUrl==='function'&&!isAvatarPreviewUrl(source))continue;const photo=document.createElement('img');photo.alt='';photo.addEventListener('error',()=>photo.remove(),{once:true});element.appendChild(photo);photo.src=source;}
 }

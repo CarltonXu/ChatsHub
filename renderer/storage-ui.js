@@ -6,9 +6,9 @@ function bindWechatStorage(){
   const windows = bridge.platform === 'win32';
   const by=(key)=>$('storage'+key), detail=by('Detail'),review=by('ReviewDialog');
   const labels={image:'图片',video:'视频',document:'文档',other:'其他'};
-  const reason={kept:'已保留',hardlink:'共享硬链接，不可清理',unknown_format:'格式未纳入清理范围',changed:'文件已改变或不可读取',preview:'已验证预览，可移入废纸篓',needs_backup:'需先备份',backed:'备份已校验',backup_failed:'备份失败，已拦截',trashed:'已移入废纸篓',skipped:'已跳过',failed:'失败',file_changed:'文件已改变，请重新扫描',different_volume:'暂存区与微信文件不在同一磁盘，已跳过',source_changed:'微信账号已切换，请重新打开「空间」。',busy:'已有扫描、备份或清理在运行，请稍后再试。',backup_location:'备份目录必须在微信目录之外。',backup_verify:'备份已改变或未通过校验',destination_exists:'原位置已有文件，不会覆盖。',recovery_needed:'需要恢复，请回到「空间」查看。',review_expired:'审核已过期，请重新审核清单。',nothing_ready:'没有可移入废纸篓的文件。',choose_chat:'请选择要核验的微信会话。',message_not_found:'这次未在该会话最近 100 条消息中核验到唯一来源。',unsupported_preview:'无法在这里预览此文件，可在文件夹中查看。',preview_too_large:'图片超过预览上限，请在文件夹中查看。',image_key_required:'图片尚不能解密，请先检查微信图片密钥。',image_key_invalid:'微信图片密钥无法解码此文件。',unsafe_directory:'存储索引目录的权限不安全，未执行操作。'};
+  const reason={kept:'已保留',hardlink:'共享硬链接',unknown_format:'其他文件类型',changed:'文件已改变或不可读取',preview:'已验证预览，可移入废纸篓',needs_backup:'可备份（也可直接清理）',backed:'备份已校验',backup_failed:'备份失败（仍可直接清理）',trashed:'已移入废纸篓',skipped:'已跳过',failed:'失败',file_changed:'文件已改变，请重新扫描',different_volume:'暂存区与微信文件不在同一磁盘，已跳过',source_changed:'微信账号已切换，请重新打开「空间」。',busy:'已有扫描、备份或清理在运行，请稍后再试。',backup_location:'备份目录必须在微信目录之外。',backup_verify:'备份已改变或未通过校验',destination_exists:'原位置已有文件，不会覆盖。',recovery_needed:'需要恢复，请回到「空间」查看。',review_expired:'审核已过期，请重新审核清单。',nothing_ready:'没有可移入废纸篓的文件。',choose_chat:'请选择要核验的微信会话。',message_not_found:'这次未在该会话最近 100 条消息中核验到唯一来源。',unsupported_preview:'无法在这里预览此文件，可在文件夹中查看。',preview_too_large:'图片超过预览上限，请在文件夹中查看。',image_key_required:'图片尚不能解密，请先检查微信图片密钥。',image_key_invalid:'微信图片密钥无法解码此文件。',unsafe_directory:'存储索引目录的权限不安全，未执行操作。'};
   Object.assign(reason,{
-    needs_backup:'请先备份，或在清理篮标记为不备份。',
+    needs_backup:'可直接移入废纸篓，也可先备份。',
     history_unavailable:'此连接暂不支持读取微信历史附件。',
     file_missing:'本机已找不到这项文件。请重新扫描。',
     file_access:'无法访问原文件。请检查 ChatsHub 的磁盘访问权限。',
@@ -86,7 +86,7 @@ function bindWechatStorage(){
   let trashRun=null;
   const facetNames={kind:'文件类型',chat:'会话',verdict:'清理状态',source:'关联状态',state:'管理状态'};
   const facets=new Map();
-  const verdictLabels={candidate:'可复核',check:'需确认',keep:'手动保留',blocked:'仅盘点 / 不可移动'};
+  const verdictLabels={candidate:'预览缓存',check:'原始文件',keep:'手动保留',blocked:'已解除限制'};
   const sourceLabels={verified:'副本已验证',history:'发送记录已找到',multiple:'多会话引用或候选',unknown:'来源待查'};
   const stateLabels={unprocessed:'未处理',kept:'已手动保留',sensitive:'疑似敏感',basket:'已加入清理篮',duplicate:'完全重复',preview:'缩略图'};
   let attachmentIndex=null, attachmentChats=[], attachmentRefreshAt=0, attachmentDetailSeq=0, sendingOffset=0;
@@ -105,8 +105,8 @@ function bindWechatStorage(){
   const running=()=>!!scanSteps[progress?.phase];
   const sourceName=(r)=>r.sourceKind==='multiple'?`${count(r.referenceCount)} 个会话引用`:r.nameOfChat ||
     (r.history?.multiple?'多条发送记录':r.history?.chat?`${r.history.chat} · 候选`:r.sourceKind==='unmatched'?'会话未匹配':r.sourceKind==='shared'?'微信共享缓存':'未关联会话');
-  const selectable=(r)=>!windows&&!r.kept&&!r.inventory&&r.links===1;
-  const blockedLabel=(r)=>r.kept?'已手动保留':r.links>1?'共享硬链接':'仅盘点';
+  const selectable=(r)=>!windows&&!r.kept;
+  const blockedLabel=(r)=>r.kept?'已手动保留':'仅浏览';
   const picked=(r)=>bulk?!!r.bulkSelected:selected.has(r.id);
   const pickedCount=()=>bulk?.total??selected.size;
   const thumbCapable=(r)=>r.kind==='image'||r.kind==='video'||r.kind==='document'&&r.openable;
@@ -142,6 +142,7 @@ function bindWechatStorage(){
     if(sender)tags.push(tag(sender,'source'));
     if(sent)tags.push(tag(`发送于 ${date(sent*1000)}`,'neutral'));
     else if(r.time)tags.push(tag(`修改于 ${date(r.time)}`,'neutral'));
+    if(r.links>1)tags.push(tag('共享硬链接','neutral'));
     if(r.duplicate)tags.push(tag('重复文件','check'));
     if(r.kept)tags.push(tag('已手动保留','protect'));
     if(r.sensitive)tags.push(tag('疑似敏感 · 建议复核','check'));
@@ -460,7 +461,7 @@ function bindWechatStorage(){
       const b=button(pickingReference?'用作参考图':kept?blockedLabel(r):checked?'移出清理篮':'加入清理篮',()=>{if(pickingReference){void setReference(r.id);return;}void changeSelection([r],!picked(r));},`add-btn${kept&&!pickingReference?' locked':checked?' added':''}`);
       b.disabled=!pickingReference&&kept&&!checked;if(!windows||pickingReference)action.append(b);
       if(!pickingReference){const keep=button(r.kept?'解除保留':'保留',()=>void toggleFileKeep(r),'quiet storage-row-keep');keep.setAttribute('aria-label',`${r.kept?'解除保留':'保留'}：${r.name}`);action.append(keep);}
-      row.append(info,badge(windows?(r.kept?'已保留':'仅浏览'):kept?blockedLabel(r):r.preview?'可复核':'需确认',windows||kept?'keep':r.preview?'candidate':'check'),el('span',size(r.size),'fsize'),action);
+      row.append(info,badge(windows?(r.kept?'已保留':'仅浏览'):kept?blockedLabel(r):r.preview?'可直接清理':'原始文件',windows||kept?'keep':r.preview?'candidate':'neutral'),el('span',size(r.size),'fsize'),action);
       return row;
     };
     const isDupMode=!pickingReference&&Boolean(loadedScope?.duplicates);
@@ -1016,7 +1017,7 @@ function bindWechatStorage(){
     const r=item;if(!r)return;
     text(by('DetailName'),r.name);text(by('DetailMeta'),`${size(r.size)} · ${r.time?`修改于 ${date(r.time,true)}`:'修改日期未知'}`);
     by('DetailTags').replaceChildren(...fileTags(r));
-    text(by('DetailNote'),[r.folder,r.nameOfChat?`${r.message?'已核验消息':r.sourceKind==='database'?'微信数据库引用':'旧版会话关联，重新扫描后核验'}：${r.nameOfChat}`:sourceName(r),r.kept?'已手动保留':r.links>1?'共享硬链接：多个本机文件名指向同一份磁盘数据，移除这一条通常不释放空间。ChatsHub 不移动这类文件。':windows||r.inventory?'此文件仅供盘点':r.preview?'预览文件，执行前会再校验':'原始附件，可在清理篮选择是否备份',r.sensitive?'疑似敏感资料，是否保留由你决定':''].filter(Boolean).join(' · '));
+    text(by('DetailNote'),[r.folder,r.nameOfChat?`${r.message?'已核验消息':r.sourceKind==='database'?'微信数据库引用':'旧版会话关联，重新扫描后核验'}：${r.nameOfChat}`:sourceName(r),r.kept?'已手动保留':r.links>1?'共享硬链接（多份文件共用磁盘空间，清理全部副本后释放空间）':windows?'此版本仅浏览':r.preview?'预览文件，可直接移入废纸篓':'原始附件，可直接移入废纸篓或先备份',r.sensitive?'疑似敏感资料，是否保留由你决定':''].filter(Boolean).join(' · '));
     by('Inspect').hidden=by('UseReference').hidden=r.kind!=='image';
     by('ToggleKeep').textContent=r.kept?'解除保留':'标记保留';by('ToggleItem').textContent=picked(r)?'从清单移除':'加入清单';by('ToggleItem').disabled=!selectable(r)&&!picked(r);
     by('PreviewButton').hidden=true;
@@ -1127,9 +1128,10 @@ function bindWechatStorage(){
   function renderPlan(p){
     text(by('Trash'),'移入废纸篓');
     plan=p;
-    const ready=p.items.filter(r=>['preview','backed','no_backup'].includes(r.state)), needs=p.items.filter(r=>needsChoice(r.state));
-    const stats=p.summary||{total:p.items.length,ready:ready.length,needs:needs.length,blocked:p.items.length-ready.length-needs.length,readyBytes:ready.reduce((n,r)=>n+(r.allocated||0),0),noBackup:ready.filter(r=>r.state==='no_backup').length};
-    text(by('ReviewSummary'),`${count(stats.total)} 项 · ${count(stats.ready)} 项可处理${stats.noBackup?`（${count(stats.noBackup)} 项不备份）`:''} · ${count(stats.needs)} 项待选择备份方式${stats.blocked?` · ${count(stats.blocked)} 项跳过`:''}`);
+    const ready=p.items.filter(r=>['preview','backed','no_backup','needs_backup','backup_failed'].includes(r.state)), needs=p.items.filter(r=>needsChoice(r.state));
+    const stats=p.summary||{total:p.items.length,ready:ready.length,needs:needs.length,blocked:p.items.length-ready.length,readyBytes:ready.reduce((n,r)=>n+(r.allocated||0),0),noBackup:ready.filter(r=>r.state==='no_backup').length};
+    const totalMovable=ready.length?ready.length:(stats.ready+stats.needs);
+    text(by('ReviewSummary'),`${count(stats.total)} 项 · ${count(totalMovable)} 项可直接移入废纸篓${stats.needs?`（其中 ${count(stats.needs)} 项支持先备份）`:''}${stats.blocked?` · ${count(stats.blocked)} 项保留`:''}`);
     by('BackupChoices').hidden=!stats.needs&&!stats.noBackup;
     by('SkipBackupAll').hidden=!stats.needs;by('UndoSkipBackupAll').hidden=!stats.noBackup;
     const body=by('ReviewBody');body.replaceChildren();
@@ -1137,7 +1139,7 @@ function bindWechatStorage(){
       const row=el('div','','storage-review-line');
       const info=el('div','','storage-review-file'), controls=el('div','','storage-actions storage-review-actions');
       info.append(el('strong',r.name),el('span',size(r.size),'hint'));
-      const label=r.state==='no_backup'?'已标记不备份':r.state==='needs_backup'?'待选择备份方式':p.quick&&r.state==='preview'?'预览候选 · 移动前检查':reason[r.reason]||reason[r.state]||r.state;
+      const label=r.state==='no_backup'?'直接清理（不备份）':r.state==='needs_backup'?'可直接清理（支持备份）':p.quick&&r.state==='preview'?'预览候选 · 直接清理':reason[r.reason]||reason[r.state]||r.state;
       info.append(el('span',label,`storage-review-state${r.state==='no_backup'?' is-no-backup':''}`));
       if(needsChoice(r.state)||r.state==='no_backup')controls.append(button(r.state==='no_backup'?'恢复备份':'不备份',()=>setBackupChoice(r.state!=='no_backup',r.id),'quiet'));
       controls.append(button('移除',()=>void changeSelection([r],false),'quiet'));row.append(info,controls);
@@ -1146,10 +1148,10 @@ function bindWechatStorage(){
     if(stats.total>p.items.length)body.append(el('p',`显示前 ${p.items.length} 项；操作覆盖全部 ${count(stats.total)} 个所选文件。可在文件列表逐项取消。`,'hint'));
     by('ReviewStep1').classList?.toggle('is-active',stats.needs>0);
     by('ReviewStep1').classList?.toggle('is-done',stats.needs===0&&stats.total>0);
-    by('ReviewStep2').classList?.toggle('is-active',stats.ready>0);
-    text(by('ReviewNote'),stats.ready?`本次可处理 ${count(stats.ready)} 项 · ${size(stats.readyBytes)}${stats.needs?'。尚未选择备份方式的文件不会处理。':''}`:stats.needs?'第 1 步尚未完成：请点击「选择备份位置」备份后清理，或点击「剩余项全部不备份」解锁「移入废纸篓」。':'没有符合处理条件的文件。');
+    by('ReviewStep2').classList?.toggle('is-active',totalMovable>0);
+    text(by('ReviewNote'),totalMovable?`已选 ${count(totalMovable)} 项可直接移入废纸篓${stats.needs?'；如需留存副本可先点「选择备份位置」（可选）。':''}`:'没有符合处理条件的文件。');
     if(p.backupStopped||p.sameDisk)by('ReviewNote').textContent+=p.backupStopped?' 已停止备份，已完成的备份仍可使用。':' 备份在同一磁盘，可能抵消节省的空间。';
-    by('Backup').hidden=!stats.needs;by('Trash').hidden=!stats.ready;by('RetryReview').hidden=true;
+    by('Backup').hidden=!stats.needs;by('Trash').hidden=!totalMovable;by('RetryReview').hidden=true;
   }
   const needsChoice=state=>['needs_backup','backup_failed'].includes(state);
   async function setBackupChoice(skip,id){
