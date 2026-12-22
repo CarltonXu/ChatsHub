@@ -466,6 +466,13 @@ function syncDockIcon() {
   if (!img.isEmpty()) app.dock.setIcon(img);
 }
 
+// 隐藏 Dock 图标（macOS）：常驻托盘运行时可只留菜单栏图标，窗口仍可从托盘打开。
+function applyDockVisibility() {
+  if (!app.dock) return;
+  if (config.hideDockIcon) app.dock.hide();
+  else app.dock.show();
+}
+
 function stateLabel(s) {
   return { init: '启动中', qr: '等待扫码', authenticated: '已认证', ready: '已连接', disconnected: '已断开', auth_failure: '认证失败' }[s] || s;
 }
@@ -489,6 +496,16 @@ function buildTrayMenu() {
       checked: autoLaunch,
       click: (item) => setAutoLaunch(item.checked),
     },
+    ...(process.platform === 'darwin' ? [{
+      label: '隐藏 Dock 图标',
+      type: 'checkbox',
+      checked: !!config.hideDockIcon,
+      click: (item) => {
+        config.hideDockIcon = item.checked;
+        saveConfig();
+        applyDockVisibility();
+      },
+    }] : []),
     { type: 'separator' },
     {
       label: '退出',
@@ -2335,6 +2352,7 @@ else app.whenReady().then(async () => {
   apiAudit = createAuditStore(path.join(logDir,'api-audit.jsonl'));
   nativeTheme.themeSource = appearanceMode();
   syncDockIcon();
+  applyDockVisibility();
   nativeTheme.on('updated', () => {
     // macOS sidebar vibrancy uses a transparent window backdrop; Windows updates the opaque background.
     if (mainWindow && !mainWindow.isDestroyed() && process.platform !== 'darwin') {

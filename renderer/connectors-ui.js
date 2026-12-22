@@ -52,7 +52,7 @@
       if (!res?.ok) throw new Error('无法保存会话排除设置');
       const keys = new Set((res.blacklist || []).map((item) => item.key));
       if (patch.blacklistAdd?.some((item) => !keys.has(`${item.provider}:${item.chatId}`))) {
-        setFeedback('部分会话未加入，请检查是否达到 200 个会话的上限。');
+        setFeedback('部分会话未加入，请检查是否达到 9999 个会话的上限。');
       } else setFeedback(label);
       renderState(res);
     } catch {
@@ -71,12 +71,12 @@
   function renderSelectionCount(total, pages, blockedCount) {
     const count = byId('blacklistResultCount');
     if (count) count.textContent = [`${total} 个可排除会话`, pages > 1 ? `第 ${candidatePage + 1}/${pages} 页` : '',
-      selected.size ? `已勾选 ${selected.size} 个` : '', blockedCount >= 200 ? '已达 200 个上限' : ''].filter(Boolean).join(' · ');
+      selected.size ? `已勾选 ${selected.size} 个` : '', blockedCount >= 9999 ? '已达 9999 个上限' : ''].filter(Boolean).join(' · ');
     const add = byId('blacklistAddSelected');
     if (add) {
       add.hidden = !selected.size;
       add.textContent = `排除所选 (${selected.size})`;
-      add.disabled = blacklistSaving || !selected.size || blockedCount + selected.size > 200;
+      add.disabled = blacklistSaving || !selected.size || blockedCount + selected.size > 9999;
     }
     if (byId('blacklistPrev')) byId('blacklistPrev').disabled = candidatePage === 0;
     if (byId('blacklistNext')) byId('blacklistNext').disabled = candidatePage + 1 >= pages;
@@ -253,11 +253,11 @@
         const box = document.createElement('input');
         box.type = 'checkbox';
         box.checked = selected.has(c.key);
-        box.disabled = blacklistSaving || (!box.checked && blockedCount >= 200);
+        box.disabled = blacklistSaving || (!box.checked && blockedCount >= 9999);
         box.setAttribute('aria-label', `勾选「${c.chatName}」以批量排除`);
         box.onchange = () => {
           if (!box.checked) selected.delete(c.key);
-          else if (selected.size + blockedCount < 200) selected.set(c.key, c);
+          else if (selected.size + blockedCount < 9999) selected.set(c.key, c);
           else box.checked = false;
           renderSelectionCount(filtered.length, pages, blockedCount);
         };
@@ -276,7 +276,7 @@
         add.type = 'button';
         add.className = 'quiet blacklist-row-action';
         add.textContent = '排除';
-        add.disabled = blacklistSaving || blockedCount >= 200;
+        add.disabled = blacklistSaving || blockedCount >= 9999;
         add.setAttribute('aria-label', `排除「${c.chatName}」`);
         add.onclick = () => excludeChats([c]);
         left.append(pTag, name, kind);
