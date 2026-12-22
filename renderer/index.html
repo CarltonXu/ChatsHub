@@ -1245,7 +1245,7 @@
                     <label id="wxAutoAccountRow" hidden>微信账号<select id="wxAutoAccount"></select></label>
                     <label class="wx-remember" id="wxAutoRememberRow" hidden><input type="checkbox" id="wxAutoRemember"> 安全记住此连接，下次启动自动连接</label>
                     <p id="wxAutoKeyNote" class="hint wx-multiline-note" role="status"></p>
-                    <div class="actions"><button type="button" class="primary" id="wxAutoKeyStart" disabled>自动获取密钥并连接</button><button type="button" class="quiet" id="wxAutoKeyCancel" hidden>取消获取</button><button type="button" class="quiet" id="wxAutoSwitchManual">改用已有密钥</button></div>
+                    <div class="actions"><button type="button" class="primary" id="wxAutoKeyStart" disabled>自动获取密钥并连接</button><button type="button" class="primary" id="wxAutoKeyElevated" hidden>以管理员身份重试获取</button><button type="button" class="quiet" id="wxAutoKeyCancel" hidden>取消获取</button><button type="button" class="quiet" id="wxAutoSwitchManual">改用已有密钥</button></div>
                   </li>
                 </ol>
               </section>
@@ -2565,6 +2565,7 @@
               </div>
               <button id="wizardAutoKeyBtn" type="button" class="primary tm-full-cta">自动获取密钥并连接</button>
               <div class="guide-actions tm-aux-actions">
+                <button id="wizardAutoKeyElevated" type="button" class="primary" hidden>以管理员身份重试获取</button>
                 <button id="wizardPrepareIntelBtn" type="button" hidden>准备 Intel 连接组件</button>
                 <button id="wizardRecheckEnv" type="button" class="quiet" hidden>重新检查环境</button>
                 <button id="wizardAutoCancel" type="button" class="quiet" hidden>取消获取</button>

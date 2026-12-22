@@ -72,6 +72,24 @@ test('Windows WeChat setup supports auto key extraction and fallback manual key 
   await new Promise((resolve)=>setTimeout(resolve,0));
   assert.equal(winEnv.get('wizardAutoKeyBtn').disabled,true);
 
+  const retryCalls=[];
+  const elevatedRetry=fixture('win32',{
+    wxDiscover:async()=>({accounts:['账号 Win'],hasRuntime:true,autoKeySupported:true,secureStorage:true}),
+    wxAutoKey:async(...args)=>{
+      retryCalls.push(args);
+      if (args.length < 3) return {ok:false,code:'access_denied',canRetryElevated:true,error:'权限不足'};
+      return {ok:true,connected:true};
+    },
+  });
+  elevatedRetry.get('wechat').onclick();
+  await elevatedRetry.get('wizardDiscover').onclick();
+  await elevatedRetry.get('wizardNext').onclick();
+  await elevatedRetry.get('wizardAutoKeyBtn').onclick();
+  assert.equal(elevatedRetry.get('wizardAutoKeyElevated').hidden,false);
+  await elevatedRetry.get('wizardAutoKeyElevated').onclick();
+  assert.deepEqual(retryCalls,[[0,true],[0,true,{elevated:true}]]);
+  assert.equal(elevatedRetry.get('done').hidden,false);
+
   const manual=fixture('win32',{wxDiscover:async()=>({accounts:['账号 A'],hasRuntime:true,autoKeySupported:true,secureStorage:true})});
   manual.get('wechat').onclick();
   await manual.get('wizardDiscover').onclick();

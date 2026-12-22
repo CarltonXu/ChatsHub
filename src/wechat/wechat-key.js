@@ -94,12 +94,17 @@ function formatKeyStatus(event) {
   }
 }
 
-function formatKeyFailure(code, detail = '') {
+function formatKeyFailure(code, detail = '', { elevated = false } = {}) {
   switch (code) {
     case 'not_found':
       return '未找到微信进程，请先启动微信后再重试。';
+    case 'uac_cancelled':
+      return '已取消管理员权限授权。若微信正在以普通权限运行，可直接重试；若仍提示权限不足，请在弹窗中允许管理员权限或临时关闭安全软件后重试。';
     case 'access_denied':
-      return '权限不足：无法访问微信进程。\n\n解决方法：\n1. 右键 ChatsHub 图标，选择「以管理员身份运行」\n2. 关闭可能拦截的安全软件（如360、火绒等）\n3. 确保微信没有以管理员权限运行';
+      if (elevated) {
+        return '已以管理员权限运行，仍无法访问微信进程（0xC0000022）。这通常是因为安全软件或系统内核防护拦截了跨进程读取：\n\n1. 临时关闭或将 ChatsHub 加入白名单：360、火绒、腾讯电脑管家、Windows 安全中心（实时保护 / 内存完整性）\n2. 确认无企业级防注入/终端安全策略限制\n3. 若受管控无法关闭，可点击下方「改用已有密钥」手动填写密钥连接';
+      }
+      return '权限不足：无法访问微信进程（微信刚安装/更新完可能正以管理员权限运行，或系统限制了跨进程读取）。\n\n解决方法：\n1. 点击下方「以管理员身份重试获取」按钮授权重试\n2. 或从系统托盘彻底退出微信后，普通重新打开微信再试\n3. 若仍失败，请临时关闭可能拦截的安全软件（如 360、火绒、Windows 安全中心等）';
     case 'login_required':
       return '未捕获到登录密钥：微信可能已经处于已登录状态，或尚未完成登录触发。请退出当前微信账号（保持在未登录界面），点击「自动获取密钥并连接」后再在微信客户端点击登录。';
     case 'cancelled':
@@ -118,7 +123,7 @@ function formatKeyFailure(code, detail = '') {
   }
 }
 
-function keyHelperLaunch(resources, timeoutMs = 60000) {
+function keyHelperLaunch(resources, timeoutMs = 60000, { elevated = false } = {}) {
   const dir = path.resolve(resources);
   const bin = path.join(dir, 'wechat-key.exe');
   const dll = path.join(dir, 'wx_key.dll');
@@ -127,13 +132,13 @@ function keyHelperLaunch(resources, timeoutMs = 60000) {
   return {
     bin,
     dll,
-    args: [dll, String(timeoutMs)],
+    args: elevated ? ['--elevated', dll, String(timeoutMs)] : [dll, String(timeoutMs)],
     options: { stdio: ['pipe', 'pipe', 'ignore'], cwd: dir, env, windowsHide: true },
   };
 }
 
-function startWindowsAutoKey({ resources, timeoutMs = 60000, onStatus = () => {}, spawnHelper = spawn } = {}) {
-  const { bin, dll, args, options } = keyHelperLaunch(resources, timeoutMs);
+function startWindowsAutoKey({ resources, timeoutMs = 60000, elevated = false, onStatus = () => {}, spawnHelper = spawn } = {}) {
+  const { bin, dll, args, options } = keyHelperLaunch(resources, timeoutMs, { elevated });
   let child = null;
   let cancelled = false;
   let settled = false;
@@ -195,7 +200,15 @@ function startWindowsAutoKey({ resources, timeoutMs = 60000, onStatus = () => {}
         }
         if (finalResult && finalResult.ok === false) {
           const errCode = finalResult.code || 'timeout';
-          finish({ ok: false, code: errCode, error: formatKeyFailure(errCode, finalResult.detail) });
+          const wasElevated = elevated === true || finalResult.elevated === true;
+          const canRetryElevated = errCode === 'access_denied' && !wasElevated;
+          finish({
+            ok: false,
+            code: errCode,
+            elevated: wasElevated,
+            canRetryElevated,
+            error: formatKeyFailure(errCode, finalResult.detail, { elevated: wasElevated }),
+          });
           return;
         }
         if (code === 68) {
@@ -237,12 +250,16 @@ function formatImageKeyStatus(event) {
   }
 }
 
-function formatImageKeyFailure(code, detail = '') {
+function formatImageKeyFailure(code, detail = '', { elevated = false } = {}) {
   switch (code) {
     case 'not_found':
       return '未找到运行中的微信进程。请先打开并登录微信客户端，再重试。';
+    case 'uac_cancelled':
+      return '已取消管理员权限授权。请允许管理员权限或临时关闭安全软件后重试。';
     case 'access_denied':
-      return '权限不足：无法读取微信进程内存。请以管理员身份运行 ChatsHub，或先在微信中打开图片后重试。';
+      return elevated
+        ? '已以管理员身份运行，但仍无法读取微信进程内存，请关闭或加白名单 360、火绒、Windows 安全中心等防护软件后重试。'
+        : '权限不足：无法读取微信进程内存。请以管理员身份运行 ChatsHub，或先在微信中打开图片后重试。';
     case 'cancelled':
       return '已取消自动获取图片密钥。';
     case 'helper_missing':
@@ -255,19 +272,20 @@ function formatImageKeyFailure(code, detail = '') {
   }
 }
 
-function imageKeyScanLaunch(resources, ciphertextHex, timeoutMs = 60000) {
+function imageKeyScanLaunch(resources, ciphertextHex, timeoutMs = 60000, { elevated = false } = {}) {
   const dir = path.resolve(resources);
   const bin = path.join(dir, 'wechat-key.exe');
   const systemRoot = process.env.SystemRoot || 'C:\\Windows';
   const env = { SystemRoot: systemRoot, PATH: `${dir};${path.join(systemRoot, 'System32')}` };
+  const baseArgs = ['scan-image', String(ciphertextHex || '').toLowerCase(), String(timeoutMs)];
   return {
     bin,
-    args: ['scan-image', String(ciphertextHex || '').toLowerCase(), String(timeoutMs)],
+    args: elevated ? ['--elevated', ...baseArgs] : baseArgs,
     options: { stdio: ['pipe', 'pipe', 'ignore'], cwd: dir, env, windowsHide: true },
   };
 }
 
-function startWindowsImageKeyScan({ resources, ciphertextHex, timeoutMs = 60000, onStatus = () => {}, spawnHelper = spawn } = {}) {
+function startWindowsImageKeyScan({ resources, ciphertextHex, timeoutMs = 60000, elevated = false, onStatus = () => {}, spawnHelper = spawn } = {}) {
   let child = null;
   let cancelled = false;
   let settled = false;
@@ -276,7 +294,7 @@ function startWindowsImageKeyScan({ resources, ciphertextHex, timeoutMs = 60000,
     if (!/^[a-f0-9]{32}$/i.test(String(ciphertextHex || ''))) {
       return { ok: false, code: 'invalid_template', error: formatImageKeyFailure('invalid_template') };
     }
-    const { bin, args, options } = imageKeyScanLaunch(resources, ciphertextHex, timeoutMs);
+    const { bin, args, options } = imageKeyScanLaunch(resources, ciphertextHex, timeoutMs, { elevated });
     try {
       await fsPromises.access(bin, fs.constants.F_OK);
     } catch {
@@ -332,7 +350,15 @@ function startWindowsImageKeyScan({ resources, ciphertextHex, timeoutMs = 60000,
         }
         if (finalResult && finalResult.ok === false) {
           const errCode = finalResult.code || 'timeout';
-          finish({ ok: false, code: errCode, error: formatImageKeyFailure(errCode, finalResult.detail) });
+          const wasElevated = elevated === true || finalResult.elevated === true;
+          const canRetryElevated = errCode === 'access_denied' && !wasElevated;
+          finish({
+            ok: false,
+            code: errCode,
+            elevated: wasElevated,
+            canRetryElevated,
+            error: formatImageKeyFailure(errCode, finalResult.detail, { elevated: wasElevated }),
+          });
           return;
         }
         finish({ ok: false, code: 'timeout', error: formatImageKeyFailure('timeout') });

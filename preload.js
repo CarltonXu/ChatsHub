@@ -62,7 +62,7 @@ contextBridge.exposeInMainWorld('bridge', {
   wxDiscover: () => invoke('bridge:wx-discover'),
   wxSelect: () => invoke('bridge:wx-select'),
   wxOpen: (index, key, remember) => invoke('bridge:wx-open', index, key, remember),
-  wxAutoKey: (index, remember) => invoke('bridge:wx-auto-key', index, remember),
+  wxAutoKey: (index, remember, options) => invoke('bridge:wx-auto-key', index, remember, options),
   wxAutoKeyCancel: () => invoke('bridge:wx-auto-key-cancel'),
   wxInstallIntelRuntime: () => invoke('bridge:wx-install-intel-runtime'),
   onWxKeyStatus: subscribe('bridge:wx-key-status', (cb, event) => cb(event)),

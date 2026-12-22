@@ -272,6 +272,7 @@ test('Windows WeChat root discovery, non-ASCII path handling, and auto-key IPC f
     const frame = {}, webContents = { mainFrame: frame }, event = { sender: webContents, senderFrame: frame };
     const keyEvents = [];
     let mismatch = false;
+    const seenAutoOpts = [];
     const wechat = registerWechat({
       ipcMain: { handle: (name, fn) => handlers.set(name, fn) },
       dialog: { showOpenDialog: async () => ({ filePaths: [accountDir] }) },
@@ -279,7 +280,8 @@ test('Windows WeChat root discovery, non-ASCII path handling, and auto-key IPC f
       resources: dir,
       platform: 'win32',
       onKeyStatus: (ev) => keyEvents.push(ev),
-      autoKey: ({ onStatus }) => {
+      autoKey: ({ onStatus, elevated }) => {
+        seenAutoOpts.push(elevated === true);
         onStatus('请回到微信客户端点击登录…', { phase: 'waiting_login' });
         return { promise: Promise.resolve({ ok: true, key }), cancel() {} };
       },
@@ -294,8 +296,12 @@ test('Windows WeChat root discovery, non-ASCII path handling, and auto-key IPC f
     assert.equal(connected.ok, true);
     assert.equal(connected.connected, true);
     assert.equal(connected.autoKeySupported, true);
+    assert.equal(seenAutoOpts[0], false);
     assert.ok(!JSON.stringify(connected).includes(key));
     assert.equal(keyEvents[0]?.phase, 'waiting_login');
+
+    await handlers.get('bridge:wx-auto-key')(event, 0, false, { elevated: true });
+    assert.equal(seenAutoOpts[1], true);
 
     mismatch = true;
     const failed = await handlers.get('bridge:wx-auto-key')(event, 0, false);
@@ -303,6 +309,63 @@ test('Windows WeChat root discovery, non-ASCII path handling, and auto-key IPC f
     assert.equal(failed.code, 'account_mismatch');
     assert.match(failed.error, /不匹配/);
     await wechat.stop();
+
+    const { keyHelperLaunch, imageKeyScanLaunch } = require('../src/wechat/wechat-key');
+    assert.equal(keyHelperLaunch(dir, 60000, { elevated: true }).args[0], '--elevated');
+    assert.equal(imageKeyScanLaunch(dir, '00112233445566778899aabbccddeeff', 60000, { elevated: true }).args[0], '--elevated');
+
+    const deniedAuto = await startWindowsAutoKey({
+      resources: dir,
+      spawnHelper: () => {
+        const child = new EventEmitter();
+        child.stdout = new EventEmitter();
+        child.stdin = { write() {} };
+        queueMicrotask(() => {
+          child.stdout.emit('data', Buffer.from('{"type":"result","ok":false,"code":"access_denied","detail":"","elevated":false}\n'));
+          child.emit('close', 0);
+        });
+        return child;
+      },
+    }).promise;
+    assert.equal(deniedAuto.ok, false);
+    assert.equal(deniedAuto.code, 'access_denied');
+    assert.equal(deniedAuto.canRetryElevated, true);
+    assert.match(deniedAuto.error, /以管理员身份重试获取/);
+
+    const alreadyElevatedDenied = await startWindowsAutoKey({
+      resources: dir,
+      elevated: true,
+      spawnHelper: () => {
+        const child = new EventEmitter();
+        child.stdout = new EventEmitter();
+        child.stdin = { write() {} };
+        queueMicrotask(() => {
+          child.stdout.emit('data', Buffer.from('{"type":"result","ok":false,"code":"access_denied","detail":"","elevated":true}\n'));
+          child.emit('close', 0);
+        });
+        return child;
+      },
+    }).promise;
+    assert.equal(alreadyElevatedDenied.ok, false);
+    assert.equal(alreadyElevatedDenied.canRetryElevated, false);
+    assert.match(alreadyElevatedDenied.error, /已以管理员权限运行/);
+
+    const uacCancelled = await startWindowsAutoKey({
+      resources: dir,
+      elevated: true,
+      spawnHelper: () => {
+        const child = new EventEmitter();
+        child.stdout = new EventEmitter();
+        child.stdin = { write() {} };
+        queueMicrotask(() => {
+          child.stdout.emit('data', Buffer.from('{"type":"result","ok":false,"code":"uac_cancelled","detail":""}\n'));
+          child.emit('close', 0);
+        });
+        return child;
+      },
+    }).promise;
+    assert.equal(uacCancelled.code, 'uac_cancelled');
+    assert.match(uacCancelled.error, /已取消管理员权限授权/);
 
     const { startWindowsImageKeyScan } = require('../src/wechat/wechat-key');
     const scanStatuses = [];

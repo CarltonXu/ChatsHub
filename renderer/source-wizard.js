@@ -9,7 +9,7 @@ function createSourceWizard({ document, bridge, onFinish, onSkip }) {
   const supportsAutoPlatform = mac || win;
   const supportsDesktopMode = mac && typeof bridge.setSource === 'function';
   let panel = 'choose', provider, lastWhatsApp;
-  let busy = false, autoKeyBusy = false, mediaAutoBusy = false, canRemember = false;
+  let busy = false, autoKeyBusy = false, mediaAutoBusy = false, canRemember = false, wizardRetryElevated = false;
   let autoKeySupported = supportsAutoPlatform && typeof bridge.wxAutoKey === 'function';
   let denied = false, connected = false, desktopDenied = false, waLaunchPending = false;
   let hostEnv = null, checkingEnv = false, keyTab = 'auto', waMode = 'web';
@@ -465,6 +465,9 @@ function createSourceWizard({ document, bridge, onFinish, onSkip }) {
       }
       const btn = $('wizardAutoKeyBtn');
       if (btn) btn.disabled = busy || autoKeyBusy || !info.canRun;
+      setHidden('wizardAutoKeyElevated', !win || !activeAutoPane || autoKeyBusy || !wizardRetryElevated);
+      const elevatedBtn = $('wizardAutoKeyElevated');
+      if (elevatedBtn) elevatedBtn.disabled = busy || autoKeyBusy || !info.canRun;
       setHidden('wizardRecheckEnv', !info.showRecheck);
       const recheck = $('wizardRecheckEnv');
       if (recheck) recheck.disabled = busy || autoKeyBusy || checkingEnv;
@@ -784,20 +787,27 @@ function createSourceWizard({ document, bridge, onFinish, onSkip }) {
     note(result?.ok ? '完成授权后，返回这里重新检测账号。' : result?.error || '请在系统设置中打开「完全磁盘访问权限」。', !result?.ok);
   });
 
-  if ($('wizardAutoKeyBtn')) {
-    $('wizardAutoKeyBtn').onclick = () => work(async () => {
+  function runWizardAutoKey(elevated = false) {
+    return work(async () => {
       autoKeyBusy = true;
+      wizardRetryElevated = false;
       updateControls();
-      note('正在查找微信进程…');
+      note(elevated ? '正在请求管理员权限以连接微信进程…' : '正在查找微信进程…');
       const unsubscribe = typeof bridge.onWxKeyStatus === 'function'
         ? bridge.onWxKeyStatus((ev) => { if (autoKeyBusy && dialog.open && ev?.message) note(ev.message); })
         : () => {};
       try {
-        const result = await bridge.wxAutoKey(Number($('wizardAccount').value), canRemember && $('wizardRemember').checked);
+        const accountIdx = Number($('wizardAccount').value);
+        const remember = canRemember && $('wizardRemember').checked;
+        const result = elevated
+          ? await bridge.wxAutoKey(accountIdx, remember, { elevated: true })
+          : await bridge.wxAutoKey(accountIdx, remember);
         if (result?.ok && result.connected) {
           autoKeyBusy = false;
+          wizardRetryElevated = false;
           return await enterWechatAfterDbConnect(result);
         }
+        wizardRetryElevated = !!result?.canRetryElevated;
         if (result?.code === 'permission_denied') { show('account'); accountError(result); return; }
         note(result?.error || '未能自动获取数据库密钥，可尝试手动填写密钥。', true);
       } finally {
@@ -806,6 +816,13 @@ function createSourceWizard({ document, bridge, onFinish, onSkip }) {
         if (dialog.open) updateControls();
       }
     });
+  }
+
+  if ($('wizardAutoKeyBtn')) {
+    $('wizardAutoKeyBtn').onclick = () => runWizardAutoKey(false);
+  }
+  if ($('wizardAutoKeyElevated')) {
+    $('wizardAutoKeyElevated').onclick = () => runWizardAutoKey(true);
   }
 
   if ($('wizardAutoCancel')) {
@@ -973,7 +990,7 @@ function createSourceWizard({ document, bridge, onFinish, onSkip }) {
   return {
     open() {
       if (dialog.open) return;
-      connected = denied = desktopDenied = autoKeyBusy = mediaAutoBusy = mediaConfigured = checkingEnv = waLaunchPending = false;
+      connected = denied = desktopDenied = autoKeyBusy = mediaAutoBusy = mediaConfigured = checkingEnv = waLaunchPending = wizardRetryElevated = false;
       hostEnv = null;
       mediaConnectionId = mediaResult = null;
       pendingWxWarning = '';

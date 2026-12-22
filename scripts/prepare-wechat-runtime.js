@@ -55,7 +55,7 @@ if (isWinTarget) {
     for (const [cc, makeArgs] of compilers) {
       try {
         execFileSync(cc, makeArgs(readerSrc, readerExe), { stdio: 'inherit' });
-        execFileSync(cc, makeArgs(keySrc, keyExe, cc === 'cl' ? ['user32.lib'] : ['-luser32']), { stdio: 'inherit' });
+        execFileSync(cc, makeArgs(keySrc, keyExe, cc === 'cl' ? ['user32.lib', 'shell32.lib', 'advapi32.lib'] : ['-luser32', '-lshell32', '-ladvapi32']), { stdio: 'inherit' });
         compiled = true;
         break;
       } catch {}
@@ -79,7 +79,7 @@ if (isWinTarget) {
     });
     if (mingw) {
       execFileSync(mingw, ['-municode', '-Wall', '-Wextra', '-Werror', '-Os', readerSrc, '-o', readerExe], { stdio: 'inherit' });
-      execFileSync(mingw, ['-municode', '-Wall', '-Wextra', '-Werror', '-Os', keySrc, '-o', keyExe, '-luser32'], { stdio: 'inherit' });
+      execFileSync(mingw, ['-municode', '-Wall', '-Wextra', '-Werror', '-Os', keySrc, '-o', keyExe, '-luser32', '-lshell32', '-ladvapi32'], { stdio: 'inherit' });
       console.log('[build] Cross-compiled Windows wechat-reader.exe and wechat-key.exe to build/wechat-runtime-win.');
     } else {
       throw new Error('未找到 Windows x64 交叉编译器 x86_64-w64-mingw32-gcc。');

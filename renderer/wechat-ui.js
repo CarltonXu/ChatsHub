@@ -73,7 +73,7 @@ function bindWechat() {
     $('wxModeAutoTitle').textContent = '自动获取密钥';
     $('wxModeAutoHint').textContent = '从微信客户端自动提取并连接';
   }
-  let autoBusy = false, autoKeyBusy = false, environmentPassed = false, lastEnvReport = null;
+  let autoBusy = false, autoKeyBusy = false, environmentPassed = false, lastEnvReport = null, winRetryElevated = false;
   function renderSetup() {
     const index = selectedIndex(), key = keyValue(), ready = readyToOpen();
     const canAutoKey = autoKeyAvailable() && !!status?.hasRuntime;
@@ -117,7 +117,13 @@ function bindWechat() {
           : '如微信当前已登录，请先退出当前微信账号，让微信停留在未登录界面；点击「自动获取密钥并连接」后，再在微信窗口点击登录。若提示权限不足，请以管理员身份运行 ChatsHub。');
     $('wxAutoAccount').disabled = changing || autoKeyBusy || !(status?.accounts?.length);
     $('wxAutoRemember').disabled = changing || autoKeyBusy;
-    $('wxAutoKeyStart').disabled = changing || autoBusy || autoKeyBusy || restoring || autoIndex === null || !canAutoKey || !!macBlocked || !!intelNeedsPrep || !!winHelperMissing;
+    const canStartAuto = !(changing || autoBusy || autoKeyBusy || restoring || autoIndex === null || !canAutoKey || !!macBlocked || !!intelNeedsPrep || !!winHelperMissing);
+    $('wxAutoKeyStart').disabled = !canStartAuto;
+    const elevatedBtn = $('wxAutoKeyElevated');
+    if (elevatedBtn) {
+      elevatedBtn.hidden = !winPlatform || !winRetryElevated || autoKeyBusy;
+      elevatedBtn.disabled = !canStartAuto;
+    }
     $('wxAutoKeyCancel').hidden = !autoKeyBusy;
     $('wxAutoKeyCancel').disabled = !autoKeyBusy;
     $('wxAutoSwitchManual').disabled = changing || autoKeyBusy;
@@ -367,14 +373,17 @@ function bindWechat() {
     }
   }
   let autoMediaConnectionId = null;
-  async function runAutoKeyConnect(index, remember, fromManual = false) {
+  async function runAutoKeyConnect(index, remember, fromManual = false, elevated = false) {
     if (autoKeyBusy || changing || index === null || !autoKeyAvailable()) return;
     autoKeyBusy = true;
+    winRetryElevated = false;
     autoMediaConnectionId = null;
     if (fromManual) { verifying = true; verification = null; }
     $('wxAutoKeyState').textContent = '获取中…';
     $('wxAutoStepKey').dataset.state = 'current';
-    $('wxAutoKeyNote').textContent = macDiskSettings ? '正在检查系统环境与微信进程…' : '正在查找微信进程…';
+    $('wxAutoKeyNote').textContent = elevated
+      ? '正在请求管理员权限以连接微信进程…'
+      : (macDiskSettings ? '正在检查系统环境与微信进程…' : '正在查找微信进程…');
     if (fromManual) $('wxNote').textContent = '正在自动获取密钥并验证数据库…';
     renderSetup();
     const unsubscribe = typeof window.bridge.onWxKeyStatus === 'function'
@@ -385,9 +394,12 @@ function bindWechat() {
         })
       : () => {};
     try {
-      const result = await window.bridge.wxAutoKey(index, remember);
+      const result = elevated
+        ? await window.bridge.wxAutoKey(index, remember, { elevated: true })
+        : await window.bridge.wxAutoKey(index, remember);
       if (result?.accounts) present(result);
       const ok = !!result?.ok && !!result?.connected;
+      winRetryElevated = !ok && !!result?.canRetryElevated;
       let msg = ok ? (result.warning || '微信账号库已验证，可以打开会话。') : (result?.error || '未能自动获取数据库密钥，请重试。');
       if (ok && result?.connectionId) {
         autoMediaConnectionId = result.connectionId;
@@ -427,10 +439,16 @@ function bindWechat() {
   }
   $('wxAutoKeyStart').onclick = () => {
     const idx = $('wxAutoAccount').value === '' ? null : Number($('wxAutoAccount').value);
-    void runAutoKeyConnect(idx, $('wxAutoRemember').checked, false);
+    void runAutoKeyConnect(idx, $('wxAutoRemember').checked, false, false);
   };
+  if ($('wxAutoKeyElevated')) {
+    $('wxAutoKeyElevated').onclick = () => {
+      const idx = $('wxAutoAccount').value === '' ? null : Number($('wxAutoAccount').value);
+      void runAutoKeyConnect(idx, $('wxAutoRemember').checked, false, true);
+    };
+  }
   $('wxManualAutoKey').onclick = () => {
-    void runAutoKeyConnect(selectedIndex(), $('wxRemember').checked, true);
+    void runAutoKeyConnect(selectedIndex(), $('wxRemember').checked, true, false);
   };
   $('wxAutoKeyCancel').onclick = () => {
     if (!autoKeyBusy) return;

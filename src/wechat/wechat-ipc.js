@@ -348,7 +348,7 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
       return { ...result, ...status() };
     });
   });
-  handle('bridge:wx-auto-key', async (_event, index, remember) => {
+  handle('bridge:wx-auto-key', async (_event, index, remember, options = {}) => {
     if (!['win32', 'darwin'].includes(platform)) return { ...status(), ok: false, error: '当前系统不支持自动获取密钥。' };
     const directory = Number.isInteger(index) ? accounts[index]?.directory : null;
     if (!directory) return { ...status(), ok: false, error: '请先选择一个微信账号。' };
@@ -356,8 +356,9 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
     const emitStatus = (message, raw) => {
       if (!closing) onKeyStatus({ message, phase: raw?.phase || '' });
     };
+    const elevated = options?.elevated === true;
     const job = platform === 'win32'
-      ? autoKey({ resources, timeoutMs: 60000, onStatus: emitStatus })
+      ? autoKey({ resources, timeoutMs: 60000, elevated, onStatus: emitStatus })
       : macAutoKey({ resources, accountRoot: directory, userDataDir, logDir, timeoutMs: 60000, onStatus: emitStatus });
     autoKeyJob = job;
     let extracted;
@@ -368,7 +369,14 @@ function registerWechat({ ipcMain, dialog, window, shell, registry, resources, c
       const code = extracted?.code || 'timeout';
       const errMsg = extracted?.error || '未能自动获取数据库密钥。';
       logLine(`[wechat] 自动取钥未完成 · ${code} · ${errMsg}`);
-      return { ...status(), ok: false, code, error: errMsg };
+      return {
+        ...status(),
+        ok: false,
+        code,
+        elevated: extracted?.elevated === true,
+        canRetryElevated: extracted?.canRetryElevated === true,
+        error: errMsg,
+      };
     }
     const result = await connect(() => ({ directory, key: extracted.key }), remember === true);
     if (result.ok) {

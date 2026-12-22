@@ -2,6 +2,7 @@
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <shellapi.h>
 #include <tlhelp32.h>
 #include <io.h>
 #include <fcntl.h>
@@ -15,7 +16,11 @@
 
 #ifdef _MSC_VER
 #pragma comment(lib, "user32.lib")
+#pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "advapi32.lib")
 #endif
+
+static wchar_t g_cancel_file[MAX_PATH] = {0};
 
 typedef bool (*wx_init_hook_fn)(uint32_t targetPid);
 typedef bool (*wx_poll_key_fn)(char *keyBuffer, int bufferSize);
@@ -56,7 +61,20 @@ static void emit_status(FILE *out, const char *phase, uint32_t pid, const char *
   fflush(out);
 }
 
-static void emit_result(FILE *out, int ok, const char *key, const char *code, const char *detail) {
+static int is_process_elevated(void) {
+  HANDLE token = NULL;
+  if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return 0;
+  TOKEN_ELEVATION elev;
+  DWORD len = 0;
+  int elevated = 0;
+  if (GetTokenInformation(token, TokenElevation, &elev, sizeof(elev), &len)) {
+    elevated = elev.TokenIsElevated ? 1 : 0;
+  }
+  CloseHandle(token);
+  return elevated;
+}
+
+static void emit_result_ex(FILE *out, int ok, const char *key, const char *code, const char *detail, int include_elevated) {
   if (ok) {
     fprintf(out, "{\"type\":\"result\",\"ok\":true,\"key\":");
     write_json_str(out, key);
@@ -66,12 +84,16 @@ static void emit_result(FILE *out, int ok, const char *key, const char *code, co
     write_json_str(out, code ? code : "timeout");
     fprintf(out, ",\"detail\":");
     write_json_str(out, detail ? detail : "");
+    if (include_elevated) fprintf(out, ",\"elevated\":%s", is_process_elevated() ? "true" : "false");
     fputs("}\n", out);
   }
   fflush(out);
 }
 
 static int cancel_requested(void) {
+  if (g_cancel_file[0] && GetFileAttributesW(g_cancel_file) != INVALID_FILE_ATTRIBUTES) {
+    return 1;
+  }
   HANDLE hIn = GetStdHandle(STD_INPUT_HANDLE);
   if (!hIn || hIn == INVALID_HANDLE_VALUE) return 0;
   DWORD avail = 0;
@@ -193,11 +215,69 @@ static BOOL CALLBACK enum_find_window_pid_cb(HWND hwnd, LPARAM lparam) {
   if (!is_wechat_window_title(title)) return TRUE;
   DWORD pid = 0;
   GetWindowThreadProcessId(hwnd, &pid);
-  if (pid) {
+  if (pid && pid_exists_in_list((uint32_t)pid)) {
     *(uint32_t *)lparam = (uint32_t)pid;
     return FALSE;
   }
   return TRUE;
+}
+
+typedef struct {
+  uint32_t *pids;
+  size_t count;
+  size_t max_pids;
+} pid_list_state;
+
+static void append_unique_pid(pid_list_state *list, uint32_t pid) {
+  if (!pid || list->count >= list->max_pids) return;
+  for (size_t i = 0; i < list->count; i++) {
+    if (list->pids[i] == pid) return;
+  }
+  list->pids[list->count++] = pid;
+}
+
+static BOOL CALLBACK enum_collect_window_pids_cb(HWND hwnd, LPARAM lparam) {
+  pid_list_state *list = (pid_list_state *)lparam;
+  if (!IsWindowVisible(hwnd)) return TRUE;
+  wchar_t title[256] = {0};
+  if (GetWindowTextW(hwnd, title, 255) <= 0) return TRUE;
+  if (!is_wechat_window_title(title)) return TRUE;
+  DWORD pid = 0;
+  GetWindowThreadProcessId(hwnd, &pid);
+  if (pid && pid_exists_in_list((uint32_t)pid)) {
+    append_unique_pid(list, (uint32_t)pid);
+  }
+  return TRUE;
+}
+
+static size_t collect_wechat_candidate_pids(uint32_t *out_pids, size_t max_pids) {
+  if (!out_pids || max_pids == 0) return 0;
+  pid_list_state list = { out_pids, 0, max_pids };
+  /* 1. Prioritize PIDs that own a visible verified WeChat window. */
+  EnumWindows(enum_collect_window_pids_cb, (LPARAM)&list);
+  /* 2. Fall back to Weixin.exe (4.x), then WeChat.exe (3.x) process entries. */
+  HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+  if (snap != INVALID_HANDLE_VALUE) {
+    PROCESSENTRY32W entry;
+    entry.dwSize = sizeof(entry);
+    if (Process32FirstW(snap, &entry)) {
+      do {
+        if (_wcsicmp(entry.szExeFile, L"Weixin.exe") == 0) {
+          append_unique_pid(&list, (uint32_t)entry.th32ProcessID);
+        }
+      } while (Process32NextW(snap, &entry));
+    }
+    entry.dwSize = sizeof(entry);
+    if (Process32FirstW(snap, &entry)) {
+      do {
+        if (_wcsicmp(entry.szExeFile, L"WeChat.exe") == 0) {
+          append_unique_pid(&list, (uint32_t)entry.th32ProcessID);
+        }
+      } while (Process32NextW(snap, &entry));
+    }
+    CloseHandle(snap);
+  }
+  return list.count;
 }
 
 static uint32_t find_pid_by_window_once(void) {
@@ -289,9 +369,9 @@ static int is_wechat_pid_active(uint32_t pid) {
 static uint32_t find_wechat_pid_with_wait(uint64_t timeout_ms) {
   uint64_t deadline = GetTickCount64() + timeout_ms;
   while (1) {
-    uint32_t pid = find_pid_by_process_list();
+    uint32_t pid = find_pid_by_window_once();
     if (pid) return pid;
-    pid = find_pid_by_window_once();
+    pid = find_pid_by_process_list();
     if (pid) return pid;
     if (GetTickCount64() >= deadline || cancel_requested()) return 0;
     Sleep(250);
@@ -570,7 +650,7 @@ static void emit_image_result(FILE *out, int ok, const char *aes, const char *co
     write_json_str(out, aes);
     fputs("}\n", out);
   } else {
-    emit_result(out, 0, NULL, code, detail);
+    emit_result_ex(out, 0, NULL, code, detail, 1);
   }
   fflush(out);
 }
@@ -589,27 +669,37 @@ static int run_image_scan(FILE *output, const wchar_t *ct_hex, uint64_t timeout_
     return 0;
   }
   int pass = 0;
-  int access_denied = 0;
   char aes[17];
   while (GetTickCount64() < deadline && !cancel_requested()) {
-    if (!is_wechat_pid_active(pid)) {
+    uint32_t cands[32];
+    size_t cand_count = collect_wechat_candidate_pids(cands, 32);
+    if (cand_count == 0) {
       uint32_t next_pid = find_wechat_pid_with_wait(2000);
       if (!next_pid) {
         emit_image_result(output, 0, NULL, cancel_requested() ? "cancelled" : "not_found", "");
         return 0;
       }
-      pid = next_pid;
+      cands[0] = next_pid;
+      cand_count = 1;
     }
     pass++;
-    emit_status(output, "scanning_image", pid, "", pass);
-    memset(aes, 0, sizeof(aes));
-    if (scan_process_for_image_aes(pid, ciphertext, aes, &access_denied)) {
-      emit_status(output, "success", pid, "", 1);
-      emit_image_result(output, 1, aes, NULL, NULL);
+    int access_denied = 0;
+    int scanned_any = 0;
+    for (size_t i = 0; i < cand_count && GetTickCount64() < deadline && !cancel_requested(); i++) {
+      uint32_t target_pid = cands[i];
+      emit_status(output, "scanning_image", target_pid, "", pass);
       memset(aes, 0, sizeof(aes));
-      return 0;
+      int denied_this = 0;
+      if (scan_process_for_image_aes(target_pid, ciphertext, aes, &denied_this)) {
+        emit_status(output, "success", target_pid, "", 1);
+        emit_image_result(output, 1, aes, NULL, NULL);
+        memset(aes, 0, sizeof(aes));
+        return 0;
+      }
+      if (denied_this) access_denied = 1;
+      else scanned_any = 1;
     }
-    if (access_denied) {
+    if (access_denied && !scanned_any) {
       emit_image_result(output, 0, NULL, "access_denied", "");
       return 0;
     }
@@ -621,43 +711,220 @@ static int run_image_scan(FILE *output, const wchar_t *ct_hex, uint64_t timeout_
   return 0;
 }
 
-int wmain(int argc, wchar_t **argv) {
-  if (argc < 2) return 64;
-  if (wcscmp(argv[1], L"scan-image") == 0) {
-    if (argc < 3) return 64;
-    uint64_t scan_timeout = 60000;
-    if (argc >= 4) {
-      long long parsed = _wtoi64(argv[3]);
-      if (parsed >= 5000 && parsed <= 180000) scan_timeout = (uint64_t)parsed;
+static void append_quoted_warg(wchar_t *dst, size_t cap, size_t *pos, const wchar_t *arg) {
+  if (!dst || !pos || !arg) return;
+  if (*pos > 0 && *pos + 1 < cap) dst[(*pos)++] = L' ';
+  if (*pos + 1 < cap) dst[(*pos)++] = L'"';
+  for (size_t i = 0; arg[i] && *pos + 2 < cap; i++) {
+    if (arg[i] == L'"') {
+      dst[(*pos)++] = L'\\';
+      dst[(*pos)++] = L'"';
+    } else {
+      dst[(*pos)++] = arg[i];
     }
-    _setmode(_fileno(stdin), _O_BINARY);
-    _setmode(_fileno(stdout), _O_BINARY);
-    FILE *output = _fdopen(_dup(1), "wb");
-    int quiet = _open("NUL", _O_WRONLY);
-    if (!output || quiet < 0 || _dup2(quiet, 1) < 0 || _dup2(quiet, 2) < 0) return 65;
-    _close(quiet);
-    int rc = run_image_scan(output, argv[2], scan_timeout);
-    fclose(output);
-    return rc;
   }
-  int probe = (argc >= 3 && wcscmp(argv[2], L"probe") == 0);
-  uint64_t timeout_ms = 60000;
-  if (!probe && argc >= 3) {
-    long long parsed = _wtoi64(argv[2]);
-    if (parsed >= 5000 && parsed <= 180000) timeout_ms = (uint64_t)parsed;
+  if (*pos + 1 < cap) dst[(*pos)++] = L'"';
+  dst[*pos] = L'\0';
+}
+
+static void wipe_and_delete_wfile(const wchar_t *path) {
+  if (!path || !*path) return;
+  HANDLE h = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+  if (h != INVALID_HANDLE_VALUE) {
+    LARGE_INTEGER size;
+    if (GetFileSizeEx(h, &size) && size.QuadPart > 0 && size.QuadPart < 4 * 1024 * 1024) {
+      size_t n = (size_t)size.QuadPart;
+      char *zeros = (char *)calloc(1, n);
+      if (zeros) {
+        SetFilePointer(h, 0, NULL, FILE_BEGIN);
+        DWORD written = 0;
+        WriteFile(h, zeros, (DWORD)n, &written, NULL);
+        FlushFileBuffers(h);
+        free(zeros);
+      }
+    }
+    CloseHandle(h);
   }
+  DeleteFileW(path);
+}
+
+static void stream_new_lines(const wchar_t *path, FILE *output, ULONGLONG *offset, char *carry, size_t carry_cap, size_t *carry_len) {
+  HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+  if (h == INVALID_HANDLE_VALUE) return;
+  LARGE_INTEGER li;
+  li.QuadPart = (LONGLONG)*offset;
+  if (!SetFilePointerEx(h, li, NULL, FILE_BEGIN)) {
+    CloseHandle(h);
+    return;
+  }
+  char chunk[4096];
+  DWORD nread = 0;
+  while (ReadFile(h, chunk, sizeof(chunk), &nread, NULL) && nread > 0) {
+    *offset += nread;
+    for (DWORD i = 0; i < nread; i++) {
+      char c = chunk[i];
+      if (c == '\n') {
+        fwrite(carry, 1, *carry_len, output);
+        fputc('\n', output);
+        fflush(output);
+        *carry_len = 0;
+      } else if (*carry_len + 1 < carry_cap) {
+        carry[(*carry_len)++] = c;
+      }
+    }
+  }
+  CloseHandle(h);
+}
+
+static int run_elevated_broker(FILE *output, int argc, wchar_t **argv, int start_idx) {
+  wchar_t self_path[MAX_PATH] = {0};
+  DWORD self_len = GetModuleFileNameW(NULL, self_path, MAX_PATH);
+  if (self_len == 0 || self_len >= MAX_PATH) {
+    emit_result_ex(output, 0, NULL, "init_failed", "cannot_resolve_helper_path", 1);
+    return 0;
+  }
+  wchar_t temp_root[MAX_PATH] = {0};
+  if (GetTempPathW(MAX_PATH, temp_root) == 0) {
+    emit_result_ex(output, 0, NULL, "init_failed", "cannot_resolve_temp_dir", 1);
+    return 0;
+  }
+  wchar_t work_dir[MAX_PATH] = {0};
+  _snwprintf(work_dir, MAX_PATH - 1, L"%swkey_%u_%llu", temp_root, (unsigned int)GetCurrentProcessId(), (unsigned long long)GetTickCount64());
+  if (!CreateDirectoryW(work_dir, NULL)) {
+    emit_result_ex(output, 0, NULL, "init_failed", "cannot_create_temp_dir", 1);
+    return 0;
+  }
+  wchar_t out_file[MAX_PATH] = {0};
+  wchar_t cancel_file[MAX_PATH] = {0};
+  _snwprintf(out_file, MAX_PATH - 1, L"%s\\out.jsonl", work_dir);
+  _snwprintf(cancel_file, MAX_PATH - 1, L"%s\\cancel.flag", work_dir);
+
+  HANDLE hOutInit = CreateFileW(out_file, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+  if (hOutInit != INVALID_HANDLE_VALUE) CloseHandle(hOutInit);
+
+  wchar_t *params = (wchar_t *)calloc(8192, sizeof(wchar_t));
+  if (!params) {
+    DeleteFileW(out_file);
+    RemoveDirectoryW(work_dir);
+    emit_result_ex(output, 0, NULL, "init_failed", "out_of_memory", 1);
+    return 0;
+  }
+  size_t pos = 0;
+  append_quoted_warg(params, 8192, &pos, L"--worker");
+  append_quoted_warg(params, 8192, &pos, out_file);
+  append_quoted_warg(params, 8192, &pos, cancel_file);
+  for (int i = start_idx; i < argc; i++) {
+    append_quoted_warg(params, 8192, &pos, argv[i]);
+  }
+
+  SHELLEXECUTEINFOW sei;
+  memset(&sei, 0, sizeof(sei));
+  sei.cbSize = sizeof(sei);
+  sei.fMask = SEE_MASK_NOCLOSEPROCESS;
+  sei.lpVerb = L"runas";
+  sei.lpFile = self_path;
+  sei.lpParameters = params;
+  sei.nShow = SW_HIDE;
+
+  if (!ShellExecuteExW(&sei)) {
+    DWORD err = GetLastError();
+    free(params);
+    wipe_and_delete_wfile(out_file);
+    RemoveDirectoryW(work_dir);
+    emit_result_ex(output, 0, NULL, err == ERROR_CANCELLED ? "uac_cancelled" : "access_denied", "", 1);
+    return 0;
+  }
+  free(params);
+
+  emit_status(output, "searching", 0, "\xe5\xb7\xb2\xe8\x8e\xb7\xe5\xbe\x97\xe7\xae\xa1\xe7\x90\x86\xe5\x91\x98\xe6\x8e\x88\xe6\x9d\x83\xef\xbc\x8c\xe6\xad\xa3\xe5\x9c\xa8\xe8\xbf\x9e\xe6\x8e\xa5\xe5\xbe\xae\xe4\xbf\xa1\xe8\xbf\x9b\xe7\xa8\x8b\xe2\x80\xa6", 0);
+
+  ULONGLONG read_offset = 0;
+  char carry[16384];
+  size_t carry_len = 0;
+  int cancel_sent = 0;
+
+  while (sei.hProcess) {
+    DWORD wait_rc = WaitForSingleObject(sei.hProcess, 80);
+    stream_new_lines(out_file, output, &read_offset, carry, sizeof(carry), &carry_len);
+    if (!cancel_sent && cancel_requested()) {
+      cancel_sent = 1;
+      HANDLE hc = CreateFileW(cancel_file, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+      if (hc != INVALID_HANDLE_VALUE) CloseHandle(hc);
+    }
+    if (wait_rc != WAIT_TIMEOUT) break;
+  }
+  stream_new_lines(out_file, output, &read_offset, carry, sizeof(carry), &carry_len);
+  if (carry_len > 0) {
+    fwrite(carry, 1, carry_len, output);
+    fputc('\n', output);
+    fflush(output);
+  }
+  memset(carry, 0, sizeof(carry));
+
+  DWORD exit_code = 0;
+  if (sei.hProcess) {
+    GetExitCodeProcess(sei.hProcess, &exit_code);
+    CloseHandle(sei.hProcess);
+  }
+  wipe_and_delete_wfile(out_file);
+  DeleteFileW(cancel_file);
+  RemoveDirectoryW(work_dir);
+  return (int)exit_code;
+}
+
+int wmain(int argc, wchar_t **argv) {
+  int arg_idx = 1;
+  int elevated_req = 0;
+  const wchar_t *worker_out = NULL;
+  if (arg_idx < argc && wcscmp(argv[arg_idx], L"--elevated") == 0) {
+    elevated_req = 1;
+    arg_idx++;
+  } else if (arg_idx + 2 < argc && wcscmp(argv[arg_idx], L"--worker") == 0) {
+    worker_out = argv[arg_idx + 1];
+    wcsncpy(g_cancel_file, argv[arg_idx + 2], MAX_PATH - 1);
+    g_cancel_file[MAX_PATH - 1] = L'\0';
+    arg_idx += 3;
+  }
+  int rem_argc = argc - arg_idx;
+  if (rem_argc < 1) return 64;
 
   _setmode(_fileno(stdin), _O_BINARY);
   _setmode(_fileno(stdout), _O_BINARY);
-  FILE *output = _fdopen(_dup(1), "wb");
+  FILE *output = worker_out ? _wfopen(worker_out, L"ab") : _fdopen(_dup(1), "wb");
   int quiet = _open("NUL", _O_WRONLY);
   if (!output || quiet < 0 || _dup2(quiet, 1) < 0 || _dup2(quiet, 2) < 0) return 65;
   _close(quiet);
 
-  preload_sibling_msvc_crt(argv[1]);
-  HMODULE lib = LoadLibraryExW(argv[1], NULL, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+  if (elevated_req && !is_process_elevated()) {
+    int rc = run_elevated_broker(output, argc, argv, arg_idx);
+    fclose(output);
+    return rc;
+  }
+
+  wchar_t **args = argv + arg_idx;
+  if (wcscmp(args[0], L"scan-image") == 0) {
+    if (rem_argc < 2) { fclose(output); return 64; }
+    uint64_t scan_timeout = 60000;
+    if (rem_argc >= 3) {
+      long long parsed = _wtoi64(args[2]);
+      if (parsed >= 5000 && parsed <= 180000) scan_timeout = (uint64_t)parsed;
+    }
+    int rc = run_image_scan(output, args[1], scan_timeout);
+    fclose(output);
+    return rc;
+  }
+
+  int probe = (rem_argc >= 2 && wcscmp(args[1], L"probe") == 0);
+  uint64_t timeout_ms = 60000;
+  if (!probe && rem_argc >= 2) {
+    long long parsed = _wtoi64(args[1]);
+    if (parsed >= 5000 && parsed <= 180000) timeout_ms = (uint64_t)parsed;
+  }
+
+  preload_sibling_msvc_crt(args[0]);
+  HMODULE lib = LoadLibraryExW(args[0], NULL, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
   if (!lib) {
-    if (!probe) emit_result(output, 0, NULL, "library_load", "");
+    if (!probe) emit_result_ex(output, 0, NULL, "library_load", "", 1);
     fclose(output);
     return 68;
   }
@@ -669,7 +936,7 @@ int wmain(int argc, wchar_t **argv) {
   wx_last_error_fn get_last_error = (wx_last_error_fn)(void *)GetProcAddress(lib, "GetLastErrorMsg");
   if (!init_hook || !poll_key || !get_status || !cleanup_hook || !get_last_error) {
     FreeLibrary(lib);
-    if (!probe) emit_result(output, 0, NULL, "library_abi", "");
+    if (!probe) emit_result_ex(output, 0, NULL, "library_abi", "", 1);
     fclose(output);
     return 69;
   }
@@ -684,13 +951,15 @@ int wmain(int argc, wchar_t **argv) {
   emit_status(output, "searching", 0, "", 0);
   uint32_t pid = find_wechat_pid_with_wait(5000);
   if (!pid) {
-    emit_result(output, 0, NULL, cancel_requested() ? "cancelled" : "not_found", "");
+    emit_result_ex(output, 0, NULL, cancel_requested() ? "cancelled" : "not_found", "", 1);
     FreeLibrary(lib);
     fclose(output);
     return 0;
   }
 
   int last_login_detected = 0;
+  uint32_t tried_pids[32];
+  size_t tried_count = 0;
   while (pid && GetTickCount64() < deadline && !cancel_requested()) {
     emit_status(output, "preparing", pid, "", 0);
     uint64_t now = GetTickCount64();
@@ -704,13 +973,17 @@ int wmain(int argc, wchar_t **argv) {
     if (cancel_requested()) break;
 
     if (!is_wechat_pid_active(pid)) {
+      tried_count = 0;
       pid = wait_for_process_restart(output, deadline);
       continue;
     }
 
+    if (tried_count < 32) tried_pids[tried_count++] = pid;
+
     if (!init_hook(pid)) {
       if (!is_wechat_pid_active(pid)) {
         cleanup_hook();
+        tried_count = 0;
         pid = wait_for_process_restart(output, deadline);
         continue;
       }
@@ -718,8 +991,33 @@ int wmain(int argc, wchar_t **argv) {
       char status_buf[256] = {0};
       int level = 0;
       if ((!err || !*err) && get_status(status_buf, (int)sizeof(status_buf), &level)) err = status_buf;
+      int denied = is_access_denied_error(err);
+      char saved_err[512] = {0};
+      if (err && *err) {
+        strncpy(saved_err, err, sizeof(saved_err) - 1);
+      }
       cleanup_hook();
-      emit_result(output, 0, NULL, is_access_denied_error(err) ? "access_denied" : "init_failed", err ? err : "");
+
+      /* Multi-process WeChat 4.x resilience: try any untried Weixin.exe/WeChat.exe candidate PID. */
+      uint32_t cands[32];
+      size_t cand_count = collect_wechat_candidate_pids(cands, 32);
+      uint32_t next_candidate = 0;
+      for (size_t i = 0; i < cand_count; i++) {
+        int already = 0;
+        for (size_t j = 0; j < tried_count; j++) {
+          if (tried_pids[j] == cands[i]) { already = 1; break; }
+        }
+        if (!already && is_wechat_pid_active(cands[i])) {
+          next_candidate = cands[i];
+          break;
+        }
+      }
+      if (next_candidate) {
+        pid = next_candidate;
+        continue;
+      }
+
+      emit_result_ex(output, 0, NULL, denied ? "access_denied" : "init_failed", saved_err, 1);
       FreeLibrary(lib);
       fclose(output);
       return 0;
@@ -751,7 +1049,7 @@ int wmain(int argc, wchar_t **argv) {
         if (is_hex64(key_buf)) {
           cleanup_hook();
           emit_status(output, "success", pid, "", 1);
-          emit_result(output, 1, key_buf, NULL, NULL);
+          emit_result_ex(output, 1, key_buf, NULL, NULL, 1);
           for (volatile char *p = key_buf; p < key_buf + sizeof(key_buf); p++) *p = 0;
           FreeLibrary(lib);
           fclose(output);
@@ -778,6 +1076,7 @@ int wmain(int argc, wchar_t **argv) {
     last_login_detected = login_detected;
     if (process_ended) {
       last_login_detected = 0;
+      tried_count = 0;
       pid = wait_for_process_restart(output, deadline);
       continue;
     }
@@ -785,10 +1084,10 @@ int wmain(int argc, wchar_t **argv) {
   }
 
   if (cancel_requested()) {
-    emit_result(output, 0, NULL, "cancelled", "");
+    emit_result_ex(output, 0, NULL, "cancelled", "", 1);
   } else {
     int login_required = last_login_detected || (pid && is_wechat_pid_active(pid) && detect_login_required_window(pid));
-    emit_result(output, 0, NULL, login_required ? "login_required" : "timeout", "");
+    emit_result_ex(output, 0, NULL, login_required ? "login_required" : "timeout", "", 1);
   }
   FreeLibrary(lib);
   fclose(output);
