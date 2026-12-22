@@ -992,3 +992,114 @@ test('bot agent executes multi-step query-analyze-todo workflows and persists mu
     await fs.rm(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('bot agent synthesizes after max tool steps, handles yesterday day bounds & JSON repair, and bot drives iLink typing indicator', async () => {
+  const nowMs = new Date(2026, 11, 22, 14, 0).getTime();
+  const yestMorningSec = Math.floor(new Date(2026, 11, 21, 10, 30).getTime() / 1000);
+  const todaySec = Math.floor(new Date(2026, 11, 22, 9, 0).getTime() / 1000);
+  let callsSeen = 0;
+
+  const queries = createBotQueries({
+    now: () => nowMs,
+    sourceFor: (provider) => provider === 'wechat' ? {
+      account: 'acc-team',
+      connection: 'conn-team',
+      list: async () => [{ id: 'deliv@chatroom', name: '交付团队群', isGroup: true, lastMessageTime: todaySec }],
+      read: async (id) => ({
+        ok: true,
+        messages: id === 'deliv@chatroom' ? [
+          { id: 'm-y1', timestamp: yestMorningSec, senderName: '李工', body: '昨天完成交付客户 A 联调与验收。' },
+          { id: 'm-t1', timestamp: todaySec, senderName: '李工', body: '今天开始准备客户 B 部署。' },
+        ] : [],
+      }),
+    } : null,
+    listProposals: async () => [],
+    getProposal: async () => null,
+    searchAcross: async () => ({ enabled: false, hits: [] }),
+    modelFor: () => ({ primary: { id: 'm1', name: 'AgentModel' } }),
+    infer: async (_models, instruction, payload) => {
+      callsSeen++;
+      // Simulate model exhausting all 6 tool steps before forced synthesis pass
+      if (!payload.forceFinalAnswer && payload.observations.length === 0) {
+        return JSON.stringify({ calls: [{ tool: 'read_messages', args: { chatId: 'deliv@chatroom', day: 'yesterday' } }] });
+      }
+      if (!payload.forceFinalAnswer && payload.observations.length < 6) {
+        return JSON.stringify({ calls: [{ tool: 'search_messages', args: { q: '交付团队 项目跟踪', day: 'yesterday' } }] });
+      }
+      // First forced-final attempt emits malformed fenced partial JSON to verify automatic format repair
+      if (payload.forceFinalAnswer && !instruction.includes('合法 JSON')) {
+        return '{ "answer": truncated';
+      }
+      const yesterdayMsgs = payload.observations[0].results[0].result.messages;
+      assert.equal(yesterdayMsgs.length, 1);
+      assert.match(yesterdayMsgs[0].text, /昨天完成交付客户/);
+      return JSON.stringify({ summary: '昨天交付团队汇总：李工完成了客户 A 联调与验收，无遗留阻塞。' });
+    },
+  });
+
+  const sig = new AbortController().signal;
+  const settings = { chat: true, workbench: true, workbenchWrite: true, history: true, push: true, scopeMode: 'all', scopes: [] };
+  const digest = await queries.answer('帮我查一下昨天交付团队的所有成员的工作汇总及项目跟踪', settings, null, sig);
+  assert.match(digest.text, /昨天交付团队汇总：李工完成了客户 A 联调与验收/);
+  assert.equal(callsSeen, 8);
+
+  // Verify transport getConfig & sendTyping endpoints + bot typing lifecycle (status 1 -> status 2)
+  const requests = [];
+  const transport = createWechatBotTransport({
+    fetcher: async (url, init) => {
+      requests.push({ url, body: init?.body ? JSON.parse(init.body) : null });
+      return {
+        ok: true,
+        status: 200,
+        body: [Buffer.from(JSON.stringify(url.includes('getconfig') ? { ret: 0, typing_ticket: 'tkt-1' } : { ret: 0 }))],
+      };
+    },
+  });
+  const account = { id: 'b1', token: 'tok', origin: 'https://ilinkai.weixin.qq.com' };
+  const ticket = await transport.getConfig(account, 'u1', 'ctx-9');
+  assert.equal(ticket, 'tkt-1');
+  await transport.sendTyping(account, 'u1', ticket, 1);
+  await transport.sendTyping(account, 'u1', ticket, 2);
+  assert.equal(requests[0].body.ilink_user_id, 'u1');
+  assert.equal(requests[0].body.context_token, 'ctx-9');
+  assert.deepEqual(requests.slice(1).map((r) => [r.url.split('/').pop(), r.body.status, r.body.typing_ticket]), [
+    ['sendtyping', 1, 'tkt-1'],
+    ['sendtyping', 2, 'tkt-1'],
+  ]);
+
+  let persisted, cursor = 0, queued = [], sent = [], typingEvents = [];
+  const bot = createWechatBot({
+    storage: { load: () => persisted, save: (v) => { persisted = v; }, forget: () => { persisted = null; } },
+    transport: {
+      start: async () => ({ qrcode: 't', qrcode_img_content: 'q' }),
+      login: async () => ({ status: 'confirmed', ilink_bot_id: 'b1', ilink_user_id: 'u1', bot_token: 'tok', baseurl: 'https://ilinkai.weixin.qq.com' }),
+      poll: async (_a, _c, signal) => {
+        if (!cursor) return { msgs: [], get_updates_buf: String(++cursor) };
+        while (!queued.length) await wait(10, undefined, { signal });
+        return { msgs: queued.splice(0), get_updates_buf: String(++cursor) };
+      },
+      getConfig: async (_a, userId, ctx) => { typingEvents.push(['getConfig', userId, ctx]); return 'ticket-abc'; },
+      sendTyping: async (_a, userId, tkt, status) => { typingEvents.push(['sendTyping', userId, tkt, status]); },
+      send: async (_a, _r, _c, txt) => { sent.push(txt); },
+    },
+    qrEncode: async () => 'data:image/png;base64,AA==',
+    candidates: async () => [],
+    authorize: () => true,
+    modelFor: queries.modelFor,
+    answer: async () => { await wait(30); return { text: '处理完成。', conversational: true }; },
+  });
+  try {
+    await bot.connect();
+    await until(() => bot.status().phase === 'online');
+    queued.push({ message_id: 'typ-1', from_user_id: 'u1', to_user_id: 'b1', context_token: 'ctx-typ', message_type: 1, item_list: [{ type: 1, text_item: { text: '查一下进度' } }] });
+    await until(() => sent.length === 1);
+    await until(() => typingEvents.some((ev) => ev[0] === 'sendTyping' && ev[3] === 2));
+    assert.deepEqual(typingEvents, [
+      ['getConfig', 'u1', 'ctx-typ'],
+      ['sendTyping', 'u1', 'ticket-abc', 1],
+      ['sendTyping', 'u1', 'ticket-abc', 2],
+    ]);
+  } finally {
+    bot.stop();
+  }
+});

@@ -129,6 +129,31 @@ function createWechatBotTransport({ fetcher = fetch } = {}) {
     login: (ticket, signal) => request({}, `get_qrcode_status?qrcode=${encodeURIComponent(ticket)}`, { signal }),
     poll: (account, cursor, signal) => request(account, 'getupdates', { body: { get_updates_buf: cursor }, signal, timeout: 55_000 }),
     downloadMedia,
+    async getConfig(account, recipient, context, signal) {
+      const result = await request(account, 'getconfig', {
+        signal,
+        timeout: 8_000,
+        body: {
+          ilink_user_id: recipient,
+          ...(context ? { context_token: context } : {}),
+        },
+      });
+      return typeof result.typing_ticket === 'string' ? result.typing_ticket : '';
+    },
+    async sendTyping(account, recipient, typingTicket, status = 1, signal) {
+      if (!typingTicket) return false;
+      await request(account, 'sendtyping', {
+        signal,
+        timeout: 8_000,
+        body: {
+          ilink_user_id: recipient,
+          to_user_id: recipient,
+          typing_ticket: typingTicket,
+          status: status === 2 ? 2 : 1,
+        },
+      });
+      return true;
+    },
     async send(account, recipient, context, text, signal) {
       const result = await request(account, 'sendmessage', { signal, timeout: 12_000, body: { msg: {
         from_user_id: '', to_user_id: recipient, client_id: randomUUID(), message_type: 2, message_state: 2,

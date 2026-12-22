@@ -27,10 +27,63 @@ function parseJsonSafe(raw) {
   return null;
 }
 
+function formatStructuredReply(value, depth = 0) {
+  if (typeof value === 'string') return value.trim();
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+  if (Array.isArray(value)) {
+    return value.map((item) => formatStructuredReply(item, depth + 1)).filter(Boolean).join(depth === 0 ? '\n' : '；');
+  }
+  if (value && typeof value === 'object') {
+    return Object.entries(value)
+      .map(([k, v]) => {
+        const inner = formatStructuredReply(v, depth + 1);
+        return inner ? `${k}：${inner}` : '';
+      })
+      .filter(Boolean)
+      .join('\n');
+  }
+  return '';
+}
+
+function extractAnswerText(parsed) {
+  if (!parsed || typeof parsed !== 'object') return '';
+  const keys = ['answer', 'reply', 'response', 'final_answer', 'finalAnswer', 'message', 'content', 'summary', 'text'];
+  for (const key of keys) {
+    if (!Object.hasOwn(parsed, key) || parsed[key] == null) continue;
+    const formatted = formatStructuredReply(parsed[key]);
+    if (formatted) return formatted.slice(0, 4500);
+  }
+  return '';
+}
+
+function resolveDayBounds(daySpec, anchorMs) {
+  const raw = text(daySpec, 32).toLowerCase();
+  if (!raw) return null;
+  const d = new Date(anchorMs);
+  if (raw === 'today' || raw === '今天' || raw === '今日') {
+    d.setHours(0, 0, 0, 0);
+    return { fromSec: Math.floor(d.getTime() / 1000), untilSec: Math.floor(d.getTime() / 1000) + 86399 };
+  }
+  if (raw === 'yesterday' || raw === '昨天' || raw === '昨日') {
+    d.setHours(0, 0, 0, 0);
+    d.setDate(d.getDate() - 1);
+    return { fromSec: Math.floor(d.getTime() / 1000), untilSec: Math.floor(d.getTime() / 1000) + 86399 };
+  }
+  const m = raw.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  if (m) {
+    const dt = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 0, 0, 0, 0);
+    if (!Number.isNaN(dt.getTime())) {
+      const start = Math.floor(dt.getTime() / 1000);
+      return { fromSec: start, untilSec: start + 86399 };
+    }
+  }
+  return null;
+}
+
 const TOOL_DOCS = [
   { name: 'list_conversations', args: { q: '可选关键词', provider: 'all|wechat|whatsapp', kind: 'all|group|contact', limit: '1-50' }, desc: '查看当前已授权的微信与 WhatsApp 会话列表' },
-  { name: 'search_messages', args: { q: '必填关键词', provider: 'all|wechat|whatsapp', chatId: '可选会话ID', limit: '1-25' }, desc: '跨授权会话搜索消息（含全文索引、语音转写、OCR 文字与近期样本）' },
-  { name: 'read_messages', args: { chatId: '必填会话ID', provider: 'wechat|whatsapp', days: '1-30(默认3)', q: '可选过滤词', limit: '1-40(默认25)' }, desc: '读取指定授权会话近期的聊天记录正文' },
+  { name: 'search_messages', args: { q: '必填关键词(支持空格分词)', provider: 'all|wechat|whatsapp', chatId: '可选会话ID', day: '可选:today|yesterday|YYYY-MM-DD', days: '可选1-30', limit: '1-25' }, desc: '跨授权会话搜索消息（含全文索引、语音转写、OCR 文字与近期样本）' },
+  { name: 'read_messages', args: { chatId: '必填会话ID', provider: 'wechat|whatsapp', day: '可选:today|yesterday|YYYY-MM-DD', days: '1-30(默认3)', q: '可选过滤词', limit: '1-80(默认40)' }, desc: '读取指定授权会话指定日期或近期的聊天记录正文' },
   { name: 'get_message_context', args: { provider: 'wechat|whatsapp', chatId: '会话ID', messageId: '消息ID', timestamp: '可选秒时间戳', before: '0-15', after: '0-15' }, desc: '查看某条消息前后的原话上下文' },
   { name: 'list_todos', args: { status: 'active|pending|progressing|completed|all', kind: 'all|reminder_todo|calendar_event|open_loop', q: '可选过滤词', limit: '1-20' }, desc: '查询智能工作台的待办、跟进事项与日程' },
   { name: 'get_todo_detail', args: { id: '事项ID或标题关键词' }, desc: '查看某条待办或日程的完整摘要与关联原话时间线' },
@@ -98,7 +151,7 @@ function createBotAgent({
     const safeDays = Math.max(1, Math.min(30, Number(days) || 3));
     const from = fromSec > 0 ? fromSec : Math.max(0, asOf - safeDays * 86400);
     const until = untilSec > 0 ? untilSec : asOf + 60;
-    const max = Math.max(1, Math.min(40, Number(limit) || 25));
+    const max = Math.max(1, Math.min(80, Number(limit) || 40));
     const collected = [];
     for (let pageIdx = 0, offset = 0; pageIdx < 3 && collected.length < max * 2; pageIdx++) {
       signal?.throwIfAborted?.();
@@ -183,46 +236,74 @@ function createBotAgent({
         const prov = ['wechat', 'whatsapp'].includes(a.provider) ? a.provider : 'all';
         const targetChat = a.chatId ? findChat(rows, a.chatId, prov === 'all' ? '' : prov) : null;
         const limit = Math.max(1, Math.min(25, Number(a.limit) || 15));
+        const dayBounds = resolveDayBounds(a.day, now());
+        const daysWindow = Math.max(1, Math.min(30, Number(a.days) || 7));
+        const minTs = dayBounds ? dayBounds.fromSec : (a.days ? Math.floor(now() / 1000) - daysWindow * 86400 : 0);
+        const maxTs = dayBounds ? dayBounds.untilSec : (Math.floor(now() / 1000) + 60);
         const hits = [];
+        const seenHit = new Set();
 
-        if (typeof searchAcross === 'function') {
+        const collectFts = async (term) => {
+          if (typeof searchAcross !== 'function' || !term) return;
           const fts = await searchAcross({
-            q,
+            q: term,
             provider: prov,
             kind: 'messages',
             ...(targetChat ? { chatId: targetChat.id } : {}),
             limit: Math.min(40, limit * 2),
           }).catch(() => null);
-          if (fts?.enabled && Array.isArray(fts.hits)) {
-            for (const h of fts.hits) {
-              if (isExcluded(h.provider, h.chat)) continue;
-              const auth = rowMap.get(`${h.provider}:${h.chat}`);
-              if (!auth || (!allowAll && !scopes.has(auth.key))) continue;
-              const body = text(h.body, 320);
-              if (!body) continue;
-              hits.push({
-                provider: h.provider,
-                chatId: h.chat,
-                chatName: auth.name,
-                messageId: h.id,
-                sender: h.senderName || (h.fromMe ? '我' : '成员'),
-                timestamp: Number(h.ts || 0),
-                time: fmtShortTime(Number(h.ts || 0)),
-                text: body,
-                source: 'fts_index',
-              });
-            }
+          if (!fts?.enabled || !Array.isArray(fts.hits)) return;
+          for (const h of fts.hits) {
+            if (isExcluded(h.provider, h.chat)) continue;
+            const auth = rowMap.get(`${h.provider}:${h.chat}`);
+            if (!auth || (!allowAll && !scopes.has(auth.key))) continue;
+            const ts = Number(h.ts || 0);
+            if (minTs && ts > 0 && (ts < minTs || ts > maxTs)) continue;
+            const body = text(h.body, 320);
+            if (!body) continue;
+            const dedupKey = `${h.provider}:${h.chat}:${h.id}`;
+            if (seenHit.has(dedupKey)) continue;
+            seenHit.add(dedupKey);
+            hits.push({
+              provider: h.provider,
+              chatId: h.chat,
+              chatName: auth.name,
+              messageId: h.id,
+              sender: h.senderName || (h.fromMe ? '我' : '成员'),
+              timestamp: ts,
+              time: fmtShortTime(ts),
+              text: body,
+              source: 'fts_index',
+            });
+          }
+        };
+
+        await collectFts(q);
+        const terms = q.split(/[，、/\s]+/).map((t) => t.trim()).filter((t) => t.length >= 2 && t !== q);
+        if (hits.length < 3 && terms.length) {
+          for (const term of terms.slice(0, 4)) {
+            if (hits.length >= limit) break;
+            await collectFts(term);
           }
         }
 
         if (hits.length < limit) {
-          const candidates = targetChat ? [targetChat] : rows.filter((r) => prov === 'all' || r.provider === prov).slice(0, 8);
+          const candidates = targetChat ? [targetChat] : rows.filter((r) => prov === 'all' || r.provider === prov).slice(0, 10);
+          const scanTerms = [q, ...terms].slice(0, 4);
           for (const chat of candidates) {
             if (hits.length >= limit) break;
-            const res = await readChatRange(chat, { days: 7, q, limit: 8 }, signal);
+            const res = await readChatRange(chat, {
+              days: daysWindow,
+              fromSec: dayBounds ? dayBounds.fromSec : 0,
+              untilSec: dayBounds ? dayBounds.untilSec : 0,
+              limit: 20,
+            }, signal);
             if (!res.ok) continue;
             for (const m of res.messages) {
-              if (hits.some((x) => x.chatId === chat.id && x.messageId === m.id)) continue;
+              if (!scanTerms.some((t) => normalized(m.text).includes(normalized(t)))) continue;
+              const dedupKey = `${chat.provider}:${chat.id}:${m.id}`;
+              if (seenHit.has(dedupKey)) continue;
+              seenHit.add(dedupKey);
               hits.push({
                 provider: chat.provider,
                 chatId: chat.id,
@@ -248,7 +329,14 @@ function createBotAgent({
         const prov = ['wechat', 'whatsapp'].includes(a.provider) ? a.provider : '';
         const chat = findChat(rows, a.chatId, prov);
         if (!chat) return { error: `在已授权会话中未找到「${text(a.chatId, 60)}」。可先调用 list_conversations 查看确切会话。` };
-        return readChatRange(chat, { days: a.days, q: text(a.q, 80), limit: a.limit }, signal);
+        const dayBounds = resolveDayBounds(a.day, now());
+        return readChatRange(chat, {
+          days: a.days,
+          fromSec: dayBounds ? dayBounds.fromSec : 0,
+          untilSec: dayBounds ? dayBounds.untilSec : 0,
+          q: text(a.q, 80),
+          limit: a.limit,
+        }, signal);
       }
 
       case 'get_message_context': {
@@ -445,8 +533,20 @@ function createBotAgent({
 
     const trace = [];
     let lastContext = {};
-    for (let stepIdx = 0; stepIdx < MAX_AGENT_STEPS; stepIdx++) {
+    const makeResult = (answerText, working) => ({
+      text: answerText,
+      conversational: true,
+      contextMeta: {
+        ...(working && typeof working === 'object' ? working : {}),
+        ...lastContext,
+        toolsUsed: trace.flatMap((s) => s.results.map((r) => r.tool)),
+      },
+    });
+
+    for (let stepIdx = 0; stepIdx <= MAX_AGENT_STEPS; stepIdx++) {
       signal?.throwIfAborted?.();
+      const forceFinal = stepIdx === MAX_AGENT_STEPS;
+      if (forceFinal && !trace.length) break;
       const payload = {
         now: asOfStr,
         viaVoice: !!viaVoice,
@@ -456,21 +556,36 @@ function createBotAgent({
           historyRead: !!settings.history,
           pushNotify: !!settings.push,
         },
-        tools: TOOL_DOCS,
+        tools: forceFinal ? [] : TOOL_DOCS,
         dialogue: historyTurns,
         workingContext,
         question,
         observations: trace,
+        ...(forceFinal ? { forceFinalAnswer: true } : {}),
       };
-      const raw = await modelStep(stepIdx === 0 ? 'route' : 'model', models, systemPrompt, payload, signal);
+      const stepPrompt = forceFinal
+        ? `${systemPrompt}\n\n【重要】工具检索步数已达上限，请立即停止调用任何工具（禁止输出 calls），直接根据已有 observations 用中文汇总回答用户（输出 {"answer":"完整中文汇总，如实标明已覆盖和未查到的内容"}）。`
+        : systemPrompt;
+      let raw = await modelStep(stepIdx === 0 ? 'route' : 'model', models, stepPrompt, payload, signal);
       signal?.throwIfAborted?.();
-      const parsed = parseJsonSafe(raw);
+      let parsed = parseJsonSafe(raw);
       if (!parsed || typeof parsed !== 'object') {
-        const plain = text(raw, 1600);
-        if (plain && !plain.startsWith('{')) {
-          return { text: plain, conversational: true };
+        const plain = text(raw, 4500);
+        if (plain && !plain.startsWith('{') && !plain.startsWith('```')) {
+          return makeResult(plain);
         }
-        return null;
+        // Retry once cleanly with explicit format correction so truncated/malformed JSON doesn't discard tool work.
+        const repairPrompt = '请仅输出合法 JSON（不要 markdown 代码块、不要多余说明），格式必须是 {"answer":"你的完整中文答复"}。';
+        raw = await modelStep('model', models, repairPrompt, { question, observations: trace, previousRaw: text(raw, 600) }, signal);
+        signal?.throwIfAborted?.();
+        parsed = parseJsonSafe(raw);
+        if (!parsed || typeof parsed !== 'object') {
+          const repairedPlain = text(raw, 4500);
+          if (repairedPlain && !repairedPlain.startsWith('{') && !repairedPlain.startsWith('```')) {
+            return makeResult(repairedPlain);
+          }
+          return null;
+        }
       }
 
       // Support legacy unit-test mock route payloads gracefully when no tool call is present.
@@ -478,9 +593,9 @@ function createBotAgent({
         return { legacyDecision: parsed };
       }
 
-      const requestedCalls = Array.isArray(parsed.calls) && parsed.calls.length
+      const requestedCalls = !forceFinal && Array.isArray(parsed.calls) && parsed.calls.length
         ? parsed.calls
-        : (parsed.tool ? [{ tool: parsed.tool, args: parsed.args || {} }] : []);
+        : (!forceFinal && parsed.tool ? [{ tool: parsed.tool, args: parsed.args || {} }] : []);
 
       if (requestedCalls.length) {
         const stepResults = [];
@@ -496,20 +611,11 @@ function createBotAgent({
         continue;
       }
 
-      const answerText = text(parsed.answer, 4500);
+      const answerText = extractAnswerText(parsed);
       if (answerText) {
-        const meta = {
-          ...(parsed.working && typeof parsed.working === 'object' ? parsed.working : {}),
-          ...lastContext,
-          toolsUsed: trace.flatMap((s) => s.results.map((r) => r.tool)),
-        };
-        return {
-          text: answerText,
-          conversational: true,
-          contextMeta: meta,
-        };
+        return makeResult(answerText, parsed.working);
       }
-      break;
+      if (forceFinal) break;
     }
     return null;
   }

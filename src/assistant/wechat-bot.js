@@ -76,7 +76,7 @@ function chunkReplyText(text, limit = 1650) {
 function createWechatBot({ transport, storage, qrEncode, candidates, authorize, answer, modelFor, transcribeVoice, historyStore, progressDelay = 0, now = Date.now, pushDelay = 2500 }) {
   let state, phase = 'disconnected', error = '', qr = '', login, loop, grants = new AbortController(), memory;
   let replies = [], notices = [], timer, sending = false, lastDelivery, lastQuestion = -Infinity;
-  let transcript = [], transcriptRevision = 0, dialogue = [], dialogueUntil = 0, dialogueHydrated = false, lastExplanation;
+  let transcript = [], transcriptRevision = 0, dialogue = [], dialogueUntil = 0, dialogueHydrated = false, lastExplanation, typingCache = null;
   let events = [], requests = [], flows = [], connectionFlow, logRevision = 0;
   try {
     state = storage.load();
@@ -121,7 +121,82 @@ function createWechatBot({ transport, storage, qrEncode, candidates, authorize, 
       step(flow, 'access', 'blocked', '连接或权限已变化，停止推送。'); finishFlow(flow, 'blocked');
     }
     grants.abort(); grants = new AbortController();
-    memory = undefined; dialogue = []; dialogueUntil = 0; dialogueHydrated = false; lastExplanation = undefined; lastQuestion = -Infinity; replies = []; notices = []; clearTimeout(timer); timer = undefined;
+    memory = undefined; dialogue = []; dialogueUntil = 0; dialogueHydrated = false; lastExplanation = undefined; lastQuestion = -Infinity; typingCache = null; replies = []; notices = []; clearTimeout(timer); timer = undefined;
+  }
+
+  function startTypingIndicator(replyContext, signal) {
+    if (typeof transport?.getConfig !== 'function' || typeof transport?.sendTyping !== 'function') {
+      return () => {};
+    }
+    const { account, recipient } = state || {};
+    if (!account?.id || !recipient?.id || phase !== 'online') return () => {};
+
+    let stopped = false;
+    let sentStart = false;
+    let activeTicket = '';
+    let keepaliveTimer;
+    const typingController = new AbortController();
+    const onOuterAbort = () => typingController.abort();
+    if (signal?.aborted) return () => {};
+    signal?.addEventListener('abort', onOuterAbort, { once: true });
+
+    const resolveTicket = async () => {
+      if (typingCache && typingCache.accountId === account.id && typingCache.recipientId === recipient.id
+        && typingCache.expiresAt > now() && typingCache.ticket) {
+        return typingCache.ticket;
+      }
+      const ticket = await transport.getConfig(account, recipient.id, replyContext ?? recipient.context, typingController.signal);
+      if (ticket && !stopped) {
+        typingCache = { accountId: account.id, recipientId: recipient.id, ticket, expiresAt: now() + 12 * 3600_000 };
+      }
+      return ticket || '';
+    };
+
+    const sendTick = async (status) => {
+      if (!activeTicket) return;
+      try {
+        await transport.sendTyping(account, recipient.id, activeTicket, status, status === 2 ? undefined : typingController.signal);
+        if (status === 1) {
+          sentStart = true;
+          if (stopped && phase === 'online') {
+            void transport.sendTyping(account, recipient.id, activeTicket, 2).catch(() => {});
+          }
+        }
+      } catch {
+        if (status === 1) typingCache = null;
+      }
+    };
+
+    const startedAt = now();
+    void (async () => {
+      try {
+        activeTicket = await resolveTicket();
+        if (stopped || signal?.aborted || phase !== 'online' || !activeTicket) return;
+        await sendTick(1);
+        if (stopped || signal?.aborted || phase !== 'online') return;
+        keepaliveTimer = setInterval(() => {
+          if (stopped || signal?.aborted || phase !== 'online' || now() - startedAt > 120_000) {
+            clearInterval(keepaliveTimer);
+            keepaliveTimer = undefined;
+            return;
+          }
+          void sendTick(1);
+        }, 4500);
+        keepaliveTimer.unref?.();
+      } catch { /* Typing indicator is best-effort and must never break replies. */ }
+    })();
+
+    return () => {
+      if (stopped) return;
+      stopped = true;
+      clearInterval(keepaliveTimer);
+      keepaliveTimer = undefined;
+      typingController.abort();
+      signal?.removeEventListener('abort', onOuterAbort);
+      if (sentStart && activeTicket && phase === 'online') {
+        void sendTick(2);
+      }
+    };
   }
   function stop() {
     login?.abort(); login = undefined;
@@ -389,6 +464,7 @@ function createWechatBot({ transport, storage, qrEncode, candidates, authorize, 
           const started = now();
           let progressTimer;
           let progressSent = false;
+          const stopTyping = !request.directReply ? startTypingIndicator(request.context, signal) : () => {};
           if (progressDelay > 0 && !request.directReply) {
             progressTimer = setTimeout(() => {
               if (!signal.aborted && phase === 'online' && !progressSent) {
@@ -434,6 +510,7 @@ function createWechatBot({ transport, storage, qrEncode, candidates, authorize, 
             result = { text: `${reason}。请稍后重试，或在桌面运行监控查看步骤。`, explanation: `上一条请求未完成：${reason}。`, failed: true };
           } finally {
             clearTimeout(progressTimer);
+            stopTyping();
           }
           if (!signal.aborted && result?.text && (!result.current || result.current())) {
             const outcome = result.failed ? 'error' : result.blocked ? 'blocked' : result.empty ? 'empty' : 'ok';
