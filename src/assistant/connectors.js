@@ -9,6 +9,8 @@ const { execFile } = require('node:child_process');
 const CONNECTOR_IDS = ['calendar', 'reminders', 'notes', 'markdown', 'ics', 'webhook'];
 const CONNECTOR_MODES = ['approval', 'auto_high_confidence', 'manual'];
 const MISSED_REPLY_MODES = ['precision', 'digest', 'whitelist'];
+// 黑名单上限：群聊多时 200 远远不够（实测需要三四百），放宽到 9999 基本等于不限。
+const MAX_BLACKLIST_ENTRIES = 9999;
 
 const LEGACY_DEFAULT_CUSTOM_PROMPT = '重点关注真实的工作任务、项目排期、合同报价变更、客户跟进、以及需要我本人回复或承诺交付的事项。群内日常闲聊、玩笑、抢红包、拼单、纯表情互动以及寒暄请全部忽略，不要作为待办。';
 const DEFAULT_CUSTOM_PROMPT = [
@@ -505,7 +507,7 @@ function createConnectorManager(configFile, { platform = process.platform, runSc
       : rawPrompt;
     if (Array.isArray(raw.blacklist)) {
       const seen = new Set();
-      for (const b of raw.blacklist.slice(0, 200)) {
+      for (const b of raw.blacklist.slice(0, MAX_BLACKLIST_ENTRIES)) {
         if (!b || !b.provider || !b.chatId) continue;
         const key = `${b.provider}:${b.chatId}`;
         if (seen.has(key)) continue;
@@ -636,7 +638,7 @@ function createConnectorManager(configFile, { platform = process.platform, runSc
     }
     const blAdditions = Array.isArray(patch.blacklistAdd) ? patch.blacklistAdd : (patch.blacklistAdd ? [patch.blacklistAdd] : []);
     if (blAdditions.length) {
-      state.blacklist = mergeChatScopeEntries(state.blacklist, blAdditions, { max: 200, providers: ['wechat', 'whatsapp'] });
+      state.blacklist = mergeChatScopeEntries(state.blacklist, blAdditions, { max: MAX_BLACKLIST_ENTRIES, providers: ['wechat', 'whatsapp'] });
     }
     if (typeof patch.blacklistRemoveKey === 'string') {
       state.blacklist = state.blacklist.filter((b) => b.key !== patch.blacklistRemoveKey);
