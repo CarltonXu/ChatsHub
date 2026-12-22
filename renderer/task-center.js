@@ -24,7 +24,7 @@ function archiveProgress(done,total){
   return {done,total,percent:Math.floor(done/total*100)};
 }
 
-function taskCutoffMs(timeRange, nowMs = Date.now()) {
+function taskCutoffMs(timeRange, nowMs = new Date().getTime()) {
   if (!timeRange || timeRange === 'all') return 0;
   const d = new Date(nowMs);
   d.setHours(0, 0, 0, 0);

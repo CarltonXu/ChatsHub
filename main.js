@@ -2352,7 +2352,6 @@ else app.whenReady().then(async () => {
   apiAudit = createAuditStore(path.join(logDir,'api-audit.jsonl'));
   nativeTheme.themeSource = appearanceMode();
   syncDockIcon();
-  applyDockVisibility();
   nativeTheme.on('updated', () => {
     // macOS sidebar vibrancy uses a transparent window backdrop; Windows updates the opaque background.
     if (mainWindow && !mainWindow.isDestroyed() && process.platform !== 'darwin') {
@@ -2371,6 +2370,7 @@ else app.whenReady().then(async () => {
   if(config.readerVpnOrigin)gatewayStartup=applyReaderGateway(config.readerVpnOrigin);
   createWindow();
   createTray();
+  applyDockVisibility();
   void wechat.restore();
   try {
     lifecycleBusy = true;

@@ -228,7 +228,10 @@ test('summary tab displays persistent chat translation records, bilingual previe
 
 test('task center supports multi-dimensional filters, dynamic subtype options, reset, and 20/50 page size switching', async () => {
   const now = new Date(2026, 11, 21, 14, 0).getTime();
-  const Clock = class extends Date { constructor(...args) { super(...(args.length ? args : [now])); } };
+  const Clock = class extends Date {
+    constructor(...args) { super(...(args.length ? args : [now])); }
+    static now() { return now; }
+  };
   const exportRows = [
     ...Array.from({ length: 24 }, (_, i) => ({ ...done(i + 1), updatedAt: now - (i + 10) * 86400_000 })),
     { id: 'zip-wa', title: 'WA 包', status: 'done', provider: 'whatsapp', format: 'html', zip: true, updatedAt: now - 3600_000 },
