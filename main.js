@@ -411,6 +411,7 @@ function createWindow() {
     if (!isQuitting) {
       event.preventDefault();
       mainWindow.hide();
+      applyDockVisibility();
     }
   });
   mainWindow.on('closed', () => { mainWindow = null; });
@@ -420,11 +421,13 @@ function showWindow() {
   if (isQuitting) return;
   if (!mainWindow) {
     createWindow();
+    applyDockVisibility();
     return;
   }
   if (mainWindow.isMinimized()) mainWindow.restore();
   mainWindow.show();
   mainWindow.focus();
+  applyDockVisibility();
 }
 
 function reopenWindowOnActivate() {
@@ -469,8 +472,18 @@ function syncDockIcon() {
 // 隐藏 Dock 图标（macOS）：常驻托盘运行时可只留菜单栏图标，窗口仍可从托盘打开。
 function applyDockVisibility() {
   if (!app.dock) return;
-  if (config.hideDockIcon) app.dock.hide();
-  else app.dock.show();
+  if (!config.hideDockIcon) { app.dock.show(); return; }
+  // 窗口开着时不隐藏：dock.hide() 会连窗口一起藏掉。配置只管 Dock，
+  // 关不关窗口由用户决定；隐藏推迟到窗口关闭后（close 处理里会再调用）。
+  if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) return;
+  app.dock.hide();
+}
+
+function setHideDockIcon(enabled) {
+  config.hideDockIcon = !!enabled;
+  saveConfig();
+  applyDockVisibility();
+  return !!config.hideDockIcon;
 }
 
 function stateLabel(s) {
@@ -496,16 +509,6 @@ function buildTrayMenu() {
       checked: autoLaunch,
       click: (item) => setAutoLaunch(item.checked),
     },
-    ...(process.platform === 'darwin' ? [{
-      label: '隐藏 Dock 图标',
-      type: 'checkbox',
-      checked: !!config.hideDockIcon,
-      click: (item) => {
-        config.hideDockIcon = item.checked;
-        saveConfig();
-        applyDockVisibility();
-      },
-    }] : []),
     { type: 'separator' },
     {
       label: '退出',
@@ -2335,6 +2338,16 @@ function registerIpc() {
   ipcMain.handle('bridge:get-auto-launch', () => ({
     autoLaunch: loginItemEnabled(),
   }));
+
+  ipcMain.handle('bridge:get-hide-dock-icon', () => ({
+    hideDockIcon: !!config.hideDockIcon,
+    supported: process.platform === 'darwin',
+  }));
+
+  handleMain('bridge:set-hide-dock-icon', (_event, enabled) => {
+    try { return { ok: true, hideDockIcon: setHideDockIcon(!!enabled) }; }
+    catch (e) { return { ok: false, hideDockIcon: !!config.hideDockIcon, error: e.message }; }
+  }, { ok: false });
 
   handleMain('bridge:set-auto-launch', (_event, enabled) => {
     try { return { ok: true, autoLaunch: setAutoLaunch(!!enabled) }; }
