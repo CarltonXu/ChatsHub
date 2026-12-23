@@ -260,6 +260,8 @@ contextBridge.exposeInMainWorld('bridge', {
   setThemeStyle: (style) => invoke('bridge:set-theme-style', style),
   getAutoLaunch: () => invoke('bridge:get-auto-launch'),
   setAutoLaunch: (enabled) => invoke('bridge:set-auto-launch', enabled),
+  getHideDockIcon: () => invoke('bridge:get-hide-dock-icon'),
+  setHideDockIcon: (enabled) => invoke('bridge:set-hide-dock-icon', enabled),
   quit: () => invoke('bridge:quit'),
   onStatusUpdate: subscribe('bridge:status-update', (cb, data) => cb(data)),
   onLogsUpdate: subscribe('bridge:logs-update', (cb, data) => cb(data)),

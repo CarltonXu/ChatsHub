@@ -37,27 +37,27 @@ class BrowserWindow {
   focus() { calls.push('focus'); }
 }
 
-const context = vm.createContext({ BrowserWindow, nativeTheme, __dirname, path: require('node:path'), mainWindow: null, isQuitting: false, process: processStub });
+const context = vm.createContext({ BrowserWindow, nativeTheme, __dirname, path: require('node:path'), mainWindow: null, isQuitting: false, process: processStub, applyDockVisibility: () => calls.push('dock') });
 const windowCode = main.slice(main.indexOf('function createWindow()'), main.indexOf('function getTrayIcon()'));
 const run = (expression) => vm.runInContext(expression, context);
 run(windowCode + '\nreopenWindowOnActivate();');
-assert.deepEqual(calls.splice(0), ['create']);
+assert.deepEqual(calls.splice(0), ['create', 'dock']);
 run('reopenWindowOnActivate();');
 assert.deepEqual(calls.splice(0), []);
 visible = false;
 run('reopenWindowOnActivate();');
-assert.deepEqual(calls.splice(0), ['show', 'focus']);
+assert.deepEqual(calls.splice(0), ['show', 'focus', 'dock']);
 minimized = true;
 run('reopenWindowOnActivate();');
-assert.deepEqual(calls.splice(0), ['restore', 'show', 'focus']);
+assert.deepEqual(calls.splice(0), ['restore', 'show', 'focus', 'dock']);
 run('showWindow();');
-assert.deepEqual(calls.splice(0), ['show', 'focus']);
+assert.deepEqual(calls.splice(0), ['show', 'focus', 'dock']);
 visible = false;
 run('isQuitting = true; reopenWindowOnActivate();');
 assert.deepEqual(calls, []);
 nativeTheme.shouldUseDarkColors = true;
 processStub.platform = 'win32';
 run('isQuitting = false; mainWindow = null; reopenWindowOnActivate();');
-assert.deepEqual(calls.splice(0), ['create']);
+assert.deepEqual(calls.splice(0), ['create', 'dock']);
 assert.match(main, /app\.on\('activate', reopenWindowOnActivate\)/);
 console.log('Window behavior: native fullscreen, no forced focus on activation, restored hidden/minimized windows.');

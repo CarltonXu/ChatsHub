@@ -2543,6 +2543,17 @@ function bindEvents() {
       notifyApp('未能保存开机自启设置。', 'error');
     }
   };
+  $('chkHideDock').onchange = async (e) => {
+    const previous = !e.target.checked;
+    try {
+      const r = await window.bridge.setHideDockIcon(e.target.checked);
+      e.target.checked = !!r.hideDockIcon;
+      if (r && r.ok === false) notifyApp(r.error || '未能保存隐藏 Dock 图标设置。', 'error');
+    } catch {
+      e.target.checked = previous;
+      notifyApp('未能保存隐藏 Dock 图标设置。', 'error');
+    }
+  };
   $('btnLogout').onclick = async () => {
     if (!await confirmAction({ title: '登出并清除会话', message: '确定要登出并清除本机保存的 WhatsApp 会话吗？', detail: '清除后需要重新扫码登录。', confirmText: '登出并清除', danger: true })) return;
     const btn = $('btnLogout');
@@ -2614,6 +2625,10 @@ async function init() {
       refreshStatus(),
       window.bridge.getLogs().then(renderLogs),
       window.bridge.getAutoLaunch().then((al) => { $('chkAutoLaunch').checked = !!al.autoLaunch; }),
+      window.bridge.getHideDockIcon().then((hd) => {
+        $('chkHideDock').checked = !!hd.hideDockIcon;
+        if (!hd.supported) $('dockSettingsSection').hidden = true;
+      }),
     ]);
   } catch {
     notifyApp('部分初始化状态加载失败，可稍后刷新重试。', 'error');
